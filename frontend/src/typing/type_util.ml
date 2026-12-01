@@ -474,6 +474,6 @@ let default_step t enode =
 let is_const en =
   match en.elt with
   | Bool _ | Int _ | Float _ | Str _ | Array _ | Tuple _ | TypedLambda _ -> true
-  | Id _ | Call _ | Bop _ | Uop _ | Index _ | Cast _ | Proj _ | ObjInit _ | Null
-  | Lambda _ | Conditional _ ->
+  | Id _ | Call _ | Launch _ | Bop _ | Uop _ | Index _ | Cast _ | Proj _
+  | ObjInit _ | Null | Lambda _ | Conditional _ ->
       false

@@ -111,6 +111,7 @@ type exp =
   | Id of id
   | Proj of exp node * id
   | Call of exp node * exp node list
+  | Launch of launch
   (* | StaticCall of id node * id node * exp node
   TODO static class methods and fields + accesses
   *)
@@ -129,6 +130,12 @@ type exp =
   | Null
   | Conditional of exp node * exp node * exp node
 
+and launch = {
+  callee : exp node;
+  configuration : exp node list;
+  arguments : exp node list;
+}
+
 and vdecl = id * ty option * exp node option * bool
 
 and stmt =
@@ -137,6 +144,7 @@ and stmt =
   | Decl of vdecl (* includes whether it was declared as constant or not *)
   | Ret of exp node option
   | SCall of exp node * exp node list
+  | SLaunch of launch
   | If of exp node * block * block
   | ForEach of id node * exp node * block (* no step in for-each *)
   | For of
@@ -151,6 +159,13 @@ and stmt =
   | Free of exp node list
 
 and block = stmt node list
+
+let map_launch f { callee; configuration; arguments } =
+  {
+    callee = f callee;
+    configuration = List.map f configuration;
+    arguments = List.map f arguments;
+  }
 
 type gdecl = {
   gname : id;
@@ -252,6 +267,7 @@ let type_mappers ty =
       match en.elt with
       | Tuple es -> Tuple (List.map exp es)
       | Call (f, es) -> Call (exp f, List.map exp es)
+      | Launch launch -> Launch (map_launch exp launch)
       | Proj (e, i) -> Proj (exp e, i)
       | Bop (op, e1, e2) -> Bop (op, exp e1, exp e2)
       | Uop (op, e) -> Uop (op, exp e)
@@ -289,6 +305,7 @@ let type_mappers ty =
       | Assn (e1, op, e2) -> Assn (exp e1, op, exp e2)
       | Ret e -> Ret (Option.map exp e)
       | SCall (f, es) -> SCall (exp f, List.map exp es)
+      | SLaunch launch -> SLaunch (map_launch exp launch)
       | If (e, b1, b2) -> If (exp e, block b1, block b2)
       | ForEach (i, e, b) -> ForEach (i, exp e, block b)
       | For (i, (e1, e2, incl), step, b) ->
@@ -526,6 +543,7 @@ let rec show_exp ?(lvl = 0) = function
         (show_node show_exp fn)
         (indent (lvl + 1))
         args_s (indent lvl)
+  | Launch launch -> show_launch ~lvl "Launch" launch
   | Bop (op, lhs, rhs) ->
       Printf.sprintf "%sBop(%s,\n%s%s,\n%s%s)" (indent lvl) (show_binop op)
         (indent (lvl + 1))
@@ -603,6 +621,15 @@ let rec show_exp ?(lvl = 0) = function
         (indent (lvl + 1))
         (show_node show_exp when_false)
 
+and show_launch ~lvl kind { callee; configuration; arguments } =
+  let show_list values =
+    String.concat ", " (List.map (show_node show_exp) values)
+  in
+  Printf.sprintf "%s%s(callee=%s, configuration=[%s], arguments=[%s])"
+    (indent lvl) kind
+    (show_node show_exp callee)
+    (show_list configuration) (show_list arguments)
+
 (* Variable declarations *)
 
 and show_vdecl ?(lvl = 0) (id, ty_opt, exp_opt, is_const) =
@@ -647,6 +674,7 @@ and show_stmt ?(lvl = 0) = function
       in
       Printf.sprintf "%sSCall(%s, [\n%s\n%s])" (indent lvl)
         (show_node show_exp fn) args_s (indent lvl)
+  | SLaunch launch -> show_launch ~lvl "SLaunch" launch
   | If (cond, then_block, else_block) ->
       Printf.sprintf "%sIf(\n%scond=%s,\n%sthen=[\n%s\n%s],\n%selse=[\n%s\n%s])"
         (indent lvl)

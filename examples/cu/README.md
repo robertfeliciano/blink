@@ -1,4 +1,28 @@
-# CUDA examples
+# GPU examples
+
+## Blink GPU frontend
+
+From the repository root, check the portable Blink kernel example and print its
+typed tree:
+
+```sh
+./blink -check-only -print-typed-ast examples/cu/kernels.bl
+```
+
+`@global` marks a `void` kernel entry point. `@device` marks a helper callable
+from GPU code. Both can use the read-only `u32` components `.x`, `.y`, and `.z`
+of `threadIdx`, `blockIdx`, `blockDim`, and `gridDim`. `warpSize` is an `i32`
+whose value depends on the target. GPU code currently supports scalar values,
+control flow, and direct calls to `@device` helpers.
+
+The host launches the kernel with `inspect_threads<<<blocks, threads>>>(4096)`.
+The two configuration expressions give the grid and block dimensions. Each
+accepts an integer or a two- or three-element integer tuple. Omitted axes have
+size `1`. `-check-only` validates the launch and its kernel arguments without
+requiring a GPU or the CUDA or ROCm toolkits. GPU code generation is a future
+milestone.
+
+## CUDA interop
 
 The CUDA work in this repo is a proof-of-concept.
 Not that we need much of a proof-of-concept for this method since we are simply exposing some CUDA entry-point with `extern "C"` and wrapping it in a Blink function, just like we do with standard C code. 

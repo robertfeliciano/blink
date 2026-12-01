@@ -52,6 +52,7 @@ The selected level is stored in the desugared program and consumed in C++.
 `-O0` is the default.
 AST debugging flags are `-print-ast`, `-print-typed-ast`, and
 `-print-desugared-ast`.
+`-check-only` stops after typing and supports `-print-typed-ast`.
 
 ## Repository map
 
@@ -153,6 +154,11 @@ Typing validates unused declarations and expansion rejects cycles. Nominal targe
 keep their defining-module identities and share ordinary generic instances.
 Keep constness and class context intact when extending context operations.
 Function prototypes and definitions are collected before bodies are checked.
+The portable GPU frontend records execution space for `@device` helpers and
+`@global` kernels. Both can read the execution-configuration built-ins and call
+`@device` helpers directly. Host launches use `kernel<<<grid, block>>>(args)`.
+Typing checks the target, geometry, and kernel arguments. GPU programs stop at
+the typed AST in `-check-only` mode. See `examples/cu/` for supported types.
 Classes track fields and method headers in a separate class context.
 Generic top-level functions use `fun identity<T>(value: T) => T` syntax. The source
 AST binds located `TParam` types before module resolution. Calls and function
@@ -264,6 +270,7 @@ nested tuples and interface values remain aggregates.
 - `frontend/src/util/range.ml` and `.mli` implement source ranges.
 - `frontend/src/util/constants.ml` and `.mli` hold shared constants.
 - `frontend/src/util/optimization_level.ml` and `.mli` define optimization levels.
+- `frontend/src/util/gpu.ml` defines execution spaces and GPU built-in names.
 - `frontend/src/util/dune` builds the utility library.
 
 ### Backend bridge
@@ -311,6 +318,7 @@ The generated module targets the build host and uses position-independent code.
   behavior; `module_test_support.ml` provides reusable source fixtures.
 - `frontend/test/test_parsing.ml` contains parser unit tests.
 - `frontend/test/test_typing.ml` contains typing unit tests.
+- `frontend/test/test_gpu.ml` covers GPU annotations, built-ins, and typing rules.
 - `frontend/test/test_type_aliases.ml` covers alias syntax, source ranges,
   expansion, generic interactions, diagnostics, and transparent lowering.
 - `frontend/test/test_tuples.ml` covers tuple parsing, typing, destructuring,

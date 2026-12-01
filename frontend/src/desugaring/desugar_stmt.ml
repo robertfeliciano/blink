@@ -41,6 +41,7 @@ let rec has_interface_field = function
 
 let rec desugar_stmt (stmt : Typed.stmt) : D.stmt list =
   match stmt with
+  | SLaunch _ -> desugar_error "GPU launches require GPU code generation."
   | Destructure declarations ->
       List.concat_map (fun d -> desugar_stmt (Typed.Decl d)) declarations
   | Assn (lhs, op, rhs, t) when op <> Eq ->
@@ -217,6 +218,7 @@ and desugar_exp ?(rhs_assn = false) ?(lvalue = false) (e : Typed.exp) :
   | Null t -> ([], D.Null (TRef (convert_ref_ty t)))
   | Str s -> ([], D.Str s)
   | Id (id, t) -> ([], D.Id (id, convert_ty t))
+  | Gpu_builtin _ -> desugar_error "GPU built-ins require GPU code generation."
   | Bop (op, e1, e2, ty) -> (
       let setup, operands =
         sequence_expressions [ desugar_exp e1; desugar_exp e2 ]

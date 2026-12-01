@@ -45,7 +45,13 @@ let make_scope entry source =
       let is_external =
         match decl with
         | Prototype _ -> has_annotation "C" annotations
-        | Function _ when has_annotation "C" annotations ->
+        | Function _
+          when has_annotation "C" annotations
+               && not
+                    (List.exists
+                       (fun (name, _) ->
+                         Option.is_some (Util.Gpu.annotation name.elt))
+                       annotations) ->
             fail item
               "@C is only supported on prototypes; define a Blink wrapper \
                instead."
@@ -154,17 +160,22 @@ let resolve graph : (program, diagnostic) result =
     List.iter (fun scope -> Hashtbl.add by_id scope.source.id scope) scopes;
     List.iter (register_imports by_id) scopes;
     let resolve_scope scope =
-      let local_symbol node name =
+      let find_local_symbol name =
         match Hashtbl.find_opt scope.declarations name with
-        | Some symbol -> symbol
+        | Some _ as symbol -> symbol
         | None -> (
             match Hashtbl.find_opt scope.imports name with
-            | Some (Imported_symbol symbol) -> symbol
-            | _ ->
-                fail node
-                  ("Unknown name " ^ name ^ " in module "
-                  ^ String.concat "." scope.source.id
-                  ^ "."))
+            | Some (Imported_symbol symbol) -> Some symbol
+            | _ -> None)
+      in
+      let local_symbol node name =
+        match find_local_symbol name with
+        | Some symbol -> symbol
+        | None ->
+            fail node
+              ("Unknown name " ^ name ^ " in module "
+              ^ String.concat "." scope.source.id
+              ^ ".")
       in
       let imported_symbol node alias name =
         let owner =
@@ -230,6 +241,10 @@ let resolve graph : (program, diagnostic) result =
               fail node
                 ("Module alias " ^ name
                ^ " is not a value; select an exported member.")
+          | Id name
+            when Option.is_some (Util.Gpu.variable name)
+                 && Option.is_none (find_local_symbol name) ->
+              Id name
           | Id name ->
               let symbol = local_symbol node name in
               if symbol.kind <> Function_kind && symbol.kind <> Global_kind then
@@ -249,6 +264,7 @@ let resolve graph : (program, diagnostic) result =
               Id symbol.identity
           | Proj (base, member) -> Proj (recurse base, member)
           | Call (callee, args) -> Call (recurse callee, List.map recurse args)
+          | Launch launch -> Launch (map_launch recurse launch)
           | Bop (op, left, right) -> Bop (op, recurse left, recurse right)
           | Uop (op, value) -> Uop (op, recurse value)
           | Index (base, index) -> Index (recurse base, recurse index)
@@ -328,6 +344,7 @@ let resolve graph : (program, diagnostic) result =
               | Ret value -> (Ret (Option.map recurse value), locals)
               | SCall (callee, args) ->
                   (SCall (recurse callee, List.map recurse args), locals)
+              | SLaunch launch -> (SLaunch (map_launch recurse launch), locals)
               | If (test, yes, no) ->
                   ( If
                       ( recurse test,
@@ -357,8 +374,9 @@ let resolve graph : (program, diagnostic) result =
       in
       let annotations values =
         List.map
-          (fun (name, args) ->
-            (name, Option.map (List.map (exp Names.empty Names.empty)) args))
+          (fun ((name, args) as annotation) ->
+            if Option.is_some (Util.Gpu.annotation name.elt) then annotation
+            else (name, Option.map (List.map (exp Names.empty Names.empty)) args))
           values
       in
       let args values =

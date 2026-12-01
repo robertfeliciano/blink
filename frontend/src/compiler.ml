@@ -13,32 +13,37 @@ let printer should_print specific_printer prog =
   Ok prog
 
 let compile_program ?(print_ast = false) ?(print_tast = false)
-    ?(print_dast = false)
+    ?(print_dast = false) ?(check_only = false)
     ?(optimization_level = Util.Optimization_level.default) program =
-  Ok program
-  >>= printer print_ast Ast.show_prog
-  >>= type_prog ~optimization_level
-  >>= printer print_tast show_typed_program
-  >>= desugar_prog
-  >>= printer print_dast show_desugared_program
-  |> function
-  | Ok p ->
+  if check_only && print_dast then
+    Error (Error.of_string "-print-desugared-ast requires code generation.")
+  else
+    Ok program
+    >>= printer print_ast Ast.show_prog
+    >>= type_prog ~optimization_level
+    >>= printer print_tast show_typed_program
+    >>= fun typed ->
+    if check_only then Ok ()
+    else
+      desugar_prog typed >>= printer print_dast show_desugared_program
+      >>= fun lowered ->
       Out_channel.flush stdout;
-      DT.convert_caml_ast p;
+      DT.convert_caml_ast lowered;
       Ok ()
-  | Error _ as error -> error
 
 (* Keep the existing lexbuf API. Imports without an origin/root are rejected by
    typing, rather than guessed relative to the process working directory. *)
-let compile ?print_ast ?print_tast ?print_dast ?optimization_level lexbuf =
+let compile ?print_ast ?print_tast ?print_dast ?check_only ?optimization_level
+    lexbuf =
   parse_prog lexbuf
-  >>= compile_program ?print_ast ?print_tast ?print_dast ?optimization_level
+  >>= compile_program ?print_ast ?print_tast ?print_dast ?check_only
+        ?optimization_level
   |> function
   | Ok () -> ()
   | Error error -> eprintf "%s\n" (Error.to_string_hum error)
 
 let compile_file ?module_root ?stdlib_root ?(print_ast = false) ?print_tast
-    ?print_dast ?optimization_level filename =
+    ?print_dast ?check_only ?optimization_level filename =
   let config : Modules.Module_model.config =
     {
       project_root =
@@ -66,7 +71,7 @@ let compile_file ?module_root ?stdlib_root ?(print_ast = false) ?print_tast
           source.filename
           (Ast.show_prog source.program));
   Modules.Module_resolver.resolve graph |> module_result)
-  >>= compile_program ?print_tast ?print_dast ?optimization_level
+  >>= compile_program ?print_tast ?print_dast ?check_only ?optimization_level
   |> function
   | Ok () -> Ok ()
   | Error error ->

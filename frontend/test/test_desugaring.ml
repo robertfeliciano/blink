@@ -14,6 +14,7 @@ let function_program body =
       [
         {
           annotations = [];
+          execution_space = Util.Gpu.Host;
           frtyp = RetVoid;
           fname = "test";
           args = [];
@@ -109,6 +110,7 @@ let test_class_method_extraction _ =
   let method_ =
     {
       annotations = [];
+      execution_space = Util.Gpu.Host;
       frtyp = RetVal int_ty;
       fname = "get";
       args = [];

@@ -60,6 +60,7 @@ rule read = parse
   | "@" { AT }
   | "%" { MOD }
   | "**" { POW }
+  | "<<<" { LAUNCH_OPEN }
   | "<<" { LTLT }
   | ">>" { GTGT }
   | ">>>" { GTGTGT }

@@ -20,6 +20,10 @@ and ref_ty =
 
 and ret_ty = RetVoid | RetVal of ty
 
+let gpu_builtin_type = function
+  | Util.Gpu.Component _ -> TInt (TUnsigned Tu32)
+  | Util.Gpu.Warp_size -> TInt (TSigned Ti32)
+
 type unop = Neg | Not | BNeg [@@deriving show]
 
 type binop =
@@ -70,6 +74,7 @@ type exp =
   | Float of float * float_ty
   | Str of string
   | Id of id * ty
+  | Gpu_builtin of Util.Gpu.builtin
   | Call of exp * exp list * ty list * ty
   | Bop of binop * exp * exp * ty
   | Uop of unop * exp * ty
@@ -106,6 +111,7 @@ and stmt =
       * exp list
       * ty list
       * ret_ty (* includes return type of function just for mangling purposes *)
+  | SLaunch of launch
   | If of exp * block * block
   | For of
       id
@@ -123,10 +129,31 @@ and stmt =
 
 and block = stmt list
 
+and launch = {
+  kernel : id;
+  grid : launch_dimensions;
+  block : launch_dimensions;
+  arguments : exp list;
+  argument_types : ty list;
+}
+
+and launch_dimensions = {
+  (* Evaluate this scalar or tuple once, then read its axes in order. Grid
+     and block are evaluated in that order before the kernel arguments. *)
+  input : exp;
+  axes : launch_axis * launch_axis * launch_axis;
+}
+
+and launch_axis =
+  | Default_axis (* An omitted axis has size 1. *)
+  | Fixed_axis of Z.t
+  | Checked_axis of int_ty * Util.Range.t (* A positive u32 at launch time. *)
+
 type annotation = id * exp list option
 
 type fdecl = {
   annotations : annotation list;
+  execution_space : Util.Gpu.execution_space;
   frtyp : ret_ty;
   fname : id;
   args : (ty * id) list;

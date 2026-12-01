@@ -9,6 +9,7 @@ let example_source name =
   Core.In_channel.read_all
     (executable_path ("../../../../examples/modules/" ^ name))
 
+let gpu_example = executable_path "../../../../examples/cu/kernels.bl"
 let stdlib_source = executable_path "../../../../runtime/stdlib/io.bl"
 
 let command ?(options = []) filename =
@@ -39,10 +40,119 @@ let negative ?(options = []) ?(also = []) name files expected =
         (expected :: also);
       assert_bool "no output on failure" (not (Sys.file_exists "new_output.ll")))
 
+let check_gpu_frontend ~annotated_file expected =
+  assert_success_silently "GPU frontend check"
+    (command ~options:[ "-check-only"; "-print-typed-ast" ] "main.bl");
+  let stdout = Core.In_channel.read_all "command.stdout" in
+  List.iter (fun substring -> assert_contains ~substring stdout) expected;
+  assert_bool "check-only emitted no IR" (not (Sys.file_exists "new_output.ll"));
+  assert_exit_code 1
+    (command "main.bl" ^ " > compiler.stdout 2> compiler.stderr");
+  let stderr = Core.In_channel.read_all "compiler.stderr" in
+  assert_contains ~substring:(annotated_file ^ "[") stderr;
+  assert_contains ~substring:"Use -check-only" stderr;
+  assert_bool "GPU compilation emitted no host IR"
+    (not (Sys.file_exists "new_output.ll"))
+
+let gpu_launch_tests =
+  let invalid_launch name source expected =
+    negative ~options:[ "-check-only" ] ~also:[ "main.bl:2:" ] name
+      [ ("main.bl", source) ]
+      expected
+  in
+  "GPU launch validation"
+  >::: [
+         ( "check-only validates the kernel example" >:: fun context ->
+           in_temp_dir ~prefix:"blink-gpu-launch" context (fun () ->
+               write_sources (Sys.getcwd ())
+                 [ ("main.bl", Core.In_channel.read_all gpu_example) ];
+               check_gpu_frontend ~annotated_file:"main.bl"
+                 [
+                   "SLaunch(";
+                   "inspect_threads, grid=Id(blocks, i32) -> (checked i32, 1, \
+                    1)";
+                   "block=Id(threads, i32) -> (checked i32, 1, 1)";
+                   "Int(4096, u32) : u32";
+                 ]) );
+         invalid_launch "host function as a launch target"
+           "fun host() {}\nfun main() { host<<<1, 1>>>(); }"
+           "GPU launch target must be a named @global kernel";
+         invalid_launch "launch inside a kernel"
+           "@global fun inner() {}\n@global fun outer() { inner<<<1, 1>>>(); }"
+           "GPU kernels can only be launched from host code";
+         invalid_launch "invalid launch dimensions"
+           "@global fun kernel() {}\nfun main() { kernel<<<1, (32, 0)>>>(); }"
+           "GPU launch block dimension must be a positive u32";
+         invalid_launch "mismatched kernel arguments"
+           "@global fun kernel(limit: u32) {}\n\
+            fun main() { kernel<<<1, 1>>>(true); }"
+           "Expected u32";
+       ]
+
 let suite =
   "module native integration"
   >::: List.concat
          [
+           [
+             gpu_launch_tests;
+             ( "check-only GPU module graph" >:: fun context ->
+               in_temp_dir ~prefix:"blink-gpu-frontend" context (fun () ->
+                   write_sources (Sys.getcwd ())
+                     [
+                       ( "helpers.bl",
+                         {|export @device fun position() => u32 {
+    return blockIdx.x * blockDim.x + threadIdx.x;
+}
+export @device fun touch(value: u32) {}
+export @device fun warpSize() => i32 { return 7; }|}
+                       );
+                       ( "main.bl",
+                         {|import helpers as gridDim;
+import touch, warpSize from helpers;
+export @global fun inspect(limit: u32) {
+    let tid = gridDim.position();
+    let named = warpSize();
+    if tid < limit { touch(tid); }
+}
+fun main() => i32 { return 0; }|}
+                       );
+                     ];
+                   check_gpu_frontend ~annotated_file:"helpers.bl"
+                     [ "@global"; "@device"; "Gpu_builtin(threadIdx.x, u32)" ])
+             );
+             ( "check-only host program" >:: fun context ->
+               in_temp_dir ~prefix:"blink-check-only" context (fun () ->
+                   write_sources (Sys.getcwd ())
+                     [ ("main.bl", "fun main() => i32 { return 42; }") ];
+                   assert_success_silently "host frontend check"
+                     (command ~options:[ "-check-only" ] "main.bl");
+                   assert_bool "check-only emitted no IR"
+                     (not (Sys.file_exists "new_output.ll"))) );
+             negative ~options:[ "-check-only" ] ~also:[ "main.bl:1:" ]
+               "host call to imported device helper"
+               [
+                 ("helpers.bl", "export @device fun f() {} ");
+                 ("main.bl", "import helpers; fun main() { helpers.f(); }");
+               ]
+               "Host code cannot call @device";
+             negative ~options:[ "-check-only" ] ~also:[ "main.bl:1:" ]
+               "host GPU builtin is resolved for a type diagnostic"
+               [ ("main.bl", "fun main() => u32 { return threadIdx.x; }") ]
+               "only available in @device and @global";
+             negative ~options:[ "-check-only" ] ~also:[ "main.bl:1:" ]
+               "GPU annotation arguments are diagnosed before resolution"
+               [ ("main.bl", "@device(unknown) fun f() {}") ]
+               "GPU annotations do not take arguments";
+             negative ~options:[ "-check-only" ]
+               "GPU annotation conflict with C interop"
+               [ ("main.bl", "@C @device fun f() {}") ]
+               "GPU annotations cannot be combined with @C";
+             negative
+               ~options:[ "-check-only"; "-print-desugared-ast" ]
+               "check-only cannot print the desugared AST"
+               [ ("main.bl", "fun main() => i32 { return 42; }") ]
+               "-print-desugared-ast requires code generation";
+           ];
            native "tuple aliases generic inference and module-owned elements"
              [
                ( "model.bl",

@@ -3,6 +3,74 @@ open Tctxt
 open Type_stmt
 open Type_util
 module Printer = Pprint_typed_ast
+module Gpu = Util.Gpu
+
+let validate_gpu_annotations (Prog (_, declarations)) =
+  let reject_placement annotations =
+    List.iter
+      (fun (name, _) ->
+        if Option.is_some (Gpu.annotation name.elt) then
+          type_error name
+            "GPU annotations require a top-level function definition.")
+      annotations
+  in
+  let classify (fn : fdecl node) =
+    List.fold_left
+      (fun space (name, args) ->
+        match Gpu.annotation name.elt with
+        | None -> space
+        | Some annotation -> (
+            if space <> Gpu.Host then
+              type_error name "Duplicate or conflicting GPU annotation.";
+            if Option.is_some args then
+              type_error name "GPU annotations do not take arguments.";
+            if has_annotation "C" fn.elt.annotations then
+              type_error name "GPU annotations cannot be combined with @C.";
+            if fn.elt.fname = "main" then
+              type_error name "main must run on the host.";
+            if fn.elt.type_params <> [] then
+              type_error name "Generic GPU functions are not supported.";
+            match annotation with
+            | Gpu.Device_annotation -> Gpu.Device name.loc
+            | Gpu.Global_annotation ->
+                if fn.elt.frtyp <> RetVoid then
+                  type_error name "@global kernels must return void.";
+                Gpu.Global name.loc))
+      Gpu.Host fn.elt.annotations
+  in
+  let gpu_functions =
+    List.filter_map
+      (fun declaration ->
+        match declaration.elt.declaration with
+        | Function fn -> (
+            match classify fn with
+            | Gpu.Host -> None
+            | space -> Some (fn.elt.fname, space))
+        | Prototype pn ->
+            reject_placement pn.elt.annotations;
+            None
+        | Class cn ->
+            reject_placement cn.elt.annotations;
+            List.iter
+              (fun (fn : fdecl node) -> reject_placement fn.elt.annotations)
+              cn.elt.methods;
+            None
+        | Interface interface ->
+            List.iter
+              (fun (pn : proto node) -> reject_placement pn.elt.annotations)
+              interface.elt.protos;
+            None
+        | Global _ | TypeAlias _ -> None)
+      declarations
+  in
+  List.iter
+    (fun declaration ->
+      match declaration.elt.declaration with
+      | Prototype pn when List.mem_assoc pn.elt.fname gpu_functions ->
+          type_error pn "GPU functions cannot have a separate prototype."
+      | _ -> ())
+    declarations;
+  gpu_functions
 
 let type_annotations (tc : Tctxt.t) =
   List.map (fun (i, ens_opt) ->
@@ -49,17 +117,35 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
   in
   let args', frtyp' = validate_and_convert_signature fn tc args frtyp in
   validate_c_signature fn annotations args' frtyp';
-  let tc' =
-    List.fold_left (fun acc (ty, id) -> add_local acc id (ty, false)) tc args'
+  let execution_space =
+    match enclosing_class with
+    | Some _ -> Gpu.Host
+    | None ->
+        Option.value (List.assoc_opt fname tc.gpu_functions) ~default:Gpu.Host
+  in
+  if Gpu.is_device_code execution_space then (
+    List.iter (fun (ty, _) -> check_gpu_scalar fn ty) args';
+    match frtyp' with RetVoid -> () | RetVal ty -> check_gpu_scalar fn ty);
+  let body_context =
+    List.fold_left
+      (fun acc (ty, id) -> add_local acc id (ty, false))
+      { tc with execution_space }
+      args'
   in
   let _tc_final, typed_body, does_ret =
-    type_block tc' frtyp' body false enclosing_class
+    type_block body_context frtyp' body false enclosing_class
   in
-  let annotations' = type_annotations tc annotations in
+  let annotations' =
+    List.filter
+      (fun (name, _) -> Option.is_none (Gpu.annotation name.elt))
+      annotations
+    |> type_annotations tc
+  in
   check_body_return_completeness fn frtyp' ~does_ret
     ~body_kind:("function " ^ fname);
   {
     annotations = annotations';
+    execution_space;
     frtyp = frtyp';
     fname;
     args = args';
@@ -740,7 +826,7 @@ let type_generic_instances tc =
   in
   aux []
 
-let type_concrete_program (nominals : Nominal_generics.t)
+let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
     ?(optimization_level = Util.Optimization_level.default) (prog : Ast.program)
     : Typed_ast.program =
   (* create global var ctxt *)
@@ -751,7 +837,9 @@ let type_concrete_program (nominals : Nominal_generics.t)
   let fns, cns, pns, gds = Ast.partition_declarations prog in
   let fns = List.map Ast.bind_fdecl_params fns in
   let pns = List.map Ast.bind_proto_params pns in
-  let class_names = create_class_name_ctxt Tctxt.empty cns in
+  let class_names =
+    create_class_name_ctxt { Tctxt.empty with gpu_functions } cns
+  in
   let interfaces = Ast.interface_declarations prog in
   let interface_ctxt = create_interface_ctxt class_names interfaces in
   (* Validate alias targets even when unused, using the same rules as every
@@ -825,6 +913,7 @@ let type_concrete_program (nominals : Nominal_generics.t)
         interfaces )
 
 let type_program ?(optimization_level = Util.Optimization_level.default) prog =
+  let gpu_functions = validate_gpu_annotations prog in
   let prog = Type_aliases.expand prog in
   let functions, classes, prototypes, _ = Ast.partition_declarations prog in
   let nominals =
@@ -842,7 +931,8 @@ let type_program ?(optimization_level = Util.Optimization_level.default) prog =
   in
   let rec specialize () =
     let concrete = Nominal_generics.prepare nominals prog in
-    try type_concrete_program nominals ~optimization_level concrete
+    try
+      type_concrete_program nominals ~gpu_functions ~optimization_level concrete
     with Nominal_generics.New_instances -> specialize ()
   in
   try

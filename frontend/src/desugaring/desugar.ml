@@ -94,6 +94,20 @@ let lower_class_fields structs classes =
 
 let desugar_program (prog : Typed.program) : program =
   let (Prog (optimization_level, fns, cns, pns, gds, interfaces)) = prog in
+  let gpu_annotation =
+    List.find_map
+      (fun (fn : Typed.fdecl) ->
+        match fn.execution_space with
+        | Util.Gpu.Host -> None
+        | Util.Gpu.Device loc | Util.Gpu.Global loc -> Some loc)
+      fns
+  in
+  Option.iter
+    (fun loc ->
+      desugar_error
+        (Util.Range.string_of_range loc
+        ^ ": Use -check-only to check GPU programs."))
+    gpu_annotation;
   let desugared_fns = List.map desugar_fn fns in
   let desugared_protos = List.map desugar_proto pns in
   let interfaces = List.map lower_interface interfaces in
