@@ -8,3 +8,10 @@ export @global fun inspect_threads(limit: u32) => void {
         return;
     }
 }
+
+fun main() => i32 {
+    let blocks = 16;
+    let threads = 256;
+    inspect_threads<<<blocks, threads>>>(4096);
+    return 0;
+}

@@ -75,10 +75,137 @@ let builtin_test (spelling, builtin, type_name) =
       assert_equal read returned
   | _ -> assert_failure "Expected typed GPU definitions with built-in reads"
 
+let launch_source body =
+  "@global fun kernel(limit: u32) {} fun main() { " ^ body ^ " }"
+
+let launches source =
+  let (T.Prog (_, functions, _, _, _, _)) = type_ok source in
+  let main = List.find (fun (fn : T.fdecl) -> fn.fname = "main") functions in
+  List.filter_map
+    (function T.SLaunch launch -> Some launch | _ -> None)
+    main.body
+
+let test_launch_arguments_and_geometry _ =
+  let fixed size = T.Fixed_axis (Z.of_int size) in
+  match
+    launches
+      (launch_source
+         {|let blocks = 16;
+           kernel<<<blocks, (4, 8, 2)>>>(42);
+           kernel<<<4294967295, (blocks, 8)>>>(1);|})
+  with
+  | [ first; second ] -> (
+      assert_equal "kernel" first.kernel;
+      assert_equal T.[ TInt (TUnsigned Tu32) ] first.argument_types;
+      assert_equal T.[ Int (Z.of_int 42, TUnsigned Tu32) ] first.arguments;
+      (match (first.grid.input, first.grid.axes) with
+      | T.(
+          ( Id ("blocks", TInt (TSigned Ti32)),
+            (Checked_axis (TSigned Ti32, loc), Default_axis, Default_axis) )) ->
+          let filename, (line, _), _ = loc in
+          assert_equal ("gpu.bl", 2) (filename, line)
+      | _ -> assert_failure "Expected a checked scalar and two default axes");
+      assert_equal (fixed 4, fixed 8, fixed 2) first.block.axes;
+      assert_equal
+        T.(Fixed_axis (Z.of_string "4294967295"), Default_axis, Default_axis)
+        second.grid.axes;
+      match second.block.axes with
+      | T.(Checked_axis (TSigned Ti32, _), Fixed_axis size, Default_axis) ->
+          assert_equal (Z.of_int 8) size
+      | _ -> assert_failure "Expected mixed tuple axes and a default z axis")
+  | _ -> assert_failure "Expected two typed launches"
+
+let test_launch_tuple_expression _ =
+  match
+    launches
+      {|@global fun kernel() {}
+fun geometry(x: i32, y: u32) => (i32, u32) { return (x, y); }
+fun main() {
+  let threads: i64 = 32;
+  kernel<<<geometry(4, 8), threads>>>();
+}|}
+  with
+  | [ { grid; block; _ } ] -> (
+      (match (grid.input, grid.axes) with
+      | T.(
+          ( Call (Id ("geometry", _), _, _, _),
+            ( Checked_axis (TSigned Ti32, _),
+              Checked_axis (TUnsigned Tu32, _),
+              Default_axis ) )) ->
+          ()
+      | _ ->
+          assert_failure
+            "Expected one tuple-producing call with per-axis checks");
+      match block.axes with
+      | T.(Checked_axis (TSigned Ti64, _), Default_axis, Default_axis) -> ()
+      | _ -> assert_failure "Expected the runtime check to preserve i64")
+  | _ -> assert_failure "Expected one typed launch"
+
+let launch_errors =
+  [
+    ( "host target",
+      "fun f() {} fun main() { f<<<1, 1>>>(); }",
+      "target must be a named @global kernel" );
+    ( "device helper target",
+      "@device fun f() {} fun main() { f<<<1, 1>>>(); }",
+      "target must be a named @global kernel" );
+    ( "shadowed kernel",
+      launch_source "let kernel: () -> void = fn[]() {}; kernel<<<1, 1>>>();",
+      "target must be a named @global kernel" );
+    ( "launch from a kernel",
+      "@global fun f() { f<<<1, 1>>>(); }",
+      "only be launched from host code" );
+    ( "launch from a device helper",
+      "@global fun f() {} @device fun g() { f<<<1, 1>>>(); }",
+      "only be launched from host code" );
+    ( "void launch as a value",
+      launch_source "let result = kernel<<<1, 1>>>(42);",
+      "void kernel launch cannot be used as a value" );
+    ( "missing kernel argument",
+      launch_source "kernel<<<1, 1>>>();",
+      "expected 1 but got 0" );
+    ( "kernel argument type",
+      launch_source "kernel<<<1, 1>>>(true);",
+      "Expected u32" );
+    ( "missing block size",
+      launch_source "kernel<<<1>>>(42);",
+      "exactly two configuration fields" );
+    ( "extra configuration fields",
+      launch_source "kernel<<<1, 1, 0, 0>>>(42);",
+      "exactly two configuration fields" );
+    ( "zero grid",
+      launch_source "kernel<<<0, 1>>>(42);",
+      "grid dimension must be a positive u32" );
+    ( "negative block",
+      launch_source "kernel<<<1, -1>>>(42);",
+      "block dimension must be a positive u32" );
+    ( "oversized grid",
+      launch_source "kernel<<<4294967296, 1>>>(42);",
+      "grid dimension must be a positive u32" );
+    ( "folded zero axis",
+      launch_source "kernel<<<(1, 2 - 2), 1>>>(42);",
+      "grid dimension must be a positive u32" );
+    ( "cast zero axis",
+      launch_source "kernel<<<1, (256 as u8)>>>(42);",
+      "block dimension must be a positive u32" );
+    ( "float size",
+      launch_source "kernel<<<1, 1.5>>>(42);",
+      "block dimension must be an integer" );
+    ( "boolean tuple axis",
+      launch_source "let block = (1, true); kernel<<<1, block>>>(42);",
+      "block dimension must be an integer" );
+    ( "too many axes",
+      launch_source "kernel<<<(1, 1, 1, 1), 1>>>(42);",
+      "Tuples must contain two or three elements" );
+  ]
+
 let suite =
   "GPU frontend"
   >::: [
          "built-ins" >::: List.map builtin_test builtin_cases;
+         "launch arguments and geometry" >:: test_launch_arguments_and_geometry;
+         "launch with a tuple expression" >:: test_launch_tuple_expression;
+         "launch diagnostics" >::: List.map rejects launch_errors;
          ( "GPU definitions stop before lowering" >:: fun _ ->
            match
              Desugaring.Desugar.desugar_prog (type_ok "@global fun f() {}")

@@ -28,9 +28,6 @@ let check_gpu_scalar node = function
 
 let in_device_code (tc : Tctxt.t) = Gpu.is_device_code tc.execution_space
 
-let reject_untyped_launch node =
-  type_error node "Kernel launch validation is not implemented yet."
-
 let lookup_gpu_variable tc name =
   match Gpu.variable name with
   | Some _ as builtin
@@ -72,6 +69,17 @@ let type_integer_constant ?(description = "Constant expression result") node
       (description ^ " " ^ Z.to_string value ^ " does not fit in "
      ^ Printer.show_ty ty ^ ".")
 
+let rec launch_integer_constant = function
+  | Typed_ast.Int (value, _) -> Some value
+  | Typed_ast.Cast (value, TInt int_ty) ->
+      Option.map
+        (fun n ->
+          match int_ty with
+          | Typed_ast.TSigned ty -> Z.signed_extract n 0 (sint_width ty)
+          | Typed_ast.TUnsigned ty -> Z.extract n 0 (uint_width ty))
+        (launch_integer_constant value)
+  | _ -> None
+
 let validate_assignment_operator stmt_n op lhs_ty =
   let require_number () =
     if not (is_number lhs_ty) then
@@ -109,7 +117,11 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
     Tctxt.t * Typed_ast.stmt * bool =
   let { elt = stmt; loc = _ } = stmt_n in
   match stmt with
-  | SLaunch _ -> reject_untyped_launch stmt_n
+  | SLaunch launch ->
+      let launch =
+        type_launch tc { stmt_n with elt = () } launch enclosing_class
+      in
+      (tc, Typed_ast.SLaunch launch, false)
   | (Destructure _ | ForEach _ | Free _) when in_device_code tc ->
       type_error stmt_n "This statement is not supported in GPU functions."
   | Destructure (pattern, annotation, init, const) ->
@@ -302,7 +314,9 @@ and type_exp ?(expected : Typed_ast.ty option) (tc : Tctxt.t) (e : Ast.exp node)
     (enclosing_class : id option) : Typed_ast.exp * Typed_ast.ty =
   let { elt = e'; loc = _ } = e in
   match e' with
-  | Launch _ -> reject_untyped_launch e
+  | Launch launch ->
+      ignore (type_launch tc { e with elt = () } launch enclosing_class);
+      type_error e "A void kernel launch cannot be used as a value."
   | (Tuple _ | Null | Str _ | Array _ | Lambda _ | TypedLambda _ | ObjInit _)
     when in_device_code tc ->
       type_error e "GPU functions support only scalar values."
@@ -873,6 +887,75 @@ and request_generic tc node fn bindings : Generics.instance =
       state node fn bindings
   with Generics.CannotInfer (_, message) ->
     raise (Generics.CannotInfer (node.loc, message))
+
+and type_launch tc node { callee; configuration; arguments } enclosing_class :
+    Typed_ast.launch =
+  if in_device_code tc then
+    type_error node "GPU kernels can only be launched from host code.";
+  let invalid_target () =
+    type_error callee "GPU launch target must be a named @global kernel."
+  in
+  let kernel =
+    match callee.elt with
+    | Id name -> (
+        match lookup_gpu_function tc enclosing_class name with
+        | Some (Gpu.Global _) -> name
+        | _ -> invalid_target ())
+    | _ -> invalid_target ()
+  in
+  let grid, block =
+    match configuration with
+    | [ grid; block ] ->
+        let grid = type_launch_dimensions tc "grid" grid enclosing_class in
+        let block = type_launch_dimensions tc "block" block enclosing_class in
+        (grid, block)
+    | _ ->
+        type_error node
+          "GPU launch requires exactly two configuration fields (grid and \
+           block)."
+  in
+  let kernel_ty, _ = Option.get (Tctxt.lookup_global_option kernel tc) in
+  match type_func_app arguments kernel_ty false tc enclosing_class with
+  | Ok (argument_types, arguments, _) ->
+      { kernel; grid; block; arguments; argument_types }
+  | Error message -> type_error node message
+
+and type_launch_dimensions tc kind node enclosing_class :
+    Typed_ast.launch_dimensions =
+  let dimension = "GPU launch " ^ kind ^ " dimension" in
+  let input, input_ty = type_exp tc node enclosing_class in
+  let axis source ty value =
+    match ty with
+    | Typed_ast.TInt int_ty -> (
+        match Option.bind value launch_integer_constant with
+        | Some size ->
+            if Z.sign size <= 0 || not (fits_in_int_ty size (TUnsigned Tu32))
+            then type_error source (dimension ^ " must be a positive u32.");
+            Typed_ast.Fixed_axis size
+        | None -> Typed_ast.Checked_axis (int_ty, source.loc))
+    | _ -> type_error source (dimension ^ " must be an integer.")
+  in
+  let axes =
+    match input_ty with
+    | Typed_ast.TTuple types -> (
+        match (node.elt, input) with
+        | Tuple elements, Typed_ast.Tuple (values, _) ->
+            List.map2
+              (fun source (ty, value) -> axis source ty (Some value))
+              elements
+              (List.combine types values)
+        | _ -> List.map (fun ty -> axis node ty None) types)
+    | _ -> [ axis node input_ty (Some input) ]
+  in
+  let axes =
+    match axes with
+    | [ x ] -> (x, Typed_ast.Default_axis, Typed_ast.Default_axis)
+    | [ x; y ] -> (x, y, Typed_ast.Default_axis)
+    | [ x; y; z ] -> (x, y, z)
+    | _ ->
+        type_error node (dimension ^ " must have two or three tuple elements.")
+  in
+  { input; axes }
 
 and type_call ?expected tc node f args from_exp enclosing_class =
   let gpu_function =

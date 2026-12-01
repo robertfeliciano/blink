@@ -111,6 +111,7 @@ and stmt =
       * exp list
       * ty list
       * ret_ty (* includes return type of function just for mangling purposes *)
+  | SLaunch of launch
   | If of exp * block * block
   | For of
       id
@@ -127,6 +128,26 @@ and stmt =
   | Free of exp list
 
 and block = stmt list
+
+and launch = {
+  kernel : id;
+  grid : launch_dimensions;
+  block : launch_dimensions;
+  arguments : exp list;
+  argument_types : ty list;
+}
+
+and launch_dimensions = {
+  (* Evaluate this scalar or tuple once, then read its axes in order. Grid
+     and block are evaluated in that order before the kernel arguments. *)
+  input : exp;
+  axes : launch_axis * launch_axis * launch_axis;
+}
+
+and launch_axis =
+  | Default_axis (* An omitted axis has size 1. *)
+  | Fixed_axis of Z.t
+  | Checked_axis of int_ty * Util.Range.t (* A positive u32 at launch time. *)
 
 type annotation = id * exp list option
 

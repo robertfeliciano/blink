@@ -156,8 +156,9 @@ Keep constness and class context intact when extending context operations.
 Function prototypes and definitions are collected before bodies are checked.
 The portable GPU frontend records execution space for `@device` helpers and
 `@global` kernels. Both can read the execution-configuration built-ins and call
-`@device` helpers directly. GPU programs stop at the typed AST in `-check-only`
-mode. See `examples/cu/` for syntax and supported types.
+`@device` helpers directly. Host launches use `kernel<<<grid, block>>>(args)`.
+Typing checks the target, geometry, and kernel arguments. GPU programs stop at
+the typed AST in `-check-only` mode. See `examples/cu/` for supported types.
 Classes track fields and method headers in a separate class context.
 Generic top-level functions use `fun identity<T>(value: T) => T` syntax. The source
 AST binds located `TParam` types before module resolution. Calls and function

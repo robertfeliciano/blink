@@ -16,6 +16,25 @@ let types name sources = name >:: fun _ -> assert_types sources
 let suite =
   "module resolver"
   >::: [
+         types "named and qualified GPU launches"
+           [
+             ([ "helper" ], "export @global fun kernel(n: u32) {}");
+             ( [ "main" ],
+               {|import kernel from helper;
+import helper as gpu;
+fun main() {
+  let grid = 8;
+  gpu.kernel<<<grid, (8, 4)>>>(42);
+  kernel<<<grid, 32>>>(42);
+}|}
+             );
+           ];
+         rejects "private GPU launch target" "is private"
+           [
+             ([ "helper" ], "@global fun kernel() {}");
+             ( [ "main" ],
+               "import helper; fun main() { helper.kernel<<<1, 1>>>(); }" );
+           ];
          types "named and qualified aliases preserve defining module scope"
            [
              ( [ "helper" ],

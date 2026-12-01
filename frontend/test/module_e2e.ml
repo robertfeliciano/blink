@@ -9,6 +9,7 @@ let example_source name =
   Core.In_channel.read_all
     (executable_path ("../../../../examples/modules/" ^ name))
 
+let gpu_example = executable_path "../../../../examples/cu/kernels.bl"
 let stdlib_source = executable_path "../../../../runtime/stdlib/io.bl"
 
 let command ?(options = []) filename =
@@ -39,11 +40,61 @@ let negative ?(options = []) ?(also = []) name files expected =
         (expected :: also);
       assert_bool "no output on failure" (not (Sys.file_exists "new_output.ll")))
 
+let check_gpu_frontend ~annotated_file expected =
+  assert_success_silently "GPU frontend check"
+    (command ~options:[ "-check-only"; "-print-typed-ast" ] "main.bl");
+  let stdout = Core.In_channel.read_all "command.stdout" in
+  List.iter (fun substring -> assert_contains ~substring stdout) expected;
+  assert_bool "check-only emitted no IR" (not (Sys.file_exists "new_output.ll"));
+  assert_exit_code 1
+    (command "main.bl" ^ " > compiler.stdout 2> compiler.stderr");
+  let stderr = Core.In_channel.read_all "compiler.stderr" in
+  assert_contains ~substring:(annotated_file ^ "[") stderr;
+  assert_contains ~substring:"Use -check-only" stderr;
+  assert_bool "GPU compilation emitted no host IR"
+    (not (Sys.file_exists "new_output.ll"))
+
+let gpu_launch_tests =
+  let invalid_launch name source expected =
+    negative ~options:[ "-check-only" ] ~also:[ "main.bl:2:" ] name
+      [ ("main.bl", source) ]
+      expected
+  in
+  "GPU launch validation"
+  >::: [
+         ( "check-only validates the kernel example" >:: fun context ->
+           in_temp_dir ~prefix:"blink-gpu-launch" context (fun () ->
+               write_sources (Sys.getcwd ())
+                 [ ("main.bl", Core.In_channel.read_all gpu_example) ];
+               check_gpu_frontend ~annotated_file:"main.bl"
+                 [
+                   "SLaunch(";
+                   "inspect_threads, grid=Id(blocks, i32) -> (checked i32, 1, \
+                    1)";
+                   "block=Id(threads, i32) -> (checked i32, 1, 1)";
+                   "Int(4096, u32) : u32";
+                 ]) );
+         invalid_launch "host function as a launch target"
+           "fun host() {}\nfun main() { host<<<1, 1>>>(); }"
+           "GPU launch target must be a named @global kernel";
+         invalid_launch "launch inside a kernel"
+           "@global fun inner() {}\n@global fun outer() { inner<<<1, 1>>>(); }"
+           "GPU kernels can only be launched from host code";
+         invalid_launch "invalid launch dimensions"
+           "@global fun kernel() {}\nfun main() { kernel<<<1, (32, 0)>>>(); }"
+           "GPU launch block dimension must be a positive u32";
+         invalid_launch "mismatched kernel arguments"
+           "@global fun kernel(limit: u32) {}\n\
+            fun main() { kernel<<<1, 1>>>(true); }"
+           "Expected u32";
+       ]
+
 let suite =
   "module native integration"
   >::: List.concat
          [
            [
+             gpu_launch_tests;
              ( "check-only GPU module graph" >:: fun context ->
                in_temp_dir ~prefix:"blink-gpu-frontend" context (fun () ->
                    write_sources (Sys.getcwd ())
@@ -66,24 +117,9 @@ export @global fun inspect(limit: u32) {
 fun main() => i32 { return 0; }|}
                        );
                      ];
-                   assert_success_silently "GPU frontend check"
-                     (command
-                        ~options:[ "-check-only"; "-print-typed-ast" ]
-                        "main.bl");
-                   let stdout = Core.In_channel.read_all "command.stdout" in
-                   List.iter
-                     (fun substring -> assert_contains ~substring stdout)
-                     [ "@global"; "@device"; "Gpu_builtin(threadIdx.x, u32)" ];
-                   assert_bool "check-only emitted no IR"
-                     (not (Sys.file_exists "new_output.ll"));
-                   assert_exit_code 1
-                     (command "main.bl"
-                    ^ " > compiler.stdout 2> compiler.stderr");
-                   let stderr = Core.In_channel.read_all "compiler.stderr" in
-                   assert_contains ~substring:"helpers.bl[" stderr;
-                   assert_contains ~substring:"Use -check-only" stderr;
-                   assert_bool "GPU compilation emitted no host IR"
-                     (not (Sys.file_exists "new_output.ll"))) );
+                   check_gpu_frontend ~annotated_file:"helpers.bl"
+                     [ "@global"; "@device"; "Gpu_builtin(threadIdx.x, u32)" ])
+             );
              ( "check-only host program" >:: fun context ->
                in_temp_dir ~prefix:"blink-check-only" context (fun () ->
                    write_sources (Sys.getcwd ())

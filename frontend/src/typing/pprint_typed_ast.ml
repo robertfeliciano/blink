@@ -223,6 +223,16 @@ and show_stmt ?(lvl = 0) = function
       Printf.sprintf "%sSCall(%s, [\n%s\n%s])->%s" (indent lvl)
         (show_exp ~lvl:(lvl + 1) fn)
         args_s (indent lvl) (show_ret_ty t)
+  | SLaunch { kernel; grid; block; arguments; argument_types } ->
+      let args =
+        String.concat ";\n"
+          (show_call_args ~lvl:(lvl + 2) arguments argument_types)
+      in
+      Printf.sprintf "%sSLaunch(%s, grid=%s, block=%s, [\n%s\n%s])" (indent lvl)
+        kernel
+        (show_launch_dimensions grid)
+        (show_launch_dimensions block)
+        args (indent lvl)
   | If (cond, tblock, eblock) ->
       Printf.sprintf "%sIf(\n%scond=%s,\n%sthen=[\n%s\n%s],\n%selse=[\n%s\n%s])"
         (indent lvl)
@@ -268,6 +278,15 @@ and show_stmt ?(lvl = 0) = function
 
 and show_block ?(lvl = 0) b =
   String.concat ";\n" (List.map (fun s -> show_stmt ~lvl s) b)
+
+and show_launch_dimensions { input; axes = x, y, z } =
+  let show_axis = function
+    | Default_axis -> "1"
+    | Fixed_axis size -> Z.to_string size
+    | Checked_axis (ty, _) -> "checked " ^ show_int_ty ty
+  in
+  Printf.sprintf "%s -> (%s, %s, %s)" (show_exp input) (show_axis x)
+    (show_axis y) (show_axis z)
 
 and show_call_args ~lvl args arg_types =
   match (args, arg_types) with

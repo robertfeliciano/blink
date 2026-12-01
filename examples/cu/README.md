@@ -13,9 +13,14 @@ typed tree:
 from GPU code. Both can use the read-only `u32` components `.x`, `.y`, and `.z`
 of `threadIdx`, `blockIdx`, `blockDim`, and `gridDim`. `warpSize` is an `i32`
 whose value depends on the target. GPU code currently supports scalar values,
-control flow, and direct calls to `@device` helpers. The check-only path requires
-neither a GPU nor the CUDA or ROCm toolkits. Launches and GPU code generation are
-future milestones.
+control flow, and direct calls to `@device` helpers.
+
+The host launches the kernel with `inspect_threads<<<blocks, threads>>>(4096)`.
+The two configuration expressions give the grid and block dimensions. Each
+accepts an integer or a two- or three-element integer tuple. Omitted axes have
+size `1`. `-check-only` validates the launch and its kernel arguments without
+requiring a GPU or the CUDA or ROCm toolkits. GPU code generation is a future
+milestone.
 
 ## CUDA interop
 
