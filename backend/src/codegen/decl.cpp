@@ -20,7 +20,7 @@ void DeclToLLVisitor::codegenFunctionProto(const FDecl& fn) {
     if (fn.fname == "main")
         linkage = llvm::Function::ExternalLinkage;
 
-    llvm::Function* llfn = llvm::Function::Create(ftyp, linkage, fn.fname, gen.mod.get());
+    llvm::Function* llfn = llvm::Function::Create(ftyp, linkage, fn.fname, gen.mod);
     if (fn.isInline)
         llfn->addFnAttr(llvm::Attribute::AlwaysInline);
 
@@ -46,7 +46,7 @@ void DeclToLLVisitor::codegenProto(const Proto& p) {
 
     llvm::FunctionType* ftyp = llvm::FunctionType::get(llRetTy, argTys, false);
 
-    llvm::Function* llfn = llvm::Function::Create(ftyp, linkage, p.fname, gen.mod.get());
+    llvm::Function* llfn = llvm::Function::Create(ftyp, linkage, p.fname, gen.mod);
 }
 
 void DeclToLLVisitor::codegenFunctionPrototypes(const std::vector<Proto>& ps, const std::vector<FDecl>& fns) {

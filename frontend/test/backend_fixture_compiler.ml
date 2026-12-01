@@ -649,22 +649,24 @@ let fixtures =
     ("tuple-aggregate-calls", tuple_aggregate_calls);
   ]
 
-let () =
-  if Array.length Sys.argv <> 2 && Array.length Sys.argv <> 3 then (
-    Printf.eprintf "usage: %s FIXTURE [-O0|-O2]\n" Sys.argv.(0);
-    exit 2);
-  match List.assoc_opt Sys.argv.(1) fixtures with
+let emit_fixture name level =
+  match List.assoc_opt name fixtures with
   | Some build ->
-      let level =
-        if Array.length Sys.argv = 2 then optimization_level
-        else
-          match Sys.argv.(2) with
-          | "-O0" -> Util.Optimization_level.O0
-          | "-O2" -> Util.Optimization_level.O2
-          | option -> invalid_arg ("unknown optimization level: " ^ option)
-      in
       let (DA.Prog (_, fs, cs, ps, gs, interfaces)) = build () in
       DA.convert_caml_ast (DA.Prog (level, fs, cs, ps, gs, interfaces))
   | None ->
-      Printf.eprintf "unknown backend fixture: %s\n" Sys.argv.(1);
+      Printf.eprintf "unknown backend fixture: %s\n" name;
+      exit 2
+
+let () =
+  match Array.to_list Sys.argv with
+  | [ _; name ] -> emit_fixture name optimization_level
+  | [ _; name; "-O0" ] -> emit_fixture name Util.Optimization_level.O0
+  | [ _; name; "-O2" ] -> emit_fixture name Util.Optimization_level.O2
+  | [ _; first; "-then"; second ] ->
+      emit_fixture first optimization_level;
+      Sys.rename "new_output.ll" "first_output.ll";
+      emit_fixture second optimization_level
+  | _ ->
+      Printf.eprintf "usage: %s FIXTURE [-O0|-O2|-then FIXTURE]\n" Sys.argv.(0);
       exit 2
