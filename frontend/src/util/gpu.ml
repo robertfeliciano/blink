@@ -1,3 +1,4 @@
+type backends = Cuda | Hip | Cuda_and_hip
 type execution_space = Host | Device of Range.t | Global of Range.t
 
 let is_device_code = function Host -> false | Device _ | Global _ -> true

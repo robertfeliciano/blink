@@ -6,7 +6,7 @@ From the repository root, check the portable Blink kernel example and print its
 typed tree:
 
 ```sh
-./blink -check-only -print-typed-ast examples/cu/kernels.bl
+./blink --cuda -check-only -print-typed-ast examples/cu/kernels.bl
 ```
 
 `@global` marks a `void` kernel entry point. `@device` marks a helper callable
@@ -20,7 +20,7 @@ The two configuration expressions give the grid and block dimensions. Each
 accepts an integer or a two- or three-element integer tuple. Omitted axes have
 size `1`. `-check-only` validates the launch and its kernel arguments without
 requiring a GPU or the CUDA or ROCm toolkits. GPU code generation is a future
-milestone.
+milestone. GPU annotations require `--cuda`, `--hip`, or both.
 
 ## CUDA interop
 

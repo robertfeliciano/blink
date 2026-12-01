@@ -42,12 +42,13 @@ let negative ?(options = []) ?(also = []) name files expected =
 
 let check_gpu_frontend ~annotated_file expected =
   assert_success_silently "GPU frontend check"
-    (command ~options:[ "-check-only"; "-print-typed-ast" ] "main.bl");
+    (command ~options:[ "--cuda"; "-check-only"; "-print-typed-ast" ] "main.bl");
   let stdout = Core.In_channel.read_all "command.stdout" in
   List.iter (fun substring -> assert_contains ~substring stdout) expected;
   assert_bool "check-only emitted no IR" (not (Sys.file_exists "new_output.ll"));
   assert_exit_code 1
-    (command "main.bl" ^ " > compiler.stdout 2> compiler.stderr");
+    (command ~options:[ "--cuda" ] "main.bl"
+    ^ " > compiler.stdout 2> compiler.stderr");
   let stderr = Core.In_channel.read_all "compiler.stderr" in
   assert_contains ~substring:(annotated_file ^ "[") stderr;
   assert_contains ~substring:"Use -check-only" stderr;
@@ -56,7 +57,9 @@ let check_gpu_frontend ~annotated_file expected =
 
 let gpu_launch_tests =
   let invalid_launch name source expected =
-    negative ~options:[ "-check-only" ] ~also:[ "main.bl:2:" ] name
+    negative
+      ~options:[ "--cuda"; "-check-only" ]
+      ~also:[ "main.bl:2:" ] name
       [ ("main.bl", source) ]
       expected
   in
@@ -89,12 +92,49 @@ let gpu_launch_tests =
            "Expected u32";
        ]
 
+let gpu_backend_flag_tests =
+  let files = [ ("main.bl", "@global fun kernel() {}") ] in
+  let unavailable flags message =
+    negative ~options:flags
+      ~also:[ "main.bl[1.2-1.8]"; "Use -check-only" ]
+      (String.concat " " flags ^ " reports code generation status")
+      files message
+  in
+  "GPU backend flags"
+  >::: [
+         ( "check-only accepts one or both backends" >:: fun context ->
+           in_temp_dir ~prefix:"blink-gpu-backend" context (fun () ->
+               write_sources (Sys.getcwd ()) files;
+               List.iter
+                 (fun flags ->
+                   assert_success_silently "GPU frontend check"
+                     (command ~options:("-check-only" :: flags) "main.bl"))
+                 [ [ "--cuda" ]; [ "--hip" ]; [ "--cuda"; "--hip" ] ];
+               assert_bool "check-only emitted no IR"
+                 (not (Sys.file_exists "new_output.ll"))) );
+         unavailable [ "--cuda" ] "CUDA code generation is pending";
+         unavailable [ "--hip" ] "HIP code generation is unavailable";
+         unavailable [ "--cuda"; "--hip" ]
+           "CUDA code generation is pending. HIP code generation is \
+            unavailable.";
+         negative "kernel compilation requires a backend" files
+           "main.bl[1.2-1.8]: GPU annotations require --cuda or --hip.";
+         negative ~options:[ "-check-only" ]
+           "checking an imported device helper requires a backend"
+           [
+             ("main.bl", "import helpers; fun main() {}");
+             ("helpers.bl", "export @device fun helper() {}");
+           ]
+           "helpers.bl[1.9-1.15]: GPU annotations require --cuda or --hip.";
+       ]
+
 let suite =
   "module native integration"
   >::: List.concat
          [
            [
              gpu_launch_tests;
+             gpu_backend_flag_tests;
              ( "check-only GPU module graph" >:: fun context ->
                in_temp_dir ~prefix:"blink-gpu-frontend" context (fun () ->
                    write_sources (Sys.getcwd ())
@@ -964,16 +1004,34 @@ fun main() => i32 {
                        "import helper; fun main() => i32 { return \
                         helper.answer(); }" );
                      ("helper.bl", "export fun answer() => i32 { return 42; }");
+                     ("gpu.bl", "@global fun kernel() {}");
                    ];
                  let invoke arguments =
                    String.concat " "
                      (List.map Filename.quote (wrapper :: arguments))
                  in
+                 List.iter
+                   (fun (flags, expected) ->
+                     assert_exit_code 1
+                       (invoke (Filename.concat root "gpu.bl" :: flags)
+                       ^ " > wrapper.stdout 2> wrapper.stderr");
+                     assert_contains ~substring:expected
+                       (Core.In_channel.read_all "wrapper.stderr"))
+                   [
+                     ([ "--cuda" ], "CUDA code generation is pending");
+                     ([ "--hip" ], "HIP code generation is unavailable");
+                     ( [ "--cuda"; "--hip" ],
+                       "CUDA code generation is pending. "
+                       ^ "HIP code generation is unavailable." );
+                   ];
+                 assert_bool "GPU compilation emitted no host IR"
+                   (not (Sys.file_exists "new_output.ll"));
                  assert_success_silently "compile wrapper"
                    (invoke
                       [
                         "-module-root";
                         root;
+                        "--cuda";
                         Filename.concat root "main.bl";
                         "-O2";
                       ]);

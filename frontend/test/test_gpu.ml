@@ -215,7 +215,9 @@ let suite =
                let diagnostic = Core.Error.to_string_hum error in
                assert_bool diagnostic
                  (Core.String.is_substring diagnostic
-                    ~substring:"gpu.bl[1.2-1.8]: Use -check-only") );
+                    ~substring:
+                      "gpu.bl[1.2-1.8]: GPU annotations require --cuda or \
+                       --hip.") );
          ( "forward helper calls and scalar control flow" >:: fun _ ->
            ignore
              (type_ok

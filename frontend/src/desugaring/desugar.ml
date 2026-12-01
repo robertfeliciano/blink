@@ -92,22 +92,36 @@ let lower_class_fields structs classes =
         functions ))
     (structs, []) classes
 
-let desugar_program (prog : Typed.program) : program =
-  let (Prog (optimization_level, fns, cns, pns, gds, interfaces)) = prog in
-  let gpu_annotation =
-    List.find_map
-      (fun (fn : Typed.fdecl) ->
-        match fn.execution_space with
-        | Util.Gpu.Host -> None
-        | Util.Gpu.Device loc | Util.Gpu.Global loc -> Some loc)
-      fns
+let gpu_compilation_error ~check_only gpu_backends
+    (Typed.Prog (_, fns, _, _, _, _)) =
+  let message =
+    match gpu_backends with
+    | None -> Some "GPU annotations require --cuda or --hip."
+    | Some _ when check_only -> None
+    | Some backends ->
+        let cuda = "CUDA code generation is pending." in
+        let hip = "HIP code generation is unavailable." in
+        let status =
+          match backends with
+          | Util.Gpu.Cuda -> cuda
+          | Util.Gpu.Hip -> hip
+          | Util.Gpu.Cuda_and_hip -> cuda ^ " " ^ hip
+        in
+        Some (status ^ " Use -check-only to check GPU programs.")
   in
-  Option.iter
-    (fun loc ->
-      desugar_error
-        (Util.Range.string_of_range loc
-        ^ ": Use -check-only to check GPU programs."))
-    gpu_annotation;
+  Option.bind message (fun message ->
+      List.find_map
+        (fun (fn : Typed.fdecl) ->
+          match fn.execution_space with
+          | Util.Gpu.Host -> None
+          | Util.Gpu.Device loc | Util.Gpu.Global loc ->
+              Some (Util.Range.string_of_range loc ^ ": " ^ message))
+        fns)
+
+let desugar_program ?gpu_backends (prog : Typed.program) : program =
+  Option.iter desugar_error
+    (gpu_compilation_error ~check_only:false gpu_backends prog);
+  let (Prog (optimization_level, fns, cns, pns, gds, interfaces)) = prog in
   let desugared_fns = List.map desugar_fn fns in
   let desugared_protos = List.map desugar_proto pns in
   let interfaces = List.map lower_interface interfaces in
@@ -163,8 +177,9 @@ let desugar_program (prog : Typed.program) : program =
       List.map desugar_global gds,
       interfaces )
 
-let desugar_prog (prog : Typed.program) : (program, Core.Error.t) result =
-  try Ok (desugar_program prog)
+let desugar_prog ?gpu_backends (prog : Typed.program) :
+    (program, Core.Error.t) result =
+  try Ok (desugar_program ?gpu_backends prog)
   with DesugarError msg ->
     let err = Fmt.str "Error: %s" msg in
     Error (Core.Error.of_string err)

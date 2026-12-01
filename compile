@@ -4,7 +4,7 @@ set -o pipefail
 FILENAME=""
 OPT_LEVEL="-O0"
 OPT_LEVEL_SET=false
-MODULE_OPTIONS=()
+BLINK_OPTIONS=()
 BLINK_BIN="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/blink"
 LLVM_LL="new_output.ll"
 LLVM_S="new_output.s"
@@ -21,8 +21,11 @@ parse_args() {
                     printf "Error: %s requires a directory argument\n" "$arg" >&2
                     return 1
                 fi
-                MODULE_OPTIONS+=("$arg" "$1")
+                BLINK_OPTIONS+=("$arg" "$1")
                 shift
+                ;;
+            --cuda|--hip)
+                BLINK_OPTIONS+=("$arg")
                 ;;
             -O0|-O1|-O2|-O3)
                 if [[ "$OPT_LEVEL_SET" == true ]]; then
@@ -68,7 +71,7 @@ sanitize_filename() {
 run_blink() {
     local fn; fn="$1"
     local optimization_level; optimization_level="$2"
-    if ! "$BLINK_BIN" "$optimization_level" "${MODULE_OPTIONS[@]}" "$fn"; then
+    if ! "$BLINK_BIN" "$optimization_level" "${BLINK_OPTIONS[@]}" "$fn"; then
         printf "Error: blink failed\n" >&2
         return 1
     fi

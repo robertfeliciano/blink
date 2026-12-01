@@ -144,7 +144,11 @@ Running `make` in the root directory of this project builds the entire compiler.
 
 Use `./blink -check-only example.bl` to resolve imports and type-check a program
 without emitting LLVM IR. The portable GPU frontend uses this mode for
-`@device` helpers and `@global` kernels. See the [GPU example](examples/cu/README.md).
+`@device` helpers and `@global` kernels. Both `blink` and `compile` accept
+`--cuda` to select NVIDIA CUDA and `--hip` to select AMD HIP. Both flags can
+be used together. Programs containing GPU annotations require at least one
+of these flags, including with `blink -check-only`. CUDA code generation is the
+next milestone. See the [GPU example](examples/cu/README.md).
 
 To build the frontend, you can simply run `dune build` in `frontend/`. 
 
