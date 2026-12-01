@@ -42,6 +42,8 @@ let command =
         flag "-print-typed-ast" no_arg ~doc:"Pretty print the typed AST"
       and print_dast =
         flag "-print-desugared-ast" no_arg ~doc:"Pretty print the desugared AST"
+      and check_only =
+        flag "-check-only" no_arg ~doc:"Type-check without generating code"
       and o0 = flag "-O0" no_arg ~doc:"Use LLVM -O0 optimizations (default)"
       and o1 = flag "-O1" no_arg ~doc:"Use LLVM -O1 optimizations"
       and o2 = flag "-O2" no_arg ~doc:"Use LLVM -O2 optimizations"
@@ -59,7 +61,7 @@ let command =
         let optimization_level = select_optimization_level o0 o1 o2 o3 in
         match
           compile_file ?module_root ?stdlib_root ~print_ast ~print_tast
-            ~print_dast ~optimization_level filename
+            ~print_dast ~check_only ~optimization_level filename
         with
         | Ok () -> ()
         | Error error ->

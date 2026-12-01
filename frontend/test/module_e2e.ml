@@ -43,6 +43,80 @@ let suite =
   "module native integration"
   >::: List.concat
          [
+           [
+             ( "check-only GPU module graph" >:: fun context ->
+               in_temp_dir ~prefix:"blink-gpu-frontend" context (fun () ->
+                   write_sources (Sys.getcwd ())
+                     [
+                       ( "helpers.bl",
+                         {|export @device fun position() => u32 {
+    return blockIdx.x * blockDim.x + threadIdx.x;
+}
+export @device fun touch(value: u32) {}
+export @device fun warpSize() => i32 { return 7; }|}
+                       );
+                       ( "main.bl",
+                         {|import helpers as gridDim;
+import touch, warpSize from helpers;
+export @global fun inspect(limit: u32) {
+    let tid = gridDim.position();
+    let named = warpSize();
+    if tid < limit { touch(tid); }
+}
+fun main() => i32 { return 0; }|}
+                       );
+                     ];
+                   assert_success_silently "GPU frontend check"
+                     (command
+                        ~options:[ "-check-only"; "-print-typed-ast" ]
+                        "main.bl");
+                   let stdout = Core.In_channel.read_all "command.stdout" in
+                   List.iter
+                     (fun substring -> assert_contains ~substring stdout)
+                     [ "@global"; "@device"; "Gpu_builtin(threadIdx.x, u32)" ];
+                   assert_bool "check-only emitted no IR"
+                     (not (Sys.file_exists "new_output.ll"));
+                   assert_exit_code 1
+                     (command "main.bl"
+                    ^ " > compiler.stdout 2> compiler.stderr");
+                   let stderr = Core.In_channel.read_all "compiler.stderr" in
+                   assert_contains ~substring:"helpers.bl[" stderr;
+                   assert_contains ~substring:"Use -check-only" stderr;
+                   assert_bool "GPU compilation emitted no host IR"
+                     (not (Sys.file_exists "new_output.ll"))) );
+             ( "check-only host program" >:: fun context ->
+               in_temp_dir ~prefix:"blink-check-only" context (fun () ->
+                   write_sources (Sys.getcwd ())
+                     [ ("main.bl", "fun main() => i32 { return 42; }") ];
+                   assert_success_silently "host frontend check"
+                     (command ~options:[ "-check-only" ] "main.bl");
+                   assert_bool "check-only emitted no IR"
+                     (not (Sys.file_exists "new_output.ll"))) );
+             negative ~options:[ "-check-only" ] ~also:[ "main.bl:1:" ]
+               "host call to imported device helper"
+               [
+                 ("helpers.bl", "export @device fun f() {} ");
+                 ("main.bl", "import helpers; fun main() { helpers.f(); }");
+               ]
+               "Host code cannot call @device";
+             negative ~options:[ "-check-only" ] ~also:[ "main.bl:1:" ]
+               "host GPU builtin is resolved for a type diagnostic"
+               [ ("main.bl", "fun main() => u32 { return threadIdx.x; }") ]
+               "only available in @device and @global";
+             negative ~options:[ "-check-only" ] ~also:[ "main.bl:1:" ]
+               "GPU annotation arguments are diagnosed before resolution"
+               [ ("main.bl", "@device(unknown) fun f() {}") ]
+               "GPU annotations do not take arguments";
+             negative ~options:[ "-check-only" ]
+               "GPU annotation conflict with C interop"
+               [ ("main.bl", "@C @device fun f() {}") ]
+               "GPU annotations cannot be combined with @C";
+             negative
+               ~options:[ "-check-only"; "-print-desugared-ast" ]
+               "check-only cannot print the desugared AST"
+               [ ("main.bl", "fun main() => i32 { return 42; }") ]
+               "-print-desugared-ast requires code generation";
+           ];
            native "tuple aliases generic inference and module-owned elements"
              [
                ( "model.bl",

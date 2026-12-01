@@ -1,0 +1,10 @@
+@device fun linear_thread_id() => u32 {
+    return blockIdx.x * blockDim.x + threadIdx.x;
+}
+
+export @global fun inspect_threads(limit: u32) => void {
+    let tid = linear_thread_id();
+    if tid >= limit {
+        return;
+    }
+}

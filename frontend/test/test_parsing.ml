@@ -22,6 +22,9 @@ let valid_programs =
   [
     ("minimal function", "fun main() => i32 { return 1; }");
     ("comments", "// before\nfun main() => i32 { /* inside */ return 0; }");
+    ( "GPU annotations and coordinate projection",
+      "@device fun index() => u32 { return threadIdx.x; }\n\
+       export @global fun kernel() { let x = index(); }" );
     ( "prototype",
       "@C fun puts(s: string) => i32;\nfun main() => i32 { return 0; }" );
     ( "class and method",

@@ -20,6 +20,10 @@ and ref_ty =
 
 and ret_ty = RetVoid | RetVal of ty
 
+let gpu_builtin_type = function
+  | Util.Gpu.Component _ -> TInt (TUnsigned Tu32)
+  | Util.Gpu.Warp_size -> TInt (TSigned Ti32)
+
 type unop = Neg | Not | BNeg [@@deriving show]
 
 type binop =
@@ -70,6 +74,7 @@ type exp =
   | Float of float * float_ty
   | Str of string
   | Id of id * ty
+  | Gpu_builtin of Util.Gpu.builtin
   | Call of exp * exp list * ty list * ty
   | Bop of binop * exp * exp * ty
   | Uop of unop * exp * ty
@@ -127,6 +132,7 @@ type annotation = id * exp list option
 
 type fdecl = {
   annotations : annotation list;
+  execution_space : Util.Gpu.execution_space;
   frtyp : ret_ty;
   fname : id;
   args : (ty * id) list;

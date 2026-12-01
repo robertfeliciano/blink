@@ -142,6 +142,10 @@ sudo ninja install
 
 Running `make` in the root directory of this project builds the entire compiler. This produces the `blink` executable. Running this on a `.bl` file will produce an LLVM-IR file called `new_output.ll`. The compiler accepts `-O0`, `-O1`, `-O2`, and `-O3`; when omitted, `-O0` is used.
 
+Use `./blink -check-only example.bl` to resolve imports and type-check a program
+without emitting LLVM IR. The portable GPU frontend uses this mode for
+`@device` helpers and `@global` kernels. See the [GPU example](examples/cu/README.md).
+
 To build the frontend, you can simply run `dune build` in `frontend/`. 
 
 ### Formatting and commit hooks

@@ -18,6 +18,8 @@ type interface_info = { fields : ifield list; methods : method_header list }
 
 type t = {
   generics : Generics.t option;
+  execution_space : Util.Gpu.execution_space;
+  gpu_functions : (id * Util.Gpu.execution_space) list;
   locals : ctxt;
   globals : ctxt;
   classes : class_ctxt;
@@ -29,6 +31,8 @@ type t = {
 let empty =
   {
     generics = None;
+    execution_space = Util.Gpu.Host;
+    gpu_functions = [];
     locals = [];
     globals = [];
     classes = [];
