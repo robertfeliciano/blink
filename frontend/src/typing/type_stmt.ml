@@ -28,6 +28,9 @@ let check_gpu_scalar node = function
 
 let in_device_code (tc : Tctxt.t) = Gpu.is_device_code tc.execution_space
 
+let reject_untyped_launch node =
+  type_error node "Kernel launch validation is not implemented yet."
+
 let lookup_gpu_variable tc name =
   match Gpu.variable name with
   | Some _ as builtin
@@ -106,6 +109,7 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
     Tctxt.t * Typed_ast.stmt * bool =
   let { elt = stmt; loc = _ } = stmt_n in
   match stmt with
+  | SLaunch _ -> reject_untyped_launch stmt_n
   | (Destructure _ | ForEach _ | Free _) when in_device_code tc ->
       type_error stmt_n "This statement is not supported in GPU functions."
   | Destructure (pattern, annotation, init, const) ->
@@ -298,6 +302,7 @@ and type_exp ?(expected : Typed_ast.ty option) (tc : Tctxt.t) (e : Ast.exp node)
     (enclosing_class : id option) : Typed_ast.exp * Typed_ast.ty =
   let { elt = e'; loc = _ } = e in
   match e' with
+  | Launch _ -> reject_untyped_launch e
   | (Tuple _ | Null | Str _ | Array _ | Lambda _ | TypedLambda _ | ObjInit _)
     when in_device_code tc ->
       type_error e "GPU functions support only scalar values."

@@ -264,6 +264,7 @@ let resolve graph : (program, diagnostic) result =
               Id symbol.identity
           | Proj (base, member) -> Proj (recurse base, member)
           | Call (callee, args) -> Call (recurse callee, List.map recurse args)
+          | Launch launch -> Launch (map_launch recurse launch)
           | Bop (op, left, right) -> Bop (op, recurse left, recurse right)
           | Uop (op, value) -> Uop (op, recurse value)
           | Index (base, index) -> Index (recurse base, recurse index)
@@ -343,6 +344,7 @@ let resolve graph : (program, diagnostic) result =
               | Ret value -> (Ret (Option.map recurse value), locals)
               | SCall (callee, args) ->
                   (SCall (recurse callee, List.map recurse args), locals)
+              | SLaunch launch -> (SLaunch (map_launch recurse launch), locals)
               | If (test, yes, no) ->
                   ( If
                       ( recurse test,

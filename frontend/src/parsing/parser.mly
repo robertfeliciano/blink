@@ -37,6 +37,7 @@ let loc (startpos:Lexing.position) (endpos:Lexing.position) (elt:'a) : 'a node =
 %token AT        /* @ */
 %token MOD       /* % */
 %token POW       /* ** */
+%token LAUNCH_OPEN /* <<< */
 %token LTLT      /* << */
 %token GTGT      /* >> */
 %token GTGTGT    /* >>> */
@@ -341,6 +342,12 @@ ref_ty:
     { RGeneric (gname, params) }
 
 %inline bop:
+  | op=launch_config_bop { op }
+  | GTGTGT { Ashr }
+
+/* The outer launch configuration reserves >>> as a delimiter. Parenthesized
+   expressions use the full operator set, including >>>. */
+%inline launch_config_bop:
   | PLUS  { Add }
   | MINUS { Sub }
   | MULT  { Mul }
@@ -352,7 +359,6 @@ ref_ty:
   | LTE   { Lte }
   | LTLT  { Shl }
   | GTGT  { Lshr }
-  | GTGTGT { Ashr }
   | GT    { Gt }
   | GTE   { Gte }
   | NEQ   { Neq }
@@ -398,9 +404,12 @@ ref_ty:
    ----------------------- *)
 
 exp:
-  | cond=exp QMARK when_true=exp COLON when_false=exp
+  | e=expression(bop) { e }
+
+expression(op):
+  | cond=expression(op) QMARK when_true=expression(op) COLON when_false=expression(op)
       { loc $startpos $endpos @@ Conditional (cond, when_true, when_false) }
-  | e1=exp b=bop e2=exp
+  | e1=expression(op) b=op e2=expression(op)
       { loc $startpos $endpos @@ Bop (b, e1, e2) }
   | u=unary
       { u }
@@ -451,6 +460,8 @@ postfix:
       { loc $startpos $endpos @@ Index (p, i) }
   | p=postfix LPAREN args=separated_list(COMMA, exp) RPAREN
       { loc $startpos $endpos @@ Call (p, args) }
+  | launch=kernel_launch
+      { loc $startpos $endpos (Launch launch) }
   // | cid=IDENT COLCOL fname=IDENT LPAREN args=separated_list(COMMA, exp) RPAREN
   //     { 
   //       let cid_node = { elt = cid; loc = Range.mk_lex_range $startpos(cid) $endpos(cid) } in
@@ -462,6 +473,11 @@ postfix:
   | p=postfix DOT i=IDENT
       { loc $startpos $endpos @@ Proj (p, i) }
   | l=lambda { l }
+
+kernel_launch:
+  | callee=postfix LAUNCH_OPEN configuration=separated_list(COMMA, expression(launch_config_bop)) GTGTGT
+    LPAREN arguments=separated_list(COMMA, exp) RPAREN
+      { { callee; configuration; arguments } }
 
 (* -----------------------
    LHS (for assignments)
@@ -578,6 +594,8 @@ stmt:
       { loc $startpos $endpos @@ Assn(p,a,e) }
   | cs=call_stmt
       { cs }
+  | launch=kernel_launch SEMI
+      { loc $startpos $endpos (SLaunch launch) }
   | ifs=if_stmt
       { ifs }
   | RETURN e=exp? SEMI
