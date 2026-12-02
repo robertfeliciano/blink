@@ -112,31 +112,29 @@ I recommend creating a custom opam switch to compile our OCaml code using Clang 
 
 Next, run `opam install . --deps-only` in `frontend/` which will install all the necessary dependencies listed in `blink.opam`. I've seen issues where `ounit2` won't be installed with this, but installing it separately should work. 
 
-To build the backend of the langauge (LLVM codegen) we need to install LLVM. This project currently uses LLVM 16.0.0; I have plans to update to a newer version soon. I specifically used LLVM 16.0.0 installed to my machine from the Github repo. 
+The backend supports LLVM 18.1.8 and LLVM 16. For a host build, use `clang`,
+`clang++`, `llvm-config`, and `llc` from the same installation. The Docker
+toolchain provides LLVM 16. LLVM can also be built from source. [LLVM build instructions](https://releases.llvm.org/18.1.8/docs/GettingStarted.html#getting-the-source-code-and-building-llvm)
 
-Here are some steps to install LLVM: 
+On Ubuntu 18.04 Arm64, LLVM 18.1.8 is available in the archived Bionic LLVM 18
+packages. The packages can be extracted with `dpkg-deb -x` into a user-local
+prefix. With the packages extracted into `~/.local/llvm-18`, run this from the
+worktree where you want to use LLVM 18. [Bionic package archive](https://apt.llvm.org/bionic/pool/main/l/llvm-toolchain-18/)
 
+```sh
+(
+    llvm_root="$HOME/.local/llvm-18/usr"
+    llvm_libs="$llvm_root/lib/aarch64-linux-gnu:$llvm_root/lib/llvm-18/lib"
+    export PATH="$llvm_root/lib/llvm-18/bin:$PATH"
+    export LD_LIBRARY_PATH="$llvm_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export LIBRARY_PATH="$llvm_libs${LIBRARY_PATH:+:$LIBRARY_PATH}"
+    export LLVM_DIR="$(llvm-config --cmakedir)"
+    make && make test
+)
 ```
-sudo apt install -y cmake ninja-build build-essential python3-dev libz-dev libxml2-dev
 
-git clone --depth 1 --branch llvmorg-16.0.0 https://github.com/llvm/llvm-project.git
-
-cd llvm-project
-
-mkdir build && cd build
-
-cmake -G Ninja -S ../llvm -B . \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DLLVM_ENABLE_PROJECTS="clang;lld;clang-tools-extra" \
-  -DLLVM_TARGETS_TO_BUILD="AArch64;AMDGPU;ARM;NVPTX;X86;XCore;RISCV" \
-  -DCMAKE_CXX_STANDARD=17 \
-  -DLLVM_ENABLE_ASSERTIONS=OFF \
-  -DCMAKE_INSTALL_PREFIX=/usr/local/llvm16
-
-ninja  # might need to specify parallel jobs with -j <cores>
-
-sudo ninja install
-```
+Run `./blink` and `./compile` with the same environment. Using a separate worktree
+for each LLVM version keeps the CMake and Dune build caches independent.
 
 ### Build
 

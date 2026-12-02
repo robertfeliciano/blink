@@ -1,6 +1,7 @@
 #include <codegen/decl.h>
 #include <codegen/generator.h>
 #include <llvm/IR/DataLayout.h>
+#include <llvm/TargetParser/Host.h>
 
 Generator::Generator()
     : ctxt(std::make_unique<llvm::LLVMContext>()), builder(std::make_unique<llvm::IRBuilder<>>(*ctxt)),
@@ -144,7 +145,7 @@ void Generator::codegenStdlib() {
         llvm::Function::Create(exit_type, llvm::Function::ExternalLinkage, "exit", this->mod.get());
 
     llvm::FunctionType* free_type =
-        llvm::FunctionType::get(llvm::Type::getVoidTy(*this->ctxt), {llvm::Type::getInt8PtrTy(*this->ctxt)}, false);
+        llvm::FunctionType::get(llvm::Type::getVoidTy(*this->ctxt), {builder->getPtrTy()}, false);
 
     llvm::Function* free_func =
         llvm::Function::Create(free_type, llvm::Function::ExternalLinkage, "free", this->mod.get());
