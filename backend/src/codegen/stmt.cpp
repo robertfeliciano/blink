@@ -57,8 +57,7 @@ Value* StmtToLLVisitor::operator()(const SCall& s) {
 
     auto it = gen.varEnv.find(s.callee);
     if (it != gen.varEnv.end()) {
-        llvm::Value* calleePtr =
-            gen.builder->CreateLoad(llvm::Type::getInt8PtrTy(*gen.ctxt), it->second, s.callee + "_load");
+        llvm::Value* calleePtr = gen.builder->CreateLoad(gen.builder->getPtrTy(), it->second, s.callee + "_load");
 
         std::vector<llvm::Type*> argTypes;
         argTypes.reserve(args.size());

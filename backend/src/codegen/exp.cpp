@@ -327,7 +327,7 @@ Value* ExpToLLVisitor::operator()(const ECall& e) {
         llvm::AllocaInst* calleeSlot = it->second;
 
         // load function pointer
-        Value* calleePtr = gen.builder->CreateLoad(llvm::Type::getInt8PtrTy(*gen.ctxt), calleeSlot, calleeId + "_load");
+        Value* calleePtr = gen.builder->CreateLoad(gen.builder->getPtrTy(), calleeSlot, calleeId + "_load");
 
         llvm::Type* retTy = gen.typeGen.codegenValueTy(e.ty);
 
@@ -382,10 +382,7 @@ Value* ExpToLLVisitor::operator()(const EArray& e) {
         Value* elemPtr = gen.builder->CreateInBoundsGEP(arrTy, arrPtr, {zero, idx}, "elem_ptr");
 
         if (isAggregate) {
-            Value* dest = gen.builder->CreateBitCast(elemPtr, llvm::Type::getInt8PtrTy(*gen.ctxt), "DestI8Ptr");
-            Value* src  = gen.builder->CreateBitCast(val, llvm::Type::getInt8PtrTy(*gen.ctxt), "SrcI8Ptr");
-
-            gen.builder->CreateMemCpy(dest, llvm::MaybeAlign(align), src, llvm::MaybeAlign(align), size, isVolatile);
+            gen.builder->CreateMemCpy(elemPtr, llvm::MaybeAlign(align), val, llvm::MaybeAlign(align), size, isVolatile);
         } else {
             gen.builder->CreateStore(val, elemPtr);
         }
@@ -476,7 +473,7 @@ Value* ExpToLLVisitor::allocateHeap(llvm::Type* type) {
     // TODO add malloc to blink's stdlib
     llvm::Function* mallocFn = gen.mod->getFunction("malloc");
     if (!mallocFn) {
-        llvm::FunctionType* mallocFTy = llvm::FunctionType::get(llvm::Type::getInt8PtrTy(*gen.ctxt), {i64Ty}, false);
+        llvm::FunctionType* mallocFTy = llvm::FunctionType::get(gen.builder->getPtrTy(), {i64Ty}, false);
 
         mallocFn = llvm::Function::Create(mallocFTy, llvm::Function::ExternalLinkage, "malloc", gen.mod.get());
     }
