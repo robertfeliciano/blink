@@ -3,16 +3,8 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
-#include "llvm/IR/PassManager.h"
 #include "llvm/IR/Type.h"
 #include "llvm/IR/Value.h"
-#include "llvm/MC/TargetRegistry.h"
-#include "llvm/Passes/OptimizationLevel.h"
-#include "llvm/Passes/PassBuilder.h"
-#include "llvm/Support/Host.h"
-#include "llvm/Support/TargetSelect.h"
-#include "llvm/Target/TargetMachine.h"
-#include "llvm/Target/TargetOptions.h"
 
 #include <bridge/decl.h>
 #include <bridge/exp.h>
@@ -24,8 +16,10 @@
 #include <codegen/stmt.h>
 #include <codegen/types.h>
 #include <map>
+#include <memory>
 #include <optional>
-#include <stdlib.h>
+#include <unordered_map>
+#include <vector>
 
 struct VariableStorage {
     llvm::Value* address;
@@ -33,10 +27,9 @@ struct VariableStorage {
 };
 
 struct Generator {
-    std::unique_ptr<llvm::LLVMContext>   ctxt;
-    std::unique_ptr<llvm::IRBuilder<>>   builder;
-    std::unique_ptr<llvm::Module>        mod;
-    std::unique_ptr<llvm::TargetMachine> targetMachine;
+    llvm::LLVMContext* const           ctxt;
+    std::unique_ptr<llvm::IRBuilder<>> builder;
+    llvm::Module* const                mod;
 
     std::unordered_map<std::string, llvm::AllocaInst*>     varEnv;
     std::unordered_map<std::string, llvm::GlobalVariable*> globalEnv;
@@ -65,10 +58,9 @@ struct Generator {
                                               const std::vector<std::unique_ptr<Exp>>& args);
     llvm::Value*         interfaceObject(llvm::Value* value);
 
-    void codegenStdlib();
-    void configureTarget();
-    void optimize(BlinkOptimizationLevel optimizationLevel);
-    Generator();
+    explicit Generator(llvm::Module& module);
+    Generator(const Generator&)            = delete;
+    Generator& operator=(const Generator&) = delete;
 
     std::optional<VariableStorage> findVariableStorage(const std::string& id) const;
 
@@ -95,5 +87,4 @@ struct Generator {
     const Ty& getExpTy(const Exp& e) { return expVisitor.getExpTy(e); }
 
     void codegenProgram(const Program& p);
-    void dumpLL(const std::string& filename);
 };

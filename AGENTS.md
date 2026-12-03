@@ -275,7 +275,8 @@ nested tuples and interface values remain aggregates.
 
 ### Backend bridge
 
-- `backend/main.cpp` defines `extern "C" convert_caml_ast`.
+- `backend/main.cpp` defines `extern "C" convert_caml_ast` and forwards the
+  converted program to the native emitter.
 - `backend/include/bridge/` declares C++ AST types and converters.
 - `backend/src/bridge/` implements conversions from OCaml runtime values.
 - Bridge files are divided into `types`, `exp`, `stmt`, `decl`, and `prog`.
@@ -292,20 +293,28 @@ Exercise every changed constructor through a backend or end-to-end test.
 - `backend/include/codegen/` declares the generator and visitor helpers.
 - `backend/src/codegen/` implements type, expression, statement, declaration,
   and lvalue lowering.
-- `backend/include/codegen/generator.h` owns the LLVM context and module.
-- `backend/src/codegen/generator.cpp` sets the target and pass pipeline.
+- `backend/include/codegen/generator.h` defines lowering state and visitors
+  for one LLVM module.
+- `backend/src/codegen/module.cpp` configures each module's target machine and
+  data layout, runs the optimization pipeline, and writes textual IR.
+- `backend/src/codegen/native.cpp` registers the native target, declares the
+  host runtime, and runs the native module pipeline.
 - `backend/include/util/` and `backend/src/util/` provide debug and print tools.
 - `backend/CMakeLists.txt` discovers OCaml and LLVM and builds `libbackend.a`.
 
-`Generator` owns mutually cooperating visitors.
+`CompilationModule` owns its LLVM context, module, and target machine.
+The pipeline registers the requested LLVM target before constructing the
+module and can configure its triple, CPU, features, and relocation model.
+`Generator` borrows the configured module and owns its lowering visitors.
 It also tracks local allocas, class/struct metadata, and loop branch targets.
-Program codegen declares classes first, then built-ins and function prototypes,
-then emits function bodies and runs the requested LLVM optimization pipeline.
+Program codegen declares classes and function prototypes, then emits function
+bodies. The native pipeline declares its runtime functions before lowering
+and runs the requested LLVM optimization pipeline after lowering.
 Global storage is declared before function bodies and kept separately from local
 allocas. Reads and assignments share local-first address lookup. Exported globals
 have one module-owned identity and storage location across every import; source
 exports do not require LLVM external linkage.
-The generated module targets the build host and uses position-independent code.
+The native module targets the build host and uses position-independent code.
 
 ### Tests
 

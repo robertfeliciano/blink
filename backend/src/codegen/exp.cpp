@@ -182,7 +182,7 @@ Value* ExpToLLVisitor::operator()(const EBop& e) {
 
             llvm::Type* arg_ty = lhs->getType();
 
-            llvm::Function* pow_fn = llvm::Intrinsic::getDeclaration(gen.mod.get(), llvm::Intrinsic::pow, {arg_ty});
+            llvm::Function* pow_fn = llvm::Intrinsic::getDeclaration(gen.mod, llvm::Intrinsic::pow, {arg_ty});
 
             return gen.builder->CreateCall(pow_fn, args, "powtmp");
         }
@@ -478,7 +478,7 @@ Value* ExpToLLVisitor::allocateHeap(llvm::Type* type) {
     if (!mallocFn) {
         llvm::FunctionType* mallocFTy = llvm::FunctionType::get(llvm::Type::getInt8PtrTy(*gen.ctxt), {i64Ty}, false);
 
-        mallocFn = llvm::Function::Create(mallocFTy, llvm::Function::ExternalLinkage, "malloc", gen.mod.get());
+        mallocFn = llvm::Function::Create(mallocFTy, llvm::Function::ExternalLinkage, "malloc", gen.mod);
     }
 
     Value* rawPtr = gen.builder->CreateCall(mallocFn, {sizeVal}, "rawmem");
