@@ -1,5 +1,6 @@
 open OUnit2
 module T = Typing.Typed_ast
+module D = Desugaring.Desugared_ast
 module Gpu = Util.Gpu
 
 let type_source source =
@@ -74,6 +75,32 @@ let builtin_test (spelling, builtin, type_name) =
       assert_equal (T.Gpu_builtin builtin) read;
       assert_equal read returned
   | _ -> assert_failure "Expected typed GPU definitions with built-in reads"
+
+let test_device_lowering _ =
+  let source =
+    {|@device fun helper() => u32 { return gridDim.z; }
+@global fun entry() { let count = helper(); }
+fun main() { entry<<<1, 1>>>(); }|}
+  in
+  match
+    Desugaring.Desugar.desugar_prog ~gpu_backends:Gpu.Cuda (type_ok source)
+  with
+  | Ok (D.Prog (_, [ helper; kernel ], [], [], [], [])) ->
+      assert_equal "helper" helper.fname;
+      assert_equal [ "device" ] helper.annotations;
+      assert_equal
+        D.
+          [
+            Ret
+              (Some
+                 (Gpu_builtin
+                    (Gpu.Component (Grid_dimensions, Z), TInt (TUnsigned Tu32))));
+          ]
+        helper.body;
+      assert_equal "entry" kernel.fname;
+      assert_equal [ "global" ] kernel.annotations
+  | Ok _ -> assert_failure "Expected only the lowered device helper and kernel"
+  | Error error -> assert_failure (Core.Error.to_string_hum error)
 
 let launch_source body =
   "@global fun kernel(limit: u32) {} fun main() { " ^ body ^ " }"
@@ -206,7 +233,9 @@ let suite =
          "launch arguments and geometry" >:: test_launch_arguments_and_geometry;
          "launch with a tuple expression" >:: test_launch_tuple_expression;
          "launch diagnostics" >::: List.map rejects launch_errors;
-         ( "GPU definitions stop before lowering" >:: fun _ ->
+         "device lowering preserves built-ins and roles"
+         >:: test_device_lowering;
+         ( "GPU definitions require a backend for lowering" >:: fun _ ->
            match
              Desugaring.Desugar.desugar_prog (type_ok "@global fun f() {}")
            with

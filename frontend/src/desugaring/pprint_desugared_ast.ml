@@ -84,6 +84,10 @@ let rec show_exp ?(lvl = 0) = function
       ^ ": " ^ show_ty ty ^ ")"
   | TupleProj (e, i, ty) ->
       Printf.sprintf "TupleProj(%s, %d, %s)" (show_exp e) i (show_ty ty)
+  | Gpu_builtin (builtin, ty) ->
+      Printf.sprintf "Gpu_builtin(%s, %s)"
+        (Util.Gpu.builtin_name builtin)
+        (show_ty ty)
   | Bool b -> Printf.sprintf "Bool(%b)" b
   | Int (i, ity) -> Printf.sprintf "Int(%s, %s)" i (show_int_ty ity)
   | Float (f, fty) -> Printf.sprintf "Float(%f, %s)" f (show_float_ty fty)

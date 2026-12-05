@@ -39,6 +39,7 @@ let expression_ty = function
   | Uop (_, _, ty)
   | Tuple (_, ty)
   | TupleProj (_, _, ty)
+  | Gpu_builtin (_, ty)
   | Array (_, ty, _)
   | Cast (_, ty)
   | Proj (_, _, ty)

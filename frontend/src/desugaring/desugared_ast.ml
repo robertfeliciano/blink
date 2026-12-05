@@ -70,6 +70,7 @@ type exp =
   | InterfaceProj of exp * int * ty
   | Tuple of exp list * ty
   | TupleProj of exp * int * ty
+  | Gpu_builtin of Util.Gpu.builtin * ty
 
 and vdecl = id * ty * exp * bool
 
@@ -128,3 +129,6 @@ type program =
 [@@boxed]
 
 external convert_caml_ast : program -> unit = "convert_caml_ast"
+
+external convert_gpu_ast : program -> string -> string -> unit
+  = "convert_gpu_ast"

@@ -143,12 +143,21 @@ sudo ninja install
 Running `make` in the root directory of this project builds the entire compiler. This produces the `blink` executable. Running this on a `.bl` file will produce an LLVM-IR file called `new_output.ll`. The compiler accepts `-O0`, `-O1`, `-O2`, and `-O3`; when omitted, `-O0` is used.
 
 Use `./blink -check-only example.bl` to resolve imports and type-check a program
-without emitting LLVM IR. The portable GPU frontend uses this mode for
-`@device` helpers and `@global` kernels. Both `blink` and `compile` accept
-`--cuda` to select NVIDIA CUDA and `--hip` to select AMD HIP. Both flags can
-be used together. Programs containing GPU annotations require at least one
-of these flags, including with `blink -check-only`. CUDA code generation is the
-next milestone. See the [GPU example](examples/cu/README.md).
+without emitting code. Programs with `@device` helpers or `@global` kernels
+require `--cuda`, `--hip`, or both, including in check-only mode.
+
+```sh
+./blink --cuda --cuda-arch sm_86 examples/cu/kernels.bl
+./blink --hip --hip-arch gfx1100 examples/cu/kernels.bl
+```
+
+For GPU programs, `blink` and `compile` write `new_output.ptx` for NVIDIA
+and `new_output.hsaco` for AMD in the current directory. The default CUDA
+architecture is `sm_53` for the Jetson Nano. The default AMD architecture is
+`gfx1100` and AMD output requires `ld.lld` on `PATH`. Device code generation
+requires the corresponding LLVM target. GPU compilation type-checks the complete
+program and emits the device functions. Running a kernel requires a CUDA or HIP
+host application to load and launch it. [GPU example](examples/cu/README.md)
 
 To build the frontend, you can simply run `dune build` in `frontend/`. 
 

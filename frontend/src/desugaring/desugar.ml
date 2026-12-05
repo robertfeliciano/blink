@@ -9,6 +9,7 @@ open Desugar_lambdas
 (* open Desugar_lambdas *)
 open Conversions
 module Typed = Typing.Typed_ast
+module Gpu = Util.Gpu
 
 let desugar_proto (pn : Typed.proto) : proto =
   {
@@ -20,8 +21,15 @@ let desugar_proto (pn : Typed.proto) : proto =
 
 let desugar_fn (fn : Typed.fdecl) : fdecl =
   let body = desugar_block fn.body in
+  let annotations = List.map desugar_annotation fn.annotations in
+  let annotations =
+    match fn.execution_space with
+    | Gpu.Host -> annotations
+    | Device _ -> "device" :: annotations
+    | Global _ -> "global" :: annotations
+  in
   {
-    annotations = List.map desugar_annotation fn.annotations;
+    annotations;
     frtyp = convert_ret_ty fn.frtyp;
     fname = fn.fname;
     args = List.map (fun (t, i) -> (convert_ty t, i)) fn.args;
@@ -92,36 +100,44 @@ let lower_class_fields structs classes =
         functions ))
     (structs, []) classes
 
-let gpu_compilation_error ~check_only gpu_backends
-    (Typed.Prog (_, fns, _, _, _, _)) =
-  let message =
-    match gpu_backends with
-    | None -> Some "GPU annotations require --cuda or --hip."
-    | Some _ when check_only -> None
-    | Some backends ->
-        let cuda = "CUDA code generation is pending." in
-        let hip = "HIP code generation is unavailable." in
-        let status =
-          match backends with
-          | Util.Gpu.Cuda -> cuda
-          | Util.Gpu.Hip -> hip
-          | Util.Gpu.Cuda_and_hip -> cuda ^ " " ^ hip
-        in
-        Some (status ^ " Use -check-only to check GPU programs.")
-  in
-  Option.bind message (fun message ->
-      List.find_map
-        (fun (fn : Typed.fdecl) ->
-          match fn.execution_space with
-          | Util.Gpu.Host -> None
-          | Util.Gpu.Device loc | Util.Gpu.Global loc ->
-              Some (Util.Range.string_of_range loc ^ ": " ^ message))
-        fns)
+let gpu_annotation_location (Typed.Prog (_, fns, _, _, _, _)) =
+  List.find_map
+    (fun (fn : Typed.fdecl) ->
+      match fn.execution_space with
+      | Gpu.Host -> None
+      | Device loc | Global loc -> Some loc)
+    fns
+
+let has_gpu_functions prog = Option.is_some (gpu_annotation_location prog)
+
+let gpu_compilation_error gpu_backends prog =
+  match gpu_backends with
+  | Some _ -> None
+  | None ->
+      Option.map
+        (fun loc ->
+          Util.Range.string_of_range loc
+          ^ ": GPU annotations require --cuda or --hip.")
+        (gpu_annotation_location prog)
 
 let desugar_program ?gpu_backends (prog : Typed.program) : program =
-  Option.iter desugar_error
-    (gpu_compilation_error ~check_only:false gpu_backends prog);
-  let (Prog (optimization_level, fns, cns, pns, gds, interfaces)) = prog in
+  Option.iter desugar_error (gpu_compilation_error gpu_backends prog);
+  let (Typed.Prog (optimization_level, fns, cns, pns, gds, interfaces)) =
+    prog
+  in
+  let fns, cns, pns, gds, interfaces =
+    if has_gpu_functions prog then
+      (* The device image contains only device definitions. The host and its
+         launch expressions were checked during typing. *)
+      ( List.filter
+          (fun (fn : Typed.fdecl) -> Gpu.is_device_code fn.execution_space)
+          fns,
+        [],
+        [],
+        [],
+        [] )
+    else (fns, cns, pns, gds, interfaces)
+  in
   let desugared_fns = List.map desugar_fn fns in
   let desugared_protos = List.map desugar_proto pns in
   let interfaces = List.map lower_interface interfaces in

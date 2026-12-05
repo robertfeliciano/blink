@@ -73,7 +73,7 @@ AST debugging flags are `-print-ast`, `-print-typed-ast`, and
 - `LICENSE` contains the project license.
 
 Generated root artifacts include `blink`, `new_output.ll`, `new_output.s`,
-and `new_output.o`.
+`new_output.o`, `new_output.ptx`, and `new_output.hsaco`.
 They are ignored and should not be committed.
 
 ### Frontend entry points
@@ -158,7 +158,9 @@ The portable GPU frontend records execution space for `@device` helpers and
 `@global` kernels. Both can read the execution-configuration built-ins and call
 `@device` helpers directly. Host launches use `kernel<<<grid, block>>>(args)`.
 Typing checks the target, geometry, and kernel arguments. GPU programs stop at
-the typed AST in `-check-only` mode. See `examples/cu/` for supported types.
+the typed AST in `-check-only` mode. GPU code generation lowers device
+definitions and built-in reads for the selected targets. See `examples/cu/`
+for supported types.
 Classes track fields and method headers in a separate class context.
 Generic top-level functions use `fun identity<T>(value: T) => T` syntax. The source
 AST binds located `TParam` types before module resolution. Calls and function
@@ -275,8 +277,7 @@ nested tuples and interface values remain aggregates.
 
 ### Backend bridge
 
-- `backend/main.cpp` defines `extern "C" convert_caml_ast` and forwards the
-  converted program to the native emitter.
+- `backend/main.cpp` exposes the FFI entry points for native and GPU emission.
 - `backend/include/bridge/` declares C++ AST types and converters.
 - `backend/src/bridge/` implements conversions from OCaml runtime values.
 - Bridge files are divided into `types`, `exp`, `stmt`, `decl`, and `prog`.
@@ -299,6 +300,8 @@ Exercise every changed constructor through a backend or end-to-end test.
   data layout, runs the optimization pipeline, and writes textual IR.
 - `backend/src/codegen/native.cpp` registers the native target, declares the
   host runtime, and runs the native module pipeline.
+- `backend/src/codegen/gpu.cpp` registers the selected GPU targets, lowers
+  GPU built-in reads, and emits PTX or a linked AMD code object.
 - `backend/include/util/` and `backend/src/util/` provide debug and print tools.
 - `backend/CMakeLists.txt` discovers OCaml and LLVM and builds `libbackend.a`.
 
@@ -418,6 +421,10 @@ The wrapper validates `.bl` filenames and rejects unknown options.
 The wrapper finds `blink` beside itself and forwards root paths as quoted
 arguments, so compilation from a different working directory is supported.
 All generated output is written relative to the current working directory.
+GPU programs generate `new_output.ptx` with `--cuda` and
+`new_output.hsaco` with `--hip`. Use `--cuda-arch` or `--hip-arch` to
+select the GPU architecture. The HIP target uses `ld.lld` to link the device
+code object. Host launch execution and device buffers are future work.
 
 ## Test commands
 

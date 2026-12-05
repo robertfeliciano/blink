@@ -1,19 +1,19 @@
 # GPU TODO
 
-Blink can type-check direct calls to `@device` helpers in GPU code. Both
-`@device` and `@global` declarations are currently rejected in value position,
-and GPU programs stop at the typed AST in `-check-only` mode. The goal is for
-one Blink source program to use GPU function values on NVIDIA and AMD.
+Blink emits NVIDIA PTX and AMD code objects for scalar `@global` kernels
+and direct calls to `@device` helpers. The goal is for one Blink source
+program to use GPU function values on NVIDIA and AMD.
 
 ## Prerequisite
 
-- [ ] Make direct GPU calls and named kernel launches work on both targets.
-  Carry execution space and built-in reads through the desugared AST and
-  C++ bridge. Emit an NVPTX or AMDGPU device image, then load and launch a
-  named kernel through the Blink GPU runtime. Use the same Blink program on
-  both vendors to establish the kernel argument ABI and buffer semantics.
+- [x] Carry execution space and built-in reads through the desugared AST and
+  C++ bridge. Emit an NVPTX or AMDGPU device image.
   [NVPTX backend](https://releases.llvm.org/16.0.0/docs/NVPTXUsage.html) ·
   [AMDGPU backend](https://releases.llvm.org/16.0.0/docs/AMDGPUUsage.html)
+- [ ] Lower typed host launches. Evaluate grid, block, and arguments in source
+  order, validate geometry, and load and launch the named kernel through the
+  Blink GPU runtime. Use the same Blink program on both vendors to establish
+  the kernel argument ABI and buffer semantics.
 
 ## Device function values
 

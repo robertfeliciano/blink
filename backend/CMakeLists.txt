@@ -69,4 +69,12 @@ set_target_properties(backend PROPERTIES
     ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/../frontend/lib
 )
 
+foreach(gpu_target NVPTX AMDGPU)
+    if(gpu_target IN_LIST LLVM_TARGETS_TO_BUILD)
+        target_compile_definitions(backend PRIVATE BLINK_ENABLE_${gpu_target})
+        llvm_map_components_to_libnames(gpu_libs ${gpu_target})
+        list(APPEND llvm_libs ${gpu_libs})
+    endif()
+endforeach()
+
 target_link_libraries(backend PRIVATE ${llvm_libs} ${SYSTEM_LIBS})

@@ -336,7 +336,9 @@ let rec exp_contains_lambda (exp : DA.exp) =
   | DA.InterfaceCall (receiver, _, args, _) ->
       exp_contains_lambda receiver || List.exists exp_contains_lambda args
   | DA.InterfaceCast (value, _, _) -> exp_contains_lambda value
-  | DA.Bool _ | DA.Int _ | DA.Float _ | DA.Str _ | DA.Id _ | DA.Null _ -> false
+  | DA.Bool _ | DA.Int _ | DA.Float _ | DA.Str _ | DA.Id _ | DA.Null _
+  | DA.Gpu_builtin _ ->
+      false
 
 and stmt_contains_lambda (stmt : DA.stmt) =
   match stmt with

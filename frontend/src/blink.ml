@@ -46,10 +46,16 @@ let command =
         flag "-check-only" no_arg ~doc:"Type-check without generating code"
       and cuda =
         flag "--cuda" ~full_flag_required:() no_arg
-          ~doc:"Select the CUDA GPU backend (code generation pending)"
+          ~doc:"Emit NVIDIA PTX for GPU programs"
       and hip =
         flag "--hip" ~full_flag_required:() no_arg
-          ~doc:"Select the HIP GPU backend (code generation unavailable)"
+          ~doc:"Emit an AMD code object for GPU programs"
+      and cuda_arch =
+        flag "--cuda-arch" ~full_flag_required:() (optional string)
+          ~doc:"ARCH CUDA GPU architecture (default: sm_53)"
+      and hip_arch =
+        flag "--hip-arch" ~full_flag_required:() (optional string)
+          ~doc:"ARCH AMD GPU architecture (default: gfx1100)"
       and o0 = flag "-O0" no_arg ~doc:"Use LLVM -O0 optimizations (default)"
       and o1 = flag "-O1" no_arg ~doc:"Use LLVM -O1 optimizations"
       and o2 = flag "-O2" no_arg ~doc:"Use LLVM -O2 optimizations"
@@ -74,7 +80,8 @@ let command =
         in
         match
           compile_file ?module_root ?stdlib_root ~print_ast ~print_tast
-            ~print_dast ~check_only ?gpu_backends ~optimization_level filename
+            ~print_dast ~check_only ?gpu_backends ?cuda_arch ?hip_arch
+            ~optimization_level filename
         with
         | Ok () -> ()
         | Error error ->

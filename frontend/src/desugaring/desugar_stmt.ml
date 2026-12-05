@@ -218,7 +218,8 @@ and desugar_exp ?(rhs_assn = false) ?(lvalue = false) (e : Typed.exp) :
   | Null t -> ([], D.Null (TRef (convert_ref_ty t)))
   | Str s -> ([], D.Str s)
   | Id (id, t) -> ([], D.Id (id, convert_ty t))
-  | Gpu_builtin _ -> desugar_error "GPU built-ins require GPU code generation."
+  | Gpu_builtin builtin ->
+      ([], D.Gpu_builtin (builtin, convert_ty (Typed.gpu_builtin_type builtin)))
   | Bop (op, e1, e2, ty) -> (
       let setup, operands =
         sequence_expressions [ desugar_exp e1; desugar_exp e2 ]

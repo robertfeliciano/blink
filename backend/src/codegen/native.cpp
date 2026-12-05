@@ -2,8 +2,8 @@
 #include <codegen/module.h>
 #include <codegen/native.h>
 #include <llvm/IR/Function.h>
-#include <llvm/Support/Host.h>
 #include <llvm/Support/TargetSelect.h>
+#include <llvm/TargetParser/Host.h>
 #include <stdexcept>
 
 namespace {
@@ -19,7 +19,7 @@ namespace {
         auto& context  = module.getContext();
         auto* voidType = llvm::Type::getVoidTy(context);
         auto* exitType = llvm::FunctionType::get(voidType, {llvm::Type::getInt32Ty(context)}, false);
-        auto* freeType = llvm::FunctionType::get(voidType, {llvm::Type::getInt8PtrTy(context)}, false);
+        auto* freeType = llvm::FunctionType::get(voidType, {llvm::PointerType::getUnqual(context)}, false);
         llvm::Function::Create(exitType, llvm::Function::ExternalLinkage, "exit", module);
         llvm::Function::Create(freeType, llvm::Function::ExternalLinkage, "free", module);
     }

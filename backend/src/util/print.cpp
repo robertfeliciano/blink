@@ -286,6 +286,12 @@ struct ExpToStringVisitor {
     std::string operator()(const ETupleProj& e) const {
         return expToString(*e.tuple) + "[" + std::to_string(e.index) + "]";
     }
+    std::string operator()(const EGpuBuiltin& e) const {
+        if (e.kind == GpuBuiltin::WarpSize)
+            return "warpSize";
+        const char* names[] = {"threadIdx", "blockIdx", "blockDim", "gridDim"};
+        return std::string(names[static_cast<unsigned>(e.kind)]) + "." + "xyz"[e.axis];
+    }
     std::string operator()(const EConditional& e) const {
         auto branchToString = [](const std::vector<std::shared_ptr<Stmt>>& prelude, const Exp& value) {
             std::string res;

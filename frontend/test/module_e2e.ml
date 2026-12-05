@@ -17,6 +17,14 @@ let command ?(options = []) filename =
     (List.map Filename.quote
        ((compiler :: "-module-root" :: Sys.getcwd () :: options) @ [ filename ]))
 
+let assert_missing_outputs files =
+  List.iter
+    (fun file ->
+      assert_bool ("unexpected output " ^ file) (not (Sys.file_exists file)))
+    files
+
+let compiler_outputs = [ "new_output.ll"; "new_output.ptx"; "new_output.hsaco" ]
+
 let native ?(options = []) name files =
   List.map
     (fun optimization ->
@@ -38,22 +46,14 @@ let negative ?(options = []) ?(also = []) name files expected =
       List.iter
         (fun substring -> assert_contains ~substring stderr)
         (expected :: also);
-      assert_bool "no output on failure" (not (Sys.file_exists "new_output.ll")))
+      assert_missing_outputs compiler_outputs)
 
-let check_gpu_frontend ~annotated_file expected =
+let check_gpu_frontend expected =
   assert_success_silently "GPU frontend check"
     (command ~options:[ "--cuda"; "-check-only"; "-print-typed-ast" ] "main.bl");
   let stdout = Core.In_channel.read_all "command.stdout" in
   List.iter (fun substring -> assert_contains ~substring stdout) expected;
-  assert_bool "check-only emitted no IR" (not (Sys.file_exists "new_output.ll"));
-  assert_exit_code 1
-    (command ~options:[ "--cuda" ] "main.bl"
-    ^ " > compiler.stdout 2> compiler.stderr");
-  let stderr = Core.In_channel.read_all "compiler.stderr" in
-  assert_contains ~substring:(annotated_file ^ "[") stderr;
-  assert_contains ~substring:"Use -check-only" stderr;
-  assert_bool "GPU compilation emitted no host IR"
-    (not (Sys.file_exists "new_output.ll"))
+  assert_missing_outputs compiler_outputs
 
 let gpu_launch_tests =
   let invalid_launch name source expected =
@@ -69,7 +69,7 @@ let gpu_launch_tests =
            in_temp_dir ~prefix:"blink-gpu-launch" context (fun () ->
                write_sources (Sys.getcwd ())
                  [ ("main.bl", Core.In_channel.read_all gpu_example) ];
-               check_gpu_frontend ~annotated_file:"main.bl"
+               check_gpu_frontend
                  [
                    "SLaunch(";
                    "inspect_threads, grid=Id(blocks, i32) -> (checked i32, 1, \
@@ -94,12 +94,6 @@ let gpu_launch_tests =
 
 let gpu_backend_flag_tests =
   let files = [ ("main.bl", "@global fun kernel() {}") ] in
-  let unavailable flags message =
-    negative ~options:flags
-      ~also:[ "main.bl[1.2-1.8]"; "Use -check-only" ]
-      (String.concat " " flags ^ " reports code generation status")
-      files message
-  in
   "GPU backend flags"
   >::: [
          ( "check-only accepts one or both backends" >:: fun context ->
@@ -110,15 +104,43 @@ let gpu_backend_flag_tests =
                    assert_success_silently "GPU frontend check"
                      (command ~options:("-check-only" :: flags) "main.bl"))
                  [ [ "--cuda" ]; [ "--hip" ]; [ "--cuda"; "--hip" ] ];
-               assert_bool "check-only emitted no IR"
-                 (not (Sys.file_exists "new_output.ll"))) );
-         unavailable [ "--cuda" ] "CUDA code generation is pending";
-         unavailable [ "--hip" ] "HIP code generation is unavailable";
-         unavailable [ "--cuda"; "--hip" ]
-           "CUDA code generation is pending. HIP code generation is \
-            unavailable.";
+               assert_missing_outputs compiler_outputs) );
+         negative
+           ~options:[ "--cuda"; "--cuda-arch"; "sm_999" ]
+           "invalid CUDA architecture" files "sm_999";
+         negative
+           ~options:[ "--hip"; "--hip-arch"; "gfx9999" ]
+           "invalid AMD architecture" files "gfx9999";
+         negative
+           ~options:[ "--cuda"; "--hip"; "--hip-arch"; "gfx9999" ]
+           "invalid AMD architecture prevents both images" files "gfx9999";
+         negative
+           ~options:[ "--cuda"; "--cuda-arch"; "" ]
+           "empty CUDA architecture" files
+           "--cuda-arch requires a GPU architecture";
+         negative ~options:[ "--cuda-arch"; "sm_86" ]
+           "CUDA architecture requires CUDA" files "--cuda";
+         negative
+           ~options:[ "--hip-arch"; "gfx1100" ]
+           "AMD architecture requires HIP" files "--hip";
          negative "kernel compilation requires a backend" files
            "main.bl[1.2-1.8]: GPU annotations require --cuda or --hip.";
+         negative ~options:[ "--cuda" ]
+           "device exponentiation requires a library"
+           [
+             ( "main.bl",
+               "@global fun kernel(base: f32, power: f32) { let value = base \
+                ** power; }" );
+           ]
+           "Floating-point exponentiation in GPU code requires device math \
+            libraries";
+         negative ~options:[ "--hip" ] "unsupported wide GPU integer"
+           [
+             ( "main.bl",
+               "@global fun kernel(value: i128) { let quotient = value / 2; }"
+             );
+           ]
+           "128-bit integers are not supported in GPU code generation";
          negative ~options:[ "-check-only" ]
            "checking an imported device helper requires a backend"
            [
@@ -128,6 +150,81 @@ let gpu_backend_flag_tests =
            "helpers.bl[1.9-1.15]: GPU annotations require --cuda or --hip.";
        ]
 
+let gpu_image_tests =
+  let files =
+    [
+      ( "helpers.bl",
+        {|export @device fun position() => u32 {
+    return threadIdx.x + threadIdx.y + threadIdx.z
+         + blockIdx.x + blockIdx.y + blockIdx.z
+         + blockDim.x + blockDim.y + blockDim.z
+         + gridDim.x + gridDim.y + gridDim.z + (warpSize as u32);
+}|}
+      );
+      ( "kernels.bl",
+        {|import position from helpers;
+export @global fun inspect(limit: u32) {
+    if position() >= limit { return; }
+}|}
+      );
+      ( "main.bl",
+        {|import inspect from kernels;
+fun main() => i32 { inspect<<<(2, 3, 4), (4, 8, 2)>>>(64); return 42; }|}
+      );
+    ]
+  in
+  let inspect_ptx ~arch ~check_builtins =
+    let ptx = Core.In_channel.read_all "new_output.ptx" in
+    List.iter
+      (fun substring -> assert_contains ~substring ptx)
+      [ ".target " ^ arch; ".visible .entry _BLM1_7kernels_7inspect(" ];
+    assert_bool "PTX contains no host main" (not (contains ptx "main("));
+    if check_builtins then (
+      assert_contains ~substring:"_BLM1_7helpers_8position" ptx;
+      List.iter
+        (fun register ->
+          List.iter
+            (fun axis -> assert_contains ~substring:(register ^ "." ^ axis) ptx)
+            [ "x"; "y"; "z" ])
+        [ "%tid"; "%ctaid"; "%ntid"; "%nctaid" ])
+  in
+  let inspect_hsaco arch =
+    assert_success_silently "inspect AMD code object"
+      {|"$(llvm-config --bindir)/llvm-readobj" --file-headers --symbols new_output.hsaco|};
+    let elf = Core.In_channel.read_all "command.stdout" in
+    List.iter
+      (fun substring -> assert_contains ~substring elf)
+      [
+        "OS/ABI: AMDGPU_HSA";
+        "Type: SharedObject";
+        "EF_AMDGPU_MACH_AMDGCN_" ^ String.uppercase_ascii arch;
+        "Name: _BLM1_7kernels_7inspect.kd";
+      ];
+    assert_bool "AMD code object contains no host main"
+      (not (contains elf "Name: main"))
+  in
+  let emits options verify =
+    String.concat " " options >:: fun context ->
+    in_temp_dir ~prefix:"blink-gpu-image" context (fun () ->
+        write_sources (Sys.getcwd ()) files;
+        assert_success_silently "compile device image"
+          (command ~options "main.bl");
+        assert_missing_outputs [ "new_output.ll"; "new_output.o" ];
+        verify ())
+  in
+  "GPU device images"
+  >::: [
+         emits [ "--cuda"; "-O0" ] (fun () ->
+             inspect_ptx ~arch:"sm_53" ~check_builtins:true;
+             assert_missing_outputs [ "new_output.hsaco" ]);
+         emits [ "--hip"; "--hip-arch"; "gfx90a"; "-O0" ] (fun () ->
+             inspect_hsaco "gfx90a";
+             assert_missing_outputs [ "new_output.ptx" ]);
+         emits [ "--cuda"; "--cuda-arch"; "sm_86"; "--hip"; "-O2" ] (fun () ->
+             inspect_ptx ~arch:"sm_86" ~check_builtins:false;
+             inspect_hsaco "gfx1100");
+       ]
+
 let suite =
   "module native integration"
   >::: List.concat
@@ -135,6 +232,7 @@ let suite =
            [
              gpu_launch_tests;
              gpu_backend_flag_tests;
+             gpu_image_tests;
              ( "check-only GPU module graph" >:: fun context ->
                in_temp_dir ~prefix:"blink-gpu-frontend" context (fun () ->
                    write_sources (Sys.getcwd ())
@@ -157,7 +255,7 @@ export @global fun inspect(limit: u32) {
 fun main() => i32 { return 0; }|}
                        );
                      ];
-                   check_gpu_frontend ~annotated_file:"helpers.bl"
+                   check_gpu_frontend
                      [ "@global"; "@device"; "Gpu_builtin(threadIdx.x, u32)" ])
              );
              ( "check-only host program" >:: fun context ->
@@ -1010,22 +1108,21 @@ fun main() => i32 {
                    String.concat " "
                      (List.map Filename.quote (wrapper :: arguments))
                  in
-                 List.iter
-                   (fun (flags, expected) ->
-                     assert_exit_code 1
-                       (invoke (Filename.concat root "gpu.bl" :: flags)
-                       ^ " > wrapper.stdout 2> wrapper.stderr");
-                     assert_contains ~substring:expected
-                       (Core.In_channel.read_all "wrapper.stderr"))
-                   [
-                     ([ "--cuda" ], "CUDA code generation is pending");
-                     ([ "--hip" ], "HIP code generation is unavailable");
-                     ( [ "--cuda"; "--hip" ],
-                       "CUDA code generation is pending. "
-                       ^ "HIP code generation is unavailable." );
-                   ];
-                 assert_bool "GPU compilation emitted no host IR"
-                   (not (Sys.file_exists "new_output.ll"));
+                 Core.Out_channel.write_all "new_output.ll"
+                   ~data:"invalid stale host IR\n";
+                 assert_success_silently "compile wrapper GPU output"
+                   (invoke
+                      [
+                        Filename.concat root "gpu.bl";
+                        "--cuda";
+                        "--cuda-arch";
+                        "sm_86";
+                        "--hip";
+                      ]);
+                 assert_contains ~substring:".target sm_86"
+                   (Core.In_channel.read_all "new_output.ptx");
+                 assert_nonempty_file "new_output.hsaco";
+                 assert_missing_outputs [ "new_output.o" ];
                  assert_success_silently "compile wrapper"
                    (invoke
                       [

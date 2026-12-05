@@ -44,5 +44,7 @@ backend/build/
 *.o
 
 blink
+new_output.ptx
+new_output.hsaco
 
 build/

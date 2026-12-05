@@ -1,26 +1,37 @@
 # GPU examples
 
-## Blink GPU frontend
+## Compile Blink GPU kernels
 
-From the repository root, check the portable Blink kernel example and print its
-typed tree:
+From the repository root, compile the portable Blink kernel example into a
+device image:
 
 ```sh
-./blink --cuda -check-only -print-typed-ast examples/cu/kernels.bl
+./blink --cuda examples/cu/kernels.bl                  # new_output.ptx for Jetson Nano
+./blink --cuda --cuda-arch sm_86 examples/cu/kernels.bl  # new_output.ptx for RTX 3070 Ti
+./blink --hip examples/cu/kernels.bl                   # new_output.hsaco for AMD gfx1100
 ```
+
+Pass both backend flags in one invocation to produce both images. Select the
+AMD target with `--hip-arch`. Compiling requires LLVM's NVPTX or AMDGPU target
+and `ld.lld` for AMD code objects. The images compile without GPU hardware or
+CUDA or ROCm installations. The PTX `.entry` declarations and the AMD code
+object symbol table show each kernel's module-qualified symbol.
 
 `@global` marks a `void` kernel entry point. `@device` marks a helper callable
 from GPU code. Both can use the read-only `u32` components `.x`, `.y`, and `.z`
 of `threadIdx`, `blockIdx`, `blockDim`, and `gridDim`. `warpSize` is an `i32`
-whose value depends on the target. GPU code currently supports scalar values,
-control flow, and direct calls to `@device` helpers.
+whose value depends on the target. Device-image code generation supports
+booleans, integers up to 64 bits, `f32`, `f64`, scalar control flow, and direct
+calls to `@device` helpers. Floating-point exponentiation requires device math
+libraries and `i128` and `u128` require wider integer lowering. Both are pending.
 
-The host launches the kernel with `inspect_threads<<<blocks, threads>>>(4096)`.
+The source shows a host launch with `inspect_threads<<<blocks, threads>>>(4096)`.
 The two configuration expressions give the grid and block dimensions. Each
 accepts an integer or a two- or three-element integer tuple. Omitted axes have
-size `1`. `-check-only` validates the launch and its kernel arguments without
-requiring a GPU or the CUDA or ROCm toolkits. GPU code generation is a future
-milestone. GPU annotations require `--cuda`, `--hip`, or both.
+size `1`. Device-image compilation checks host code and launch arguments, then
+emits the kernels and their helpers. The host launch runtime and device buffers
+are pending. Use `-check-only -print-typed-ast` to inspect launch typing without
+generating a device image.
 
 ## CUDA interop
 

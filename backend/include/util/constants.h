@@ -34,7 +34,8 @@ namespace Constants {
         EXP_InterfaceCall = 17,
         EXP_InterfaceProj = 18,
         EXP_Tuple         = 19,
-        EXP_TupleProj     = 20
+        EXP_TupleProj     = 20,
+        EXP_Gpu_builtin   = 21
     };
 
     enum UnOpTag { UNOP_Neg = 0, UNOP_Not = 1, UNOP_BNeg = 2 };
