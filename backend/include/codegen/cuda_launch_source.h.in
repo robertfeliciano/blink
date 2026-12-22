@@ -1,0 +1,3 @@
+#pragma once
+
+inline constexpr char blinkCudaLaunchSource[] = R"BLINK_CUDA(@CUDA_LAUNCH_SOURCE_TEXT@)BLINK_CUDA";

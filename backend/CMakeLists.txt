@@ -35,6 +35,8 @@ file(GLOB_RECURSE SOURCES
 )
 
 find_package(LLVM REQUIRED CONFIG)
+find_package(Clang REQUIRED CONFIG HINTS "${LLVM_DIR}/../clang")
+find_package(LLD REQUIRED CONFIG HINTS "${LLVM_DIR}/../lld")
 
 message(STATUS "Found LLVM ${LLVM_PACKAGE_VERSION}")
 message(STATUS "Using LLVMConfig.cmake in: ${LLVM_DIR}")
@@ -62,8 +64,15 @@ llvm_map_components_to_libnames(llvm_libs
     globalisel
 )
 
+set(CUDA_LAUNCH_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/cuda_launch.c")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CUDA_LAUNCH_SOURCE}")
+file(READ "${CUDA_LAUNCH_SOURCE}" CUDA_LAUNCH_SOURCE_TEXT)
+configure_file(include/codegen/cuda_launch_source.h.in generated/cuda_launch_source.h @ONLY)
+
 add_library(backend STATIC ${SOURCES})
-target_compile_definitions(backend PRIVATE CAML_NAME_SPACE)
+target_include_directories(backend PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_compile_definitions(backend PRIVATE CAML_NAME_SPACE
+    BLINK_CLANG_EXECUTABLE="${LLVM_TOOLS_BINARY_DIR}/clang")
 set_target_properties(backend PROPERTIES
     OUTPUT_NAME "backend"
     ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/../frontend/lib
@@ -77,4 +86,4 @@ foreach(gpu_target NVPTX AMDGPU)
     endif()
 endforeach()
 
-target_link_libraries(backend PRIVATE ${llvm_libs} ${SYSTEM_LIBS})
+target_link_libraries(backend PRIVATE clang-cpp lldELF ${llvm_libs} ${SYSTEM_LIBS})

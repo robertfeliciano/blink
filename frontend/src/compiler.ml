@@ -34,8 +34,9 @@ let gpu_architectures backends ~cuda_arch ~hip_arch =
   Ok (cuda_arch, hip_arch)
 
 let compile_program ?(print_ast = false) ?(print_tast = false)
-    ?(print_dast = false) ?(check_only = false) ?gpu_backends ?cuda_arch
-    ?hip_arch ?(optimization_level = Util.Optimization_level.default) program =
+    ?(print_dast = false) ?(check_only = false) ?(emit_exe = false)
+    ?gpu_backends ?cuda_arch ?hip_arch
+    ?(optimization_level = Util.Optimization_level.default) program =
   if check_only && print_dast then
     Error (Error.of_string "-print-desugared-ast requires code generation.")
   else
@@ -68,25 +69,26 @@ let compile_program ?(print_ast = false) ?(print_tast = false)
         (match host with
         | Some host ->
             DT.convert_gpu_executable ~device:lowered ~host ~cuda:cuda_arch
-              ~hip:hip_arch
+              ~hip:hip_arch ~link:emit_exe
         | None when gpu_program -> DT.convert_gpu_ast lowered cuda_arch hip_arch
+        | None when emit_exe -> DT.convert_native_executable lowered
         | None -> DT.convert_caml_ast lowered);
         Ok ()
       with Failure message -> Error (Error.of_string message)
 
 (* Keep the existing lexbuf API. Imports without an origin/root are rejected by
    typing, rather than guessed relative to the process working directory. *)
-let compile ?print_ast ?print_tast ?print_dast ?check_only ?gpu_backends
-    ?cuda_arch ?hip_arch ?optimization_level lexbuf =
+let compile ?print_ast ?print_tast ?print_dast ?check_only ?emit_exe
+    ?gpu_backends ?cuda_arch ?hip_arch ?optimization_level lexbuf =
   parse_prog lexbuf
-  >>= compile_program ?print_ast ?print_tast ?print_dast ?check_only
+  >>= compile_program ?print_ast ?print_tast ?print_dast ?check_only ?emit_exe
         ?gpu_backends ?cuda_arch ?hip_arch ?optimization_level
   |> function
   | Ok () -> ()
   | Error error -> eprintf "%s\n" (Error.to_string_hum error)
 
 let compile_file ?module_root ?stdlib_root ?(print_ast = false) ?print_tast
-    ?print_dast ?check_only ?gpu_backends ?cuda_arch ?hip_arch
+    ?print_dast ?check_only ?emit_exe ?gpu_backends ?cuda_arch ?hip_arch
     ?optimization_level filename =
   let config : Modules.Module_model.config =
     {
@@ -115,8 +117,8 @@ let compile_file ?module_root ?stdlib_root ?(print_ast = false) ?print_tast
           source.filename
           (Ast.show_prog source.program));
   Modules.Module_resolver.resolve graph |> module_result)
-  >>= compile_program ?print_tast ?print_dast ?check_only ?gpu_backends
-        ?cuda_arch ?hip_arch ?optimization_level
+  >>= compile_program ?print_tast ?print_dast ?check_only ?emit_exe
+        ?gpu_backends ?cuda_arch ?hip_arch ?optimization_level
   |> function
   | Ok () -> Ok ()
   | Error error ->

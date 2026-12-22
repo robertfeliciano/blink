@@ -44,6 +44,9 @@ let command =
         flag "-print-desugared-ast" no_arg ~doc:"Pretty print the desugared AST"
       and check_only =
         flag "-check-only" no_arg ~doc:"Type-check without generating code"
+      and emit_exe =
+        flag "--emit-exe" ~full_flag_required:() no_arg
+          ~doc:"Link native programs into new_output.o"
       and cuda =
         flag "--cuda" ~full_flag_required:() no_arg
           ~doc:"Emit NVIDIA PTX, plus host IR for GPU programs with main"
@@ -80,7 +83,7 @@ let command =
         in
         match
           compile_file ?module_root ?stdlib_root ~print_ast ~print_tast
-            ~print_dast ~check_only ?gpu_backends ?cuda_arch ?hip_arch
+            ~print_dast ~check_only ~emit_exe ?gpu_backends ?cuda_arch ?hip_arch
             ~optimization_level filename
         with
         | Ok () -> ()

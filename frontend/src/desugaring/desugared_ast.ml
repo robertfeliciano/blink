@@ -139,9 +139,16 @@ type program =
 
 external convert_caml_ast : program -> unit = "convert_caml_ast"
 
+external convert_native_executable : program -> unit
+  = "convert_native_executable"
+
 external convert_gpu_ast : program -> string -> string -> unit
   = "convert_gpu_ast"
 
 external convert_gpu_executable :
-  device:program -> host:program -> cuda:string -> hip:string -> unit
-  = "convert_gpu_executable"
+  device:program ->
+  host:program ->
+  cuda:string ->
+  hip:string ->
+  link:bool ->
+  unit = "convert_gpu_executable"

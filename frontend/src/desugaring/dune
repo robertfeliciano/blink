@@ -3,7 +3,8 @@
  (action
   (with-stdout-to
    %{target}
-   (bash "echo \"($(llvm-config --ldflags --libs --system-libs))\""))))
+   (bash
+    "set -e; ldflags=$(llvm-config --ldflags); llvm_libs=$(llvm-config --libs --system-libs); echo \"($ldflags -llldELF -llldCommon -lclang-cpp $llvm_libs -lz -lpthread)\""))))
 
 (library
  (name desugaring)

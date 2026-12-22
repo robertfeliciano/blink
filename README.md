@@ -112,7 +112,9 @@ I recommend creating a custom opam switch to compile our OCaml code using Clang 
 
 Next, run `opam install . --deps-only` in `frontend/` which will install all the necessary dependencies listed in `blink.opam`. I've seen issues where `ounit2` won't be installed with this, but installing it separately should work. 
 
-To build the backend of the langauge (LLVM codegen) we need to install LLVM. This project currently uses LLVM 16.0.0; I have plans to update to a newer version soon. I specifically used LLVM 16.0.0 installed to my machine from the Github repo. 
+The backend needs LLVM 16 and matching Clang and LLD development libraries.
+The development container installs `llvm-16-dev`, `libclang-16-dev`,
+`libclang-cpp16-dev`, and `liblld-16-dev`.
 
 Here are some steps to install LLVM: 
 
@@ -128,6 +130,7 @@ mkdir build && cd build
 cmake -G Ninja -S ../llvm -B . \
   -DCMAKE_BUILD_TYPE=Release \
   -DLLVM_ENABLE_PROJECTS="clang;lld;clang-tools-extra" \
+  -DLLVM_LINK_LLVM_DYLIB=ON \
   -DLLVM_TARGETS_TO_BUILD="AArch64;AMDGPU;ARM;NVPTX;X86;XCore;RISCV" \
   -DCMAKE_CXX_STANDARD=17 \
   -DLLVM_ENABLE_ASSERTIONS=OFF \
@@ -140,7 +143,11 @@ sudo ninja install
 
 ### Build
 
-Running `make` in the root directory of this project builds the entire compiler. This produces the `blink` executable. Running this on a `.bl` file will produce an LLVM-IR file called `new_output.ll`. The compiler accepts `-O0`, `-O1`, `-O2`, and `-O3`; when omitted, `-O0` is used.
+Running `make` in the root directory builds the `blink` executable. By default,
+`blink` writes host LLVM IR to `new_output.ll`. `blink --emit-exe` builds a
+Linux executable called `new_output.o` using the embedded LLD linker. The
+`compile` command forwards its arguments to `blink --emit-exe`. The compiler
+accepts `-O0`, `-O1`, `-O2`, and `-O3`, with `-O0` as the default.
 
 Use `./blink -check-only example.bl` to resolve imports and type-check a program
 without emitting code. Programs with `@device` helpers or `@global` kernels
@@ -155,13 +162,12 @@ require `--cuda`, `--hip`, or both, including in check-only mode.
 For GPU programs, `blink` and `compile` write `new_output.ptx` for NVIDIA
 and `new_output.hsaco` for AMD in the current directory. The default CUDA
 architecture is `sm_53` for the Jetson Nano. The default AMD architecture is
-`gfx1100` and AMD output requires `ld.lld` on `PATH`. Device code generation
-requires the corresponding LLVM target.
+`gfx1100`. Device code generation requires the corresponding LLVM target.
 
-When a CUDA program has a host `main`, `blink` also emits host LLVM IR and
-`compile` links it as `new_output.o`. The executable embeds the PTX and waits
-for each kernel launch to finish. Linking requires the CUDA Toolkit. Set
-`CUDA_HOME` if it is installed outside `/usr/local/cuda`. Running requires
+When a CUDA program has a host `main`, `blink` also emits host LLVM IR or builds
+`new_output.o` in executable mode. The executable embeds the PTX and waits for
+each kernel launch to finish. Building it requires the CUDA Toolkit. Set
+`CUDA_HOME` if it is installed outside `/usr/local/cuda`. Running it requires
 an NVIDIA GPU and a working driver. [GPU example](examples/cu/README.md)
 
 To build the frontend, you can simply run `dune build` in `frontend/`. 

@@ -11,6 +11,7 @@ let example_source name =
 
 let gpu_example = executable_path "../../../../examples/cu/kernels.bl"
 let cuda_launch_stub = executable_path "fixtures/cuda_launch_stub.c"
+let cuda_driver_stub = executable_path "fixtures/cuda_driver_stub.c"
 let stdlib_source = executable_path "../../../../runtime/stdlib/io.bl"
 
 let command ?(options = []) filename =
@@ -18,13 +19,25 @@ let command ?(options = []) filename =
     (List.map Filename.quote
        ((compiler :: "-module-root" :: Sys.getcwd () :: options) @ [ filename ]))
 
+let without_tools command =
+  let path = Filename.concat (Sys.getcwd ()) "empty-path" in
+  Unix.mkdir path 0o700;
+  "PATH=" ^ Filename.quote path ^ " " ^ command
+
 let assert_missing_outputs files =
   List.iter
     (fun file ->
       assert_bool ("unexpected output " ^ file) (not (Sys.file_exists file)))
     files
 
-let compiler_outputs = [ "new_output.ll"; "new_output.ptx"; "new_output.hsaco" ]
+let compiler_outputs =
+  [
+    "new_output.ll";
+    "new_output.s";
+    "new_output.o";
+    "new_output.ptx";
+    "new_output.hsaco";
+  ]
 
 let native ?(options = []) name files =
   List.map
@@ -55,6 +68,66 @@ let check_gpu_frontend expected =
   let stdout = Core.In_channel.read_all "command.stdout" in
   List.iter (fun substring -> assert_contains ~substring stdout) expected;
   assert_missing_outputs compiler_outputs
+
+let native_executable_tests =
+  let files =
+    [
+      ( "main.bl",
+        {|@C fun atof(text: string) => f64;
+@C fun cos(value: f64) => f64;
+@C fun puts(text: string) => i32;
+fun main() => i32 {
+    let value = cos(atof("1.0"));
+    if value < 0.5 or value > 0.6 { return 1; }
+    if puts("Hello from Blink") < 0 { return 2; }
+    return 42;
+}|}
+      );
+    ]
+  in
+  let native_executable optimization =
+    "runs without external compiler tools " ^ optimization >:: fun context ->
+    in_temp_dir ~prefix:"blink-native-executable" context (fun () ->
+        write_sources (Sys.getcwd ()) files;
+        assert_success_silently "emit executable"
+          (without_tools
+             (command ~options:[ "--emit-exe"; optimization ] "main.bl"));
+        assert_missing_outputs
+          [
+            "new_output.ll";
+            "new_output.s";
+            "new_output.ptx";
+            "new_output.hsaco";
+          ];
+        assert_exit_code 42 "timeout 10 ./new_output.o > program.stdout";
+        assert_equal "Hello from Blink\n"
+          (Core.In_channel.read_all "program.stdout"))
+  in
+  "native executable output"
+  >::: [
+         ( "default output is LLVM IR" >:: fun context ->
+           in_temp_dir ~prefix:"blink-native-ir" context (fun () ->
+               write_sources (Sys.getcwd ()) files;
+               assert_success_silently "emit default output" (command "main.bl");
+               assert_nonempty_file "new_output.ll";
+               assert_missing_outputs [ "new_output.s"; "new_output.o" ]) );
+         ( "check-only emits no executable" >:: fun context ->
+           in_temp_dir ~prefix:"blink-native-check" context (fun () ->
+               write_sources (Sys.getcwd ()) files;
+               assert_success_silently "check executable input"
+                 (command ~options:[ "--emit-exe"; "-check-only" ] "main.bl");
+               assert_missing_outputs compiler_outputs) );
+         native_executable "-O0";
+         native_executable "-O2";
+         negative ~options:[ "--emit-exe" ]
+           "link failure names the unresolved symbol"
+           [
+             ( "main.bl",
+               "@C fun blink_test_unresolved_symbol() => i32; fun main() => \
+                i32 { return blink_test_unresolved_symbol(); }" );
+           ]
+           "blink_test_unresolved_symbol";
+       ]
 
 let gpu_launch_tests =
   let invalid_launch name source expected =
@@ -219,7 +292,8 @@ fun main() => i32 { inspect<<<(2, 3, 4), (4, 8, 2)>>>(64); return 42; }|}
           else ("kernels.bl", device_files)
         in
         write_sources (Sys.getcwd ()) files;
-        assert_success_silently "compile device image" (command ~options source);
+        assert_success_silently "compile device image"
+          (without_tools (command ~options source));
         assert_missing_outputs [ "new_output.o" ];
         if has_host_ir then
           assert_contains ~substring:"@main("
@@ -233,8 +307,12 @@ fun main() => i32 { inspect<<<(2, 3, 4), (4, 8, 2)>>>(64); return 42; }|}
            (fun () ->
              inspect_ptx ~arch:"sm_53" ~check_builtins:true;
              assert_missing_outputs [ "new_output.hsaco" ]);
+         emits ~source_has_main:false ~has_host_ir:false
+           [ "--emit-exe"; "--cuda"; "-O0" ] (fun () ->
+             inspect_ptx ~arch:"sm_53" ~check_builtins:true;
+             assert_missing_outputs [ "new_output.hsaco" ]);
          emits ~source_has_main:true ~has_host_ir:false
-           [ "--hip"; "--hip-arch"; "gfx90a"; "-O0" ] (fun () ->
+           [ "--emit-exe"; "--hip"; "--hip-arch"; "gfx90a"; "-O0" ] (fun () ->
              inspect_hsaco "gfx90a";
              assert_missing_outputs [ "new_output.ptx" ]);
          emits ~source_has_main:true ~has_host_ir:true
@@ -316,15 +394,81 @@ fun main() => i32 {
                 ])
          [ "-O0"; "-O2" ]
 
+let cuda_executable_test =
+  "CUDA executable with a HIP image waits for the CUDA driver"
+  >:: fun context ->
+  let cuda_root =
+    Option.value (Sys.getenv_opt "CUDA_HOME") ~default:"/usr/local/cuda"
+  in
+  let cuda_include = Filename.concat cuda_root "include" in
+  let cuda_include =
+    if Filename.is_relative cuda_include then
+      Filename.concat (Sys.getcwd ()) cuda_include
+    else cuda_include
+  in
+  skip_if
+    (not (Sys.file_exists (Filename.concat cuda_include "cuda.h")))
+    "CUDA Toolkit headers are required to build the launch runtime";
+  in_temp_dir ~prefix:"blink-cuda-executable" context (fun () ->
+      let sdk = Filename.concat (Sys.getcwd ()) "toolkit" in
+      write_sources sdk [ ("lib64/stubs/.keep", "") ];
+      Unix.symlink cuda_include (Filename.concat sdk "include");
+      let sdk_library = Filename.concat sdk "lib64/stubs" in
+      let stub_library = Filename.concat sdk_library "libcuda.so" in
+      assert_success_silently "build simulated CUDA driver"
+        (String.concat " "
+           (List.map Filename.quote
+              [
+                "clang";
+                "-shared";
+                "-fPIC";
+                "-I";
+                cuda_include;
+                "-Wl,-soname,libcuda.so.1";
+                cuda_driver_stub;
+                "-o";
+                stub_library;
+              ]));
+      Unix.symlink "libcuda.so" (Filename.concat sdk_library "libcuda.so.1");
+      write_sources (Sys.getcwd ())
+        [ ("kernels.bl", Core.In_channel.read_all gpu_example) ];
+      assert_success_silently "emit CUDA executable and HIP image"
+        ("CUDA_HOME=" ^ Filename.quote sdk ^ " "
+        ^ without_tools
+            (command
+               ~options:[ "--emit-exe"; "--cuda"; "--hip"; "-O2" ]
+               "kernels.bl"));
+      assert_nonempty_file "new_output.ptx";
+      assert_nonempty_file "new_output.hsaco";
+      assert_missing_outputs [ "new_output.ll"; "new_output.s" ];
+      Unix.mkdir "run" 0o700;
+      let invoke =
+        "LD_LIBRARY_PATH=" ^ Filename.quote sdk_library
+        ^ " timeout 10 ../new_output.o"
+      in
+      assert_exit_code 0 ("cd run && " ^ invoke ^ " > program.stdout");
+      assert_equal "CUDA kernel inspect_threads completed\n"
+        (Core.In_channel.read_all "run/program.stdout");
+      assert_exit_code 1
+        ("cd run && BLINK_TEST_CUDA_SYNC_FAILURE=1 " ^ invoke
+       ^ " > program.stdout 2> program.stderr");
+      assert_equal "" (Core.In_channel.read_all "run/program.stdout");
+      let diagnostic = Core.In_channel.read_all "run/program.stderr" in
+      List.iter
+        (fun substring -> assert_contains ~substring diagnostic)
+        [ "kernels.bl["; "cuCtxSynchronize failed"; "CUDA_ERROR_LAUNCH_FAILED" ])
+
 let suite =
   "module native integration"
   >::: List.concat
          [
            [
+             native_executable_tests;
              gpu_launch_tests;
              gpu_backend_flag_tests;
              gpu_image_tests;
              cuda_host_launch_tests;
+             cuda_executable_test;
              ( "check-only GPU module graph" >:: fun context ->
                in_temp_dir ~prefix:"blink-gpu-frontend" context (fun () ->
                    write_sources (Sys.getcwd ())

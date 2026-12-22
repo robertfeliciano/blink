@@ -27,8 +27,8 @@ device image:
 
 Pass both backend flags in one invocation to produce both images. The host
 executable uses CUDA when both are selected. Select the AMD target with
-`--hip-arch`. Image generation requires LLVM's NVPTX or AMDGPU target and
-`ld.lld` for AMD code objects. `blink` emits these images without GPU hardware
+`--hip-arch`. Image generation requires LLVM's NVPTX or AMDGPU target.
+`blink` emits these images without GPU hardware
 or CUDA or ROCm installations. The PTX `.entry` declarations and the AMD code
 object symbol table show each kernel's module-qualified symbol.
 

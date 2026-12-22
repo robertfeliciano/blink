@@ -1,5 +1,7 @@
 #include <bridge/prog.h>
 #include <codegen/module.h>
+#include <llvm/Config/llvm-config.h>
+#include <llvm/IR/LegacyPassManager.h>
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/FileSystem.h>
@@ -64,4 +66,27 @@ void CompilationModule::writeIR(llvm::StringRef filename) const {
         throw std::runtime_error("Could not open file " + filename.str() + ": " + error.message());
 
     module.print(output, nullptr);
+}
+
+void CompilationModule::emit(llvm::raw_pwrite_stream& output, llvm::CodeGenFileType type) {
+    llvm::legacy::PassManager emitter;
+    if (machine->addPassesToEmitFile(emitter, output, nullptr, type))
+        throw std::runtime_error("LLVM cannot emit code for " + module.getTargetTriple());
+    emitter.run(module);
+}
+
+void CompilationModule::writeObject(llvm::raw_pwrite_stream& output) {
+#if LLVM_VERSION_MAJOR >= 18
+    emit(output, llvm::CodeGenFileType::ObjectFile);
+#else
+    emit(output, llvm::CGFT_ObjectFile);
+#endif
+}
+
+void CompilationModule::writeAssembly(llvm::raw_pwrite_stream& output) {
+#if LLVM_VERSION_MAJOR >= 18
+    emit(output, llvm::CodeGenFileType::AssemblyFile);
+#else
+    emit(output, llvm::CGFT_AssemblyFile);
+#endif
 }

@@ -15,7 +15,8 @@ The frontend parses, type-checks, and desugars a program.
 The lowered OCaml AST crosses a native FFI boundary into C++.
 The backend converts that value into C++ data structures and emits LLVM IR.
 The normal compiler output is `new_output.ll` in the current directory.
-The `compile` helper then lowers and links that IR into `new_output.o`.
+`blink --emit-exe` emits a native object and uses embedded LLD to link
+`new_output.o`. The `compile` helper passes `--emit-exe` to `blink`.
 Despite its `.o` name, `new_output.o` is the final native executable.
 
 The primary implementation languages and tools are:
@@ -44,8 +45,9 @@ The end-to-end flow is:
 6. `Desugared_ast.convert_caml_ast` calls the C++ OCaml FFI entry point.
 7. `backend/src/bridge/` converts OCaml runtime values into C++ values.
 8. `backend/src/codegen/` creates and optionally optimizes an LLVM module.
-9. `backend/main.cpp` writes the module to `new_output.ll`.
-10. `compile` uses `llc` and `clang` to create a native executable.
+9. By default, the backend writes the host module to `new_output.ll`.
+10. In executable mode, the backend writes a temporary machine-code object and
+    links it with LLD. Clang driver libraries determine the host link arguments.
 
 The frontend supports `-O0`, `-O1`, `-O2`, and `-O3`.
 The selected level is stored in the desugared program and consumed in C++.
@@ -60,7 +62,7 @@ AST debugging flags are `-print-ast`, `-print-typed-ast`, and
 
 - `README.md` contains user-facing setup, build, test, and usage notes.
 - `makefile` is the main local build and test entry point.
-- `compile` wraps `blink`, `llc`, and `clang` for native compilation.
+- `compile` invokes `blink --emit-exe` for native compilation.
 - `Dockerfile` defines the Debian, OCaml, Clang, and LLVM 16 toolchain.
 - `compose.yaml` mounts the checkout at `/workspace` in the dev container.
 - `examples/` contains consolidated standalone feature demonstrations and
@@ -306,7 +308,8 @@ Exercise every changed constructor through a backend or end-to-end test.
 - `runtime/cuda_launch.c` loads embedded PTX and executes synchronous scalar
   launches through the CUDA Driver API.
 - `backend/include/util/` and `backend/src/util/` provide debug and print tools.
-- `backend/CMakeLists.txt` discovers OCaml and LLVM and builds `libbackend.a`.
+- `backend/CMakeLists.txt` discovers OCaml, LLVM, Clang, and LLD and builds
+  `libbackend.a`.
 
 `CompilationModule` owns its LLVM context, module, and target machine.
 The pipeline registers the requested LLVM target before constructing the
@@ -418,7 +421,7 @@ Compile and link a runnable native program:
 
 The optimization flag may appear before or after the filename.
 Only one input file and one optimization flag are accepted.
-The wrapper validates `.bl` filenames and rejects unknown options.
+The compiler validates `.bl` filenames and command-line options.
 `-module-root DIR` sets the project import root (default: entry directory).
 `-stdlib-root DIR` sets the root containing `io.bl` for `std.io` imports.
 The wrapper finds `blink` beside itself and forwards root paths as quoted
@@ -426,7 +429,7 @@ arguments, so compilation from a different working directory is supported.
 All generated output is written relative to the current working directory.
 GPU programs generate `new_output.ptx` with `--cuda` and
 `new_output.hsaco` with `--hip`. Use `--cuda-arch` or `--hip-arch` to
-select the GPU architecture. The HIP target uses `ld.lld` to link the device
+select the GPU architecture. The HIP target uses embedded LLD to link the device
 code object. `./compile --cuda examples/cu/kernels.bl` links a runnable host
 executable when the CUDA Toolkit is installed. HIP host launches and device
 buffers are future work.
@@ -551,7 +554,7 @@ This makes the backend archive a prerequisite even for some frontend builds.
 The OCaml/C++ bridge is positional and lacks a versioned schema.
 The compiler writes a fixed `new_output.ll` filename.
 Parallel compiler invocations in the same directory will collide.
-The `compile` script also uses fixed assembly and executable filenames.
+The executable and GPU images also use fixed filenames.
 Run concurrent compilations in separate working directories.
 Native tests depend on host execution and expected process exit codes.
 The project currently targets the native host rather than cross-compiling.

@@ -1,19 +1,17 @@
 #include <codegen/generator.h>
 #include <codegen/gpu.h>
+#include <codegen/link.h>
 #include <codegen/module.h>
 #include <codegen/native.h>
+#include <codegen/output.h>
 #include <llvm/ADT/STLExtras.h>
-#include <llvm/Config/llvm-config.h>
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/IntrinsicsAMDGPU.h>
 #include <llvm/IR/IntrinsicsNVPTX.h>
-#include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/MC/MCSubtargetInfo.h>
 #include <llvm/MC/TargetRegistry.h>
-#include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
-#include <llvm/Support/Program.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/TargetParser/Triple.h>
 #include <stdexcept>
@@ -22,14 +20,6 @@ namespace {
 
     constexpr llvm::StringLiteral cudaTriple = "nvptx64-nvidia-cuda";
     constexpr llvm::StringLiteral hipTriple  = "amdgcn-amd-amdhsa";
-
-#if LLVM_VERSION_MAJOR >= 18
-    constexpr auto assemblyFile = llvm::CodeGenFileType::AssemblyFile;
-    constexpr auto objectFile   = llvm::CodeGenFileType::ObjectFile;
-#else
-    constexpr auto assemblyFile = llvm::CGFT_AssemblyFile;
-    constexpr auto objectFile   = llvm::CGFT_ObjectFile;
-#endif
 
     void initializeCUDA() {
 #ifdef BLINK_ENABLE_NVPTX
@@ -70,31 +60,6 @@ namespace {
         return {triple.str(), cpu.str(), "", std::nullopt};
     }
 
-    // Discard partial files on failure. Keep temporary outputs beside the final
-    // paths so publishing uses a rename on the same filesystem.
-    class GPUOutput {
-        llvm::sys::fs::TempFile file;
-
-        static llvm::sys::fs::TempFile create(llvm::StringRef model) {
-            auto file = llvm::sys::fs::TempFile::create(model);
-            if (!file)
-                throw std::runtime_error(llvm::toString(file.takeError()));
-            return std::move(*file);
-        }
-
-      public:
-        explicit GPUOutput(llvm::StringRef model) : file(create(model)) {}
-        ~GPUOutput() { llvm::consumeError(file.discard()); }
-
-        int             descriptor() const { return file.FD; }
-        llvm::StringRef path() const { return file.TmpName; }
-
-        void publish(llvm::StringRef filename) {
-            if (auto error = file.keep(filename))
-                throw std::runtime_error(llvm::toString(std::move(error)));
-        }
-    };
-
     void prepareKernels(llvm::Module& module, const Program& program, llvm::CallingConv::ID convention) {
         for (const auto& declaration : program.functions) {
             if (!llvm::is_contained(declaration.annotations, "global"))
@@ -128,36 +93,19 @@ namespace {
     }
 
     void writeDeviceImage(const Program& program, const TargetConfig& config, llvm::CallingConv::ID convention,
-                          llvm::CodeGenFileType type, const GPUOutput& file) {
+                          const TemporaryOutput& file) {
         CompilationModule device("Blink GPU", config);
         Generator(device.ir()).codegenProgram(program);
         prepareKernels(device.ir(), program, convention);
         validateDeviceIR(device.ir());
         device.optimize(program.optimizationLevel);
 
-        llvm::raw_fd_ostream output(file.descriptor(), false);
-        {
-            llvm::legacy::PassManager emitter;
-            if (device.targetMachine().addPassesToEmitFile(emitter, output, nullptr, type))
-                throw std::runtime_error("LLVM cannot emit code for " + config.triple);
-            emitter.run(device.ir());
-        }
-        output.flush();
-        if (const auto error = output.error()) {
-            output.clear_error();
-            throw std::runtime_error("Could not write " + file.path().str() + ": " + error.message());
-        }
-    }
-
-    void linkHIPImage(const GPUOutput& object, const GPUOutput& image) {
-        auto linker = llvm::sys::findProgramByName("ld.lld");
-        if (!linker)
-            throw std::runtime_error("HIP code generation requires ld.lld on PATH");
-        std::string error;
-        if (llvm::sys::ExecuteAndWait(*linker,
-                                      {*linker, "-shared", "--no-undefined", "-o", image.path(), object.path()},
-                                      std::nullopt, {}, 0, 0, &error))
-            throw std::runtime_error(error.empty() ? "ld.lld could not link the AMDGPU code object" : error);
+        file.write([&](llvm::raw_fd_ostream& output) {
+            if (convention == llvm::CallingConv::PTX_Kernel)
+                device.writeAssembly(output);
+            else
+                device.writeObject(output);
+        });
     }
 
     llvm::Value* callBuiltin(Generator& gen, llvm::Intrinsic::ID id) {
@@ -214,38 +162,44 @@ namespace {
 
 } // namespace
 
-void emitGPUImages(const Program& program, llvm::StringRef cudaCPU, llvm::StringRef hipCPU, const Program* host) {
-    std::optional<GPUOutput> ptx;
+void emitGPUImages(const Program& program, llvm::StringRef cudaCPU, llvm::StringRef hipCPU, const Program* host,
+                   bool linkHost) {
+    std::optional<TemporaryOutput> ptx;
     if (!cudaCPU.empty()) {
         initializeCUDA();
         auto config = gpuTargetConfig(cudaTriple, cudaCPU);
         ptx.emplace("new_output.ptx-%%%%%%");
-        writeDeviceImage(program, config, llvm::CallingConv::PTX_Kernel, assemblyFile, *ptx);
+        writeDeviceImage(program, config, llvm::CallingConv::PTX_Kernel, *ptx);
     }
 
-    std::optional<GPUOutput> hsaco;
+    std::optional<TemporaryOutput> hsaco;
     if (!hipCPU.empty()) {
         initializeHIP();
-        auto      config = gpuTargetConfig(hipTriple, hipCPU);
-        GPUOutput object("blink-device-%%%%%%.o");
+        auto            config = gpuTargetConfig(hipTriple, hipCPU);
+        TemporaryOutput object("blink-device-%%%%%%.o");
         hsaco.emplace("new_output.hsaco-%%%%%%");
-        writeDeviceImage(program, config, llvm::CallingConv::AMDGPU_KERNEL, objectFile, object);
-        linkHIPImage(object, *hsaco);
+        writeDeviceImage(program, config, llvm::CallingConv::AMDGPU_KERNEL, object);
+        linkELF({"-shared", "--no-undefined", "-o", hsaco->path().data(), object.path().data()});
     }
 
+    std::unique_ptr<llvm::MemoryBuffer> cudaImage;
     if (host) {
         if (!ptx)
             throw std::runtime_error("Compiling a GPU host requires a CUDA image");
         auto image = llvm::MemoryBuffer::getFile(ptx->path());
         if (!image)
             throw std::runtime_error("Could not read the generated CUDA image: " + image.getError().message());
-        emitNativeIR(*host, "new_output.ll", (*image)->getBuffer());
+        cudaImage = std::move(*image);
+        if (!linkHost)
+            emitNativeIR(*host, "new_output.ll", cudaImage->getBuffer());
     }
 
     if (ptx)
         ptx->publish("new_output.ptx");
     if (hsaco)
         hsaco->publish("new_output.hsaco");
+    if (host && linkHost)
+        emitNativeExecutable(*host, "new_output.o", cudaImage->getBuffer());
 }
 
 Value* ExpToLLVisitor::operator()(const EGpuBuiltin& builtin) {

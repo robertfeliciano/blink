@@ -21,6 +21,8 @@ class CompilationModule {
     llvm::Module                         module;
     std::unique_ptr<llvm::TargetMachine> machine;
 
+    void emit(llvm::raw_pwrite_stream& output, llvm::CodeGenFileType type);
+
   public:
     // The caller registers the requested LLVM target before creating the module.
     CompilationModule(llvm::StringRef name, const TargetConfig& target);
@@ -30,4 +32,6 @@ class CompilationModule {
 
     void optimize(BlinkOptimizationLevel level);
     void writeIR(llvm::StringRef filename) const;
+    void writeObject(llvm::raw_pwrite_stream& output);
+    void writeAssembly(llvm::raw_pwrite_stream& output);
 };

@@ -33,6 +33,9 @@ RUN apt-get -o Acquire::Retries=5 update \
     && apt-get -o Acquire::Retries=5 update \
     && apt-get -o Acquire::Retries=5 install --yes --no-install-recommends \
         clang-16 \
+        libclang-16-dev \
+        libclang-cpp16-dev \
+        liblld-16-dev \
         lld-16 \
         llvm-16 \
         llvm-16-dev \
