@@ -1,6 +1,7 @@
 #include <codegen/generator.h>
 #include <codegen/gpu.h>
 #include <codegen/module.h>
+#include <codegen/native.h>
 #include <llvm/ADT/STLExtras.h>
 #include <llvm/Config/llvm-config.h>
 #include <llvm/IR/InstIterator.h>
@@ -11,6 +12,7 @@
 #include <llvm/MC/MCSubtargetInfo.h>
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Support/FileSystem.h>
+#include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Program.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/TargetParser/Triple.h>
@@ -212,7 +214,7 @@ namespace {
 
 } // namespace
 
-void emitGPUImages(const Program& program, llvm::StringRef cudaCPU, llvm::StringRef hipCPU) {
+void emitGPUImages(const Program& program, llvm::StringRef cudaCPU, llvm::StringRef hipCPU, const Program* host) {
     std::optional<GPUOutput> ptx;
     if (!cudaCPU.empty()) {
         initializeCUDA();
@@ -229,6 +231,15 @@ void emitGPUImages(const Program& program, llvm::StringRef cudaCPU, llvm::String
         hsaco.emplace("new_output.hsaco-%%%%%%");
         writeDeviceImage(program, config, llvm::CallingConv::AMDGPU_KERNEL, objectFile, object);
         linkHIPImage(object, *hsaco);
+    }
+
+    if (host) {
+        if (!ptx)
+            throw std::runtime_error("Compiling a GPU host requires a CUDA image");
+        auto image = llvm::MemoryBuffer::getFile(ptx->path());
+        if (!image)
+            throw std::runtime_error("Could not read the generated CUDA image: " + image.getError().message());
+        emitNativeIR(*host, "new_output.ll", (*image)->getBuffer());
     }
 
     if (ptx)

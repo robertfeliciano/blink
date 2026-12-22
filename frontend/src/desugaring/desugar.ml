@@ -110,6 +110,12 @@ let gpu_annotation_location (Typed.Prog (_, fns, _, _, _, _)) =
 
 let has_gpu_functions prog = Option.is_some (gpu_annotation_location prog)
 
+let has_host_main (Typed.Prog (_, fns, _, _, _, _)) =
+  List.exists
+    (fun (fn : Typed.fdecl) ->
+      fn.fname = "main" && not (Gpu.is_device_code fn.execution_space))
+    fns
+
 let gpu_compilation_error gpu_backends prog =
   match gpu_backends with
   | Some _ -> None
@@ -120,22 +126,18 @@ let gpu_compilation_error gpu_backends prog =
           ^ ": GPU annotations require --cuda or --hip.")
         (gpu_annotation_location prog)
 
-let desugar_program ?gpu_backends (prog : Typed.program) : program =
+let desugar_program ?gpu_backends ?(host = false) (prog : Typed.program) :
+    program =
   Option.iter desugar_error (gpu_compilation_error gpu_backends prog);
   let (Typed.Prog (optimization_level, fns, cns, pns, gds, interfaces)) =
     prog
   in
+  let is_device (fn : Typed.fdecl) = Gpu.is_device_code fn.execution_space in
   let fns, cns, pns, gds, interfaces =
-    if has_gpu_functions prog then
-      (* The device image contains only device definitions. The host and its
-         launch expressions were checked during typing. *)
-      ( List.filter
-          (fun (fn : Typed.fdecl) -> Gpu.is_device_code fn.execution_space)
-          fns,
-        [],
-        [],
-        [],
-        [] )
+    if host then
+      (List.filter (fun fn -> not (is_device fn)) fns, cns, pns, gds, interfaces)
+    else if has_gpu_functions prog then
+      (List.filter is_device fns, [], [], [], [])
     else (fns, cns, pns, gds, interfaces)
   in
   let desugared_fns = List.map desugar_fn fns in
@@ -193,9 +195,9 @@ let desugar_program ?gpu_backends (prog : Typed.program) : program =
       List.map desugar_global gds,
       interfaces )
 
-let desugar_prog ?gpu_backends (prog : Typed.program) :
+let desugar_prog ?gpu_backends ?host (prog : Typed.program) :
     (program, Core.Error.t) result =
-  try Ok (desugar_program ?gpu_backends prog)
+  try Ok (desugar_program ?gpu_backends ?host prog)
   with DesugarError msg ->
     let err = Fmt.str "Error: %s" msg in
     Error (Core.Error.of_string err)

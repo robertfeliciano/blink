@@ -917,7 +917,7 @@ and type_launch tc node { callee; configuration; arguments } enclosing_class :
   let kernel_ty, _ = Option.get (Tctxt.lookup_global_option kernel tc) in
   match type_func_app arguments kernel_ty false tc enclosing_class with
   | Ok (argument_types, arguments, _) ->
-      { kernel; grid; block; arguments; argument_types }
+      { kernel; location = node.loc; grid; block; arguments; argument_types }
   | Error message -> type_error node message
 
 and type_launch_dimensions tc kind node enclosing_class :

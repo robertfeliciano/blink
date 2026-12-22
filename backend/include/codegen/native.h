@@ -4,4 +4,4 @@
 
 struct Program;
 
-void emitNativeIR(const Program& program, llvm::StringRef filename);
+void emitNativeIR(const Program& program, llvm::StringRef filename, llvm::StringRef cudaPTX = {});

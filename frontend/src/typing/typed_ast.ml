@@ -131,6 +131,7 @@ and block = stmt list
 
 and launch = {
   kernel : id;
+  location : Util.Range.t;
   grid : launch_dimensions;
   block : launch_dimensions;
   arguments : exp list;

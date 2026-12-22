@@ -1,5 +1,19 @@
 # GPU examples
 
+## Run a Blink GPU kernel on NVIDIA
+
+From the repository root, build and run the example on a Jetson Nano:
+
+```sh
+./compile --cuda examples/cu/kernels.bl
+./new_output.o
+```
+
+The executable embeds the PTX and prints a confirmation after the CUDA kernel
+finishes. Linking uses the CUDA Toolkit at `/usr/local/cuda` by default. Set
+`CUDA_HOME` for another installation. Running requires access to the GPU through
+the NVIDIA driver. Use `--cuda-arch sm_86` for a GeForce RTX 3070 Ti.
+
 ## Compile Blink GPU kernels
 
 From the repository root, compile the portable Blink kernel example into a
@@ -11,10 +25,11 @@ device image:
 ./blink --hip examples/cu/kernels.bl                   # new_output.hsaco for AMD gfx1100
 ```
 
-Pass both backend flags in one invocation to produce both images. Select the
-AMD target with `--hip-arch`. Compiling requires LLVM's NVPTX or AMDGPU target
-and `ld.lld` for AMD code objects. The images compile without GPU hardware or
-CUDA or ROCm installations. The PTX `.entry` declarations and the AMD code
+Pass both backend flags in one invocation to produce both images. The host
+executable uses CUDA when both are selected. Select the AMD target with
+`--hip-arch`. Image generation requires LLVM's NVPTX or AMDGPU target and
+`ld.lld` for AMD code objects. `blink` emits these images without GPU hardware
+or CUDA or ROCm installations. The PTX `.entry` declarations and the AMD code
 object symbol table show each kernel's module-qualified symbol.
 
 `@global` marks a `void` kernel entry point. `@device` marks a helper callable
@@ -28,10 +43,10 @@ libraries and `i128` and `u128` require wider integer lowering. Both are pending
 The source shows a host launch with `inspect_threads<<<blocks, threads>>>(4096)`.
 The two configuration expressions give the grid and block dimensions. Each
 accepts an integer or a two- or three-element integer tuple. Omitted axes have
-size `1`. Device-image compilation checks host code and launch arguments, then
-emits the kernels and their helpers. The host launch runtime and device buffers
-are pending. Use `-check-only -print-typed-ast` to inspect launch typing without
-generating a device image.
+size `1`. CUDA launches evaluate grid, block, and scalar arguments in order and
+wait for the kernel to finish before the next Blink statement. HIP host launch
+support and device buffers are pending. Use `-check-only -print-typed-ast` to
+inspect launch typing without generating a device image.
 
 ## CUDA interop
 

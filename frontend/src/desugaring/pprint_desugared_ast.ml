@@ -204,6 +204,22 @@ and show_stmt ?(lvl = 0) = function
         String.concat ", " (List.map (fun e -> show_exp ~lvl:(lvl + 1) e) args)
       in
       Printf.sprintf "%sSCall(%s, [%s])" (indent lvl) fn args_s
+  | GpuLaunch (kernel, location, grid, block, arguments) ->
+      let show_dimensions (input, axes) =
+        let show_axis = function
+          | Default_axis -> "1"
+          | Fixed_axis size -> size
+          | Checked_axis (ty, _) -> "checked " ^ show_int_ty ty
+        in
+        Printf.sprintf "%s [%s]" (show_exp input)
+          (String.concat ", " (List.map show_axis axes))
+      in
+      let show_argument (value, ty) =
+        Printf.sprintf "%s : %s" (show_exp value) (show_ty ty)
+      in
+      Printf.sprintf "%sGpuLaunch(%s, %s, grid=%s, block=%s, [%s])" (indent lvl)
+        kernel location (show_dimensions grid) (show_dimensions block)
+        (String.concat ", " (List.map show_argument arguments))
   | If (cond, tblock, eblock) ->
       Printf.sprintf "%sIf(\n%scond=%s,\n%sthen=[\n%s\n%s],\n%selse=[\n%s\n%s])"
         (indent lvl)

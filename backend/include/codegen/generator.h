@@ -30,6 +30,7 @@ struct Generator {
     llvm::LLVMContext* const           ctxt;
     std::unique_ptr<llvm::IRBuilder<>> builder;
     llvm::Module* const                mod;
+    llvm::Constant* const              cudaImage;
 
     std::unordered_map<std::string, llvm::AllocaInst*>     varEnv;
     std::unordered_map<std::string, llvm::GlobalVariable*> globalEnv;
@@ -58,7 +59,7 @@ struct Generator {
                                               const std::vector<std::unique_ptr<Exp>>& args);
     llvm::Value*         interfaceObject(llvm::Value* value);
 
-    explicit Generator(llvm::Module& module);
+    explicit Generator(llvm::Module& module, llvm::Constant* cudaImage = nullptr);
     Generator(const Generator&)            = delete;
     Generator& operator=(const Generator&) = delete;
 

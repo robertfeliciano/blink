@@ -46,7 +46,7 @@ let command =
         flag "-check-only" no_arg ~doc:"Type-check without generating code"
       and cuda =
         flag "--cuda" ~full_flag_required:() no_arg
-          ~doc:"Emit NVIDIA PTX for GPU programs"
+          ~doc:"Emit NVIDIA PTX, plus host IR for GPU programs with main"
       and hip =
         flag "--hip" ~full_flag_required:() no_arg
           ~doc:"Emit an AMD code object for GPU programs"

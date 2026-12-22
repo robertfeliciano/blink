@@ -2,9 +2,10 @@
 #include <codegen/generator.h>
 #include <llvm/IR/DataLayout.h>
 
-Generator::Generator(llvm::Module& module)
-    : ctxt(&module.getContext()), builder(std::make_unique<llvm::IRBuilder<>>(*ctxt)), mod(&module), expVisitor(*this),
-      stmtVisitor(*this), typeGen(*this), declVisitor(*this), lvalueCreator(*this) {}
+Generator::Generator(llvm::Module& module, llvm::Constant* cudaImage)
+    : ctxt(&module.getContext()), builder(std::make_unique<llvm::IRBuilder<>>(*ctxt)), mod(&module),
+      cudaImage(cudaImage), expVisitor(*this), stmtVisitor(*this), typeGen(*this), declVisitor(*this),
+      lvalueCreator(*this) {}
 
 std::optional<VariableStorage> Generator::findVariableStorage(const std::string& id) const {
     if (auto it = varEnv.find(id); it != varEnv.end()) {

@@ -159,8 +159,9 @@ The portable GPU frontend records execution space for `@device` helpers and
 `@device` helpers directly. Host launches use `kernel<<<grid, block>>>(args)`.
 Typing checks the target, geometry, and kernel arguments. GPU programs stop at
 the typed AST in `-check-only` mode. GPU code generation lowers device
-definitions and built-in reads for the selected targets. See `examples/cu/`
-for supported types.
+definitions and built-in reads for the selected targets. A CUDA program with a
+host `main` also lowers launch statements into the native program. See
+`examples/cu/` for supported types.
 Classes track fields and method headers in a separate class context.
 Generic top-level functions use `fun identity<T>(value: T) => T` syntax. The source
 AST binds located `TParam` types before module resolution. Calls and function
@@ -302,6 +303,8 @@ Exercise every changed constructor through a backend or end-to-end test.
   host runtime, and runs the native module pipeline.
 - `backend/src/codegen/gpu.cpp` registers the selected GPU targets, lowers
   GPU built-in reads, and emits PTX or a linked AMD code object.
+- `runtime/cuda_launch.c` loads embedded PTX and executes synchronous scalar
+  launches through the CUDA Driver API.
 - `backend/include/util/` and `backend/src/util/` provide debug and print tools.
 - `backend/CMakeLists.txt` discovers OCaml and LLVM and builds `libbackend.a`.
 
@@ -424,7 +427,9 @@ All generated output is written relative to the current working directory.
 GPU programs generate `new_output.ptx` with `--cuda` and
 `new_output.hsaco` with `--hip`. Use `--cuda-arch` or `--hip-arch` to
 select the GPU architecture. The HIP target uses `ld.lld` to link the device
-code object. Host launch execution and device buffers are future work.
+code object. `./compile --cuda examples/cu/kernels.bl` links a runnable host
+executable when the CUDA Toolkit is installed. HIP host launches and device
+buffers are future work.
 
 ## Test commands
 

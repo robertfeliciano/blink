@@ -10,10 +10,10 @@ program to use GPU function values on NVIDIA and AMD.
   C++ bridge. Emit an NVPTX or AMDGPU device image.
   [NVPTX backend](https://releases.llvm.org/16.0.0/docs/NVPTXUsage.html) ·
   [AMDGPU backend](https://releases.llvm.org/16.0.0/docs/AMDGPUUsage.html)
-- [ ] Lower typed host launches. Evaluate grid, block, and arguments in source
-  order, validate geometry, and load and launch the named kernel through the
-  Blink GPU runtime. Use the same Blink program on both vendors to establish
-  the kernel argument ABI and buffer semantics.
+- [x] Lower typed CUDA host launches. Evaluate grid, block, and arguments in
+  source order, validate geometry, and launch the named kernel from embedded PTX.
+- [ ] Add HIP host launches and device buffers. Run the same Blink program on
+  both vendors to establish the kernel argument ABI and buffer semantics.
 
 ## Device function values
 

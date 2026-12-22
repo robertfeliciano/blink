@@ -667,6 +667,9 @@ and lift_lambdas_from_stmt (cs : cdecl list) (fs : fdecl list)
 
       (cs', lfs @ rfs @ fs, lctxt, lss @ rss @ [ Assn (l', r', ty') ])
   | (Break | Continue) as s -> (cs, fs, lctxt, [ s ])
+  | GpuLaunch _ as launch ->
+      (* The preceding operand declarations contain all launch expressions. *)
+      (cs, fs, lctxt, [ launch ])
 
 and lift_lambda_from_block cs lctxt block =
   let final_cs, lifted_fs, _, new_block =

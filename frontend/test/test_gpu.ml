@@ -102,6 +102,49 @@ fun main() { entry<<<1, 1>>>(); }|}
   | Ok _ -> assert_failure "Expected only the lowered device helper and kernel"
   | Error error -> assert_failure (Core.Error.to_string_hum error)
 
+let test_host_lowering _ =
+  let source =
+    {|@global fun entry(active: bool) {}
+fun main() {
+  let side: i64 = 2;
+  entry<<<(side, 4), 8>>>(true);
+}|}
+  in
+  match
+    Desugaring.Desugar.desugar_prog ~gpu_backends:Gpu.Cuda ~host:true
+      (type_ok source)
+  with
+  | Ok (D.Prog (_, [ main ], [], [], [], []) as lowered) -> (
+      assert_equal "main" main.fname;
+      match List.rev main.body with
+      | D.(
+          GpuLaunch
+            ( "entry",
+              location,
+              ( Id (grid_input, _),
+                [
+                  Checked_axis (TSigned Ti64, axis);
+                  Fixed_axis "4";
+                  Default_axis;
+                ] ),
+              ( Id (block_input, _),
+                [ Fixed_axis "8"; Default_axis; Default_axis ] ),
+              [ (Id (argument_input, TBool), TBool) ] )
+          :: Decl (argument, TBool, Bool true, true)
+          :: Decl (block, _, Int ("8", _), true)
+          :: Decl (grid, _, Tuple _, true)
+          :: _) ->
+          assert_equal [ grid; block; argument ]
+            [ grid_input; block_input; argument_input ];
+          assert_bool location
+            (Core.String.is_prefix location ~prefix:"gpu.bl[4.3-");
+          assert_equal "gpu.bl[4.12-4.16]" axis
+      | _ ->
+          assert_failure
+            (Desugaring.Pprint_desugared_ast.show_desugared_program lowered))
+  | Ok _ -> assert_failure "Expected only the lowered host entry point"
+  | Error error -> assert_failure (Core.Error.to_string_hum error)
+
 let launch_source body =
   "@global fun kernel(limit: u32) {} fun main() { " ^ body ^ " }"
 
@@ -235,6 +278,7 @@ let suite =
          "launch diagnostics" >::: List.map rejects launch_errors;
          "device lowering preserves built-ins and roles"
          >:: test_device_lowering;
+         "host lowering materializes launch operands" >:: test_host_lowering;
          ( "GPU definitions require a backend for lowering" >:: fun _ ->
            match
              Desugaring.Desugar.desugar_prog (type_ok "@global fun f() {}")

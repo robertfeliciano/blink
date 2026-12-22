@@ -41,7 +41,18 @@ let rec has_interface_field = function
 
 let rec desugar_stmt (stmt : Typed.stmt) : D.stmt list =
   match stmt with
-  | SLaunch _ -> desugar_error "GPU launches require GPU code generation."
+  | SLaunch launch ->
+      let grid_setup, grid = desugar_launch_dimensions launch.grid in
+      let block_setup, block = desugar_launch_dimensions launch.block in
+      let arg_setup, arguments =
+        List.map desugar_launch_operand launch.arguments |> flatten
+      in
+      let arguments =
+        List.combine arguments (List.map convert_ty launch.argument_types)
+      in
+      let location = Util.Range.string_of_range launch.location in
+      grid_setup @ block_setup @ arg_setup
+      @ [ D.GpuLaunch (launch.kernel, location, grid, block, arguments) ]
   | Destructure declarations ->
       List.concat_map (fun d -> desugar_stmt (Typed.Decl d)) declarations
   | Assn (lhs, op, rhs, t) when op <> Eq ->
@@ -203,6 +214,24 @@ let rec desugar_stmt (stmt : Typed.stmt) : D.stmt list =
   | Free es ->
       let sa, des = List.map desugar_exp es |> sequence_expressions in
       sa @ [ Free des ]
+
+and desugar_launch_operand exp =
+  (* Keep evaluation and setup together, including host calls that mutate state. *)
+  let setup, value = desugar_exp exp in
+  let name = gensym "launch_operand" in
+  let ty = expression_ty value in
+  (setup @ [ D.Decl (name, ty, value, true) ], D.Id (name, ty))
+
+and desugar_launch_dimensions (dimensions : Typed.launch_dimensions) =
+  let setup, input = desugar_launch_operand dimensions.input in
+  let lower_axis = function
+    | Typed.Default_axis -> D.Default_axis
+    | Typed.Fixed_axis size -> D.Fixed_axis (Z.to_string size)
+    | Typed.Checked_axis (ty, location) ->
+        D.Checked_axis (convert_int_ty ty, Util.Range.string_of_range location)
+  in
+  let x, y, z = dimensions.axes in
+  (setup, (input, List.map lower_axis [ x; y; z ]))
 
 and desugar_vdecl (id, ty, e, is_const) : D.stmt list * D.vdecl =
   (* vdecls may also produce pre-statements now *)

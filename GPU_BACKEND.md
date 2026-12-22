@@ -9,22 +9,18 @@ example and CLI tests exercise this through `-check-only`.
 [Frontend PR](https://github.com/robertfeliciano/blink/pull/33) ·
 [Kernel example](examples/cu/kernels.bl)
 
-## Backend next steps
+## Backend status
 
-1. **Carry GPU operations across the bridge.** Preserve execution space,
-   built-in reads, and typed launches in the desugared AST and C++ bridge.
-   Evaluate the grid and block expressions once, in that order, before the
-   kernel arguments.
-2. **Emit a module per target.** Reuse one LLVM generator implementation for
-   the host and each selected GPU target. Give each module its own target
-   triple and data layout. Lower kernel entry points and built-ins per target,
-   producing PTX for NVIDIA and a linked `.hsaco` for AMD.
-3. **Wire up the host runtime.** Load device images through CUDA or HIP. Check
-   dynamic dimensions and device limits, pack arguments, and launch. Add typed
-   device buffers, transfers, and synchronization for the first runnable example.
-4. **Verify both targets.** Test device image generation without hardware,
-   then run the same Blink vector-add program on NVIDIA and AMD and verify
-   the results after readback.
+Blink emits PTX for NVIDIA and a linked `.hsaco` for AMD. With `--cuda` and a
+host `main`, Blink emits host IR with embedded PTX. The lowered launch evaluates
+grid, block, and arguments in source order and validates dynamic dimensions.
+The CUDA runtime loads the PTX, launches the named entry point, and waits for
+completion. Run the scalar example with `./compile --cuda examples/cu/kernels.bl`
+and `./new_output.o`.
+
+HIP host launches, typed device buffers, and transfers are the next steps toward
+running the same Blink vector-add program on both vendors and checking the
+results after readback.
 
 First-class device functions, launch handles, closures, and automatic kernel
 result copies are tracked in [GPU_TODO.md](GPU_TODO.md).

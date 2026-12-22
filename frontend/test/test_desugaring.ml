@@ -348,6 +348,9 @@ and stmt_contains_lambda (stmt : DA.stmt) =
   | DA.Ret None -> false
   | DA.InterfaceSCall (receiver, _, args, _) ->
       exp_contains_lambda receiver || List.exists exp_contains_lambda args
+  | DA.GpuLaunch (_, _, (grid, _), (block, _), arguments) ->
+      exp_contains_lambda grid || exp_contains_lambda block
+      || List.exists (fun (exp, _) -> exp_contains_lambda exp) arguments
   | DA.SCall (_, args) | DA.Free args -> List.exists exp_contains_lambda args
   | DA.If (cond, then_block, else_block) ->
       exp_contains_lambda cond

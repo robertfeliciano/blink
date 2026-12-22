@@ -54,11 +54,23 @@ let compile_program ?(print_ast = false) ?(print_tast = false)
       desugar_prog ?gpu_backends typed
       >>= printer print_dast show_desugared_program
       >>= fun lowered ->
+      let gpu_program = has_gpu_functions typed in
+      (if
+         gpu_program && (not (String.is_empty cuda_arch)) && has_host_main typed
+       then
+         desugar_prog ?gpu_backends ~host:true typed
+         >>= printer print_dast show_desugared_program
+         >>= fun host -> Ok (Some host)
+       else Ok None)
+      >>= fun host ->
       Out_channel.flush stdout;
       try
-        if has_gpu_functions typed then
-          DT.convert_gpu_ast lowered cuda_arch hip_arch
-        else DT.convert_caml_ast lowered;
+        (match host with
+        | Some host ->
+            DT.convert_gpu_executable ~device:lowered ~host ~cuda:cuda_arch
+              ~hip:hip_arch
+        | None when gpu_program -> DT.convert_gpu_ast lowered cuda_arch hip_arch
+        | None -> DT.convert_caml_ast lowered);
         Ok ()
       with Failure message -> Error (Error.of_string message)
 

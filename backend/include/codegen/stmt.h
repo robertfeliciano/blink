@@ -23,6 +23,7 @@ class StmtToLLVisitor {
     llvm::Value* operator()(const SCall& s);
     llvm::Value* operator()(const If& s);
     llvm::Value* operator()(const InterfaceSCall& s);
+    llvm::Value* operator()(const GpuLaunch& s);
     llvm::Value* operator()(const While& s);
     llvm::Value* operator()(const Break& s);
     llvm::Value* operator()(const Continue& s);

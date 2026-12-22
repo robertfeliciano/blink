@@ -223,7 +223,7 @@ and show_stmt ?(lvl = 0) = function
       Printf.sprintf "%sSCall(%s, [\n%s\n%s])->%s" (indent lvl)
         (show_exp ~lvl:(lvl + 1) fn)
         args_s (indent lvl) (show_ret_ty t)
-  | SLaunch { kernel; grid; block; arguments; argument_types } ->
+  | SLaunch { kernel; grid; block; arguments; argument_types; _ } ->
       let args =
         String.concat ";\n"
           (show_call_args ~lvl:(lvl + 2) arguments argument_types)

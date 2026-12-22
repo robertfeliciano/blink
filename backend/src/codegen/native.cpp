@@ -2,6 +2,7 @@
 #include <codegen/module.h>
 #include <codegen/native.h>
 #include <llvm/IR/Function.h>
+#include <llvm/IR/Verifier.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/TargetParser/Host.h>
 #include <stdexcept>
@@ -26,11 +27,19 @@ namespace {
 
 } // namespace
 
-void emitNativeIR(const Program& program, llvm::StringRef filename) {
+void emitNativeIR(const Program& program, llvm::StringRef filename, llvm::StringRef cudaPTX) {
     initializeNativeTarget();
     CompilationModule host("Module", {llvm::sys::getDefaultTargetTriple(), "generic", "", llvm::Reloc::PIC_});
     declareHostRuntime(host.ir());
-    Generator(host.ir()).codegenProgram(program);
+    llvm::IRBuilder<> builder(host.ir().getContext());
+    auto* cudaImage = cudaPTX.empty() ? nullptr : builder.CreateGlobalString(cudaPTX, "blink_cuda_ptx", 0, &host.ir());
+    Generator(host.ir(), cudaImage).codegenProgram(program);
+    if (cudaImage) {
+        std::string              diagnostics;
+        llvm::raw_string_ostream errors(diagnostics);
+        if (llvm::verifyModule(host.ir(), &errors))
+            throw std::runtime_error("Invalid host LLVM IR for GPU executable: " + diagnostics);
+    }
     host.optimize(program.optimizationLevel);
     host.writeIR(filename);
 }

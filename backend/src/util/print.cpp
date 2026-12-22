@@ -344,6 +344,16 @@ struct StmtToStringVisitor {
         }
         return out + ");";
     }
+    std::string operator()(const GpuLaunch& s) const {
+        std::string out = indent(indentLevel) + s.kernel + "<<<" + expToString(*s.grid.input) + ", " +
+                          expToString(*s.block.input) + ">>>(";
+        for (size_t i = 0; i < s.args.size(); ++i) {
+            if (i)
+                out += ", ";
+            out += expToString(*s.args[i].first);
+        }
+        return out + ");";
+    }
     std::string operator()(const If& s) const {
         std::string res = indent(indentLevel) + "if (" + expToString(*s.cond) + ") {\n";
         for (auto& st : s.then_branch)

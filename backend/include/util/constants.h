@@ -73,8 +73,11 @@ namespace Constants {
         STMT_If             = 4,
         STMT_While          = 5,
         STMT_Free           = 6,
-        STMT_InterfaceSCall = 7
+        STMT_InterfaceSCall = 7,
+        STMT_GpuLaunch      = 8
     };
 
     enum CtrlTag { CTRL_Break = 0, CTRL_Continue = 1 };
+
+    enum GpuLaunchAxisTag { LAUNCH_FixedAxis = 0, LAUNCH_CheckedAxis = 1 };
 } // namespace Constants

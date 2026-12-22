@@ -1,11 +1,14 @@
 #pragma once
 
+#include <array>
 #include <bridge/exp.h>
 #include <bridge/types.h>
 #include <caml/mlvalues.h>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -58,7 +61,27 @@ struct Free {
 struct Break {};
 struct Continue {};
 
-using StmtVariant = std::variant<Assn, VDecl, Ret, SCall, If, While, Free, Break, Continue, InterfaceSCall>;
+struct CheckedGpuLaunchAxis {
+    IntTy       type;
+    std::string location;
+};
+
+using GpuLaunchAxis = std::variant<uint32_t, CheckedGpuLaunchAxis>;
+
+struct GpuLaunchDimensions {
+    std::unique_ptr<Exp>         input;
+    std::array<GpuLaunchAxis, 3> axes;
+};
+
+struct GpuLaunch {
+    std::string                                      kernel;
+    std::string                                      location;
+    GpuLaunchDimensions                              grid;
+    GpuLaunchDimensions                              block;
+    std::vector<std::pair<std::unique_ptr<Exp>, Ty>> args;
+};
+
+using StmtVariant = std::variant<Assn, VDecl, Ret, SCall, If, While, Free, Break, Continue, InterfaceSCall, GpuLaunch>;
 
 struct Stmt {
     StmtVariant val;

@@ -18,6 +18,35 @@ static std::vector<std::unique_ptr<Stmt>> convert_block(value v) {
     return out;
 }
 
+static GpuLaunchAxis convert_launch_axis(value v) {
+    // Default_axis is the only nullary constructor, with the default size 1.
+    if (!Is_block(v))
+        return uint32_t{1};
+    switch (Tag_val(v)) {
+        case Constants::LAUNCH_FixedAxis:
+            return static_cast<uint32_t>(std::stoul(String_val(Field(v, 0))));
+        case Constants::LAUNCH_CheckedAxis:
+            return CheckedGpuLaunchAxis{convert_int_ty(Field(v, 0)), String_val(Field(v, 1))};
+        default:
+            throw std::runtime_error("Unsupported GPU launch axis variant in bridge conversion");
+    }
+}
+
+static GpuLaunchDimensions convert_launch_dimensions(value v) {
+    GpuLaunchDimensions dimensions;
+    dimensions.input = std::make_unique<Exp>(convert_exp(Field(v, 0)));
+    value axes       = Field(v, 1);
+    for (auto& axis : dimensions.axes) {
+        if (axes == Val_emptylist)
+            throw std::runtime_error("GPU launch dimensions require three axes");
+        axis = convert_launch_axis(Field(axes, 0));
+        axes = Field(axes, 1);
+    }
+    if (axes != Val_emptylist)
+        throw std::runtime_error("GPU launch dimensions require three axes");
+    return dimensions;
+}
+
 Stmt convert_stmt(value v) {
     Stmt result;
 
@@ -70,6 +99,20 @@ Stmt convert_stmt(value v) {
                 for (value xs = Field(v, 2); xs != Val_emptylist; xs = Field(xs, 1))
                     args.push_back(std::make_unique<Exp>(convert_exp(Field(xs, 0))));
                 result.val = InterfaceSCall{std::move(receiver), slot, std::move(args), convert_ret_ty(Field(v, 3))};
+                break;
+            }
+            case Constants::STMT_GpuLaunch: {
+                GpuLaunch launch{String_val(Field(v, 0)),
+                                 String_val(Field(v, 1)),
+                                 convert_launch_dimensions(Field(v, 2)),
+                                 convert_launch_dimensions(Field(v, 3)),
+                                 {}};
+                for (value args = Field(v, 4); args != Val_emptylist; args = Field(args, 1)) {
+                    value arg = Field(args, 0);
+                    launch.args.emplace_back(std::make_unique<Exp>(convert_exp(Field(arg, 0))),
+                                             convert_ty(Field(arg, 1)));
+                }
+                result.val = std::move(launch);
                 break;
             }
             case Constants::STMT_If: { // If of exp * block * block

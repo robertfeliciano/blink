@@ -85,6 +85,15 @@ and stmt =
   | Break
   | Continue
   | InterfaceSCall of exp * int * exp list * ret_ty
+  | GpuLaunch of
+      id * string * launch_dimensions * launch_dimensions * (exp * ty) list
+
+and launch_dimensions = exp * launch_axis list
+
+and launch_axis =
+  | Default_axis
+  | Fixed_axis of string
+  | Checked_axis of int_ty * string
 
 and block = stmt list
 
@@ -132,3 +141,7 @@ external convert_caml_ast : program -> unit = "convert_caml_ast"
 
 external convert_gpu_ast : program -> string -> string -> unit
   = "convert_gpu_ast"
+
+external convert_gpu_executable :
+  device:program -> host:program -> cuda:string -> hip:string -> unit
+  = "convert_gpu_executable"

@@ -101,6 +101,7 @@
  (modules module_e2e)
  (deps
   ../src/blink.exe
+  fixtures/cuda_launch_stub.c
   ../../compile
   ../../runtime/stdlib/io.bl
   ../../runtime/stdlib/math.bl

@@ -10,6 +10,7 @@ let example_source name =
     (executable_path ("../../../../examples/modules/" ^ name))
 
 let gpu_example = executable_path "../../../../examples/cu/kernels.bl"
+let cuda_launch_stub = executable_path "fixtures/cuda_launch_stub.c"
 let stdlib_source = executable_path "../../../../runtime/stdlib/io.bl"
 
 let command ?(options = []) filename =
@@ -113,7 +114,12 @@ let gpu_backend_flag_tests =
            "invalid AMD architecture" files "gfx9999";
          negative
            ~options:[ "--cuda"; "--hip"; "--hip-arch"; "gfx9999" ]
-           "invalid AMD architecture prevents both images" files "gfx9999";
+           "invalid AMD architecture prevents device and host output"
+           [
+             ( "main.bl",
+               "@global fun kernel() {} fun main() { kernel<<<1, 1>>>(); }" );
+           ]
+           "gfx9999";
          negative
            ~options:[ "--cuda"; "--cuda-arch"; "" ]
            "empty CUDA architecture" files
@@ -151,7 +157,7 @@ let gpu_backend_flag_tests =
        ]
 
 let gpu_image_tests =
-  let files =
+  let device_files =
     [
       ( "helpers.bl",
         {|export @device fun position() => u32 {
@@ -167,11 +173,13 @@ export @global fun inspect(limit: u32) {
     if position() >= limit { return; }
 }|}
       );
-      ( "main.bl",
-        {|import inspect from kernels;
-fun main() => i32 { inspect<<<(2, 3, 4), (4, 8, 2)>>>(64); return 42; }|}
-      );
     ]
+  in
+  let host_file =
+    ( "main.bl",
+      {|import inspect from kernels;
+fun main() => i32 { inspect<<<(2, 3, 4), (4, 8, 2)>>>(64); return 42; }|}
+    )
   in
   let inspect_ptx ~arch ~check_builtins =
     let ptx = Core.In_channel.read_all "new_output.ptx" in
@@ -203,27 +211,110 @@ fun main() => i32 { inspect<<<(2, 3, 4), (4, 8, 2)>>>(64); return 42; }|}
     assert_bool "AMD code object contains no host main"
       (not (contains elf "Name: main"))
   in
-  let emits options verify =
+  let emits ~source_has_main ~has_host_ir options verify =
     String.concat " " options >:: fun context ->
     in_temp_dir ~prefix:"blink-gpu-image" context (fun () ->
+        let source, files =
+          if source_has_main then ("main.bl", host_file :: device_files)
+          else ("kernels.bl", device_files)
+        in
         write_sources (Sys.getcwd ()) files;
-        assert_success_silently "compile device image"
-          (command ~options "main.bl");
-        assert_missing_outputs [ "new_output.ll"; "new_output.o" ];
+        assert_success_silently "compile device image" (command ~options source);
+        assert_missing_outputs [ "new_output.o" ];
+        if has_host_ir then
+          assert_contains ~substring:"@main("
+            (Core.In_channel.read_all "new_output.ll")
+        else assert_missing_outputs [ "new_output.ll" ];
         verify ())
   in
   "GPU device images"
   >::: [
-         emits [ "--cuda"; "-O0" ] (fun () ->
+         emits ~source_has_main:false ~has_host_ir:false [ "--cuda"; "-O0" ]
+           (fun () ->
              inspect_ptx ~arch:"sm_53" ~check_builtins:true;
              assert_missing_outputs [ "new_output.hsaco" ]);
-         emits [ "--hip"; "--hip-arch"; "gfx90a"; "-O0" ] (fun () ->
+         emits ~source_has_main:true ~has_host_ir:false
+           [ "--hip"; "--hip-arch"; "gfx90a"; "-O0" ] (fun () ->
              inspect_hsaco "gfx90a";
              assert_missing_outputs [ "new_output.ptx" ]);
-         emits [ "--cuda"; "--cuda-arch"; "sm_86"; "--hip"; "-O2" ] (fun () ->
+         emits ~source_has_main:true ~has_host_ir:true
+           [ "--cuda"; "--cuda-arch"; "sm_86"; "--hip"; "-O2" ] (fun () ->
              inspect_ptx ~arch:"sm_86" ~check_builtins:false;
              inspect_hsaco "gfx1100");
        ]
+
+let cuda_host_launch_tests =
+  let compile ~optimization files =
+    write_sources (Sys.getcwd ()) files;
+    assert_success_silently "compile CUDA host and device code"
+      (command ~options:[ "--cuda"; optimization ] "main.bl");
+    assert_nonempty_file "new_output.ptx";
+    assert_missing_outputs [ "new_output.hsaco" ];
+    link_native ~inputs:[ cuda_launch_stub ] ()
+  in
+  let launches optimization =
+    "launch packs scalar arguments " ^ optimization >:: fun context ->
+    in_temp_dir ~prefix:"blink-cuda-launch" context (fun () ->
+        compile ~optimization
+          [
+            ( "kernels.bl",
+              {|export @global fun inspect(active: bool, a: i8, b: u16, c: i32, count: u64, x: f32, y: f64) {}
+export @global fun noop() {}|}
+            );
+            ( "main.bl",
+              {|import inspect, noop from kernels;
+@C fun expect_step(step: i32);
+fun grid() => (i64, u32) { expect_step(1); return (4294967295, 4); }
+fun block() => (u8, i64, u128) { expect_step(2); return (4, 8, 2); }
+fun active() => bool { expect_step(3); return true; }
+fun count() => u64 { expect_step(4); return 4294967299; }
+fun main() => i32 {
+    inspect<<<grid(), block()>>>(active(), -8, 65530, -42, count(), 1.25, -2.5);
+    expect_step(6);
+    noop<<<1, 1>>>();
+    expect_step(8);
+    return 42;
+}|}
+            );
+          ];
+        Unix.mkdir "run" 0o700;
+        assert_exit_code 42 "cd run && timeout 10 ../program")
+  in
+  let rejects optimization (name, declaration, config, diagnostic) =
+    name ^ " " ^ optimization >:: fun context ->
+    in_temp_dir ~prefix:"blink-cuda-geometry" context (fun () ->
+        let source =
+          Printf.sprintf
+            {|@global fun inspect() {}
+fun main() => i32 {
+  let bad: %s;
+  inspect<<<%s>>>();
+  return 42;
+}|}
+            declaration config
+        in
+        compile ~optimization [ ("main.bl", source) ];
+        assert_exit_code 1 "timeout 10 ./program 2> launch.stderr";
+        assert_contains ~substring:diagnostic
+          (Core.In_channel.read_all "launch.stderr"))
+  in
+  "CUDA host launches"
+  >::: List.concat_map
+         (fun optimization ->
+           launches optimization
+           :: List.map (rejects optimization)
+                [
+                  ("zero grid", "i32 = 0", "bad, 1", "main.bl[4.13-4.16] grid.x");
+                  ( "negative signed grid before truncation",
+                    "i64 = -4294967295",
+                    "bad, 1",
+                    "main.bl[4.13-4.16] grid.x" );
+                  ( "oversized unsigned block axis before truncation",
+                    "u128 = 18446744073709551617",
+                    "1, (1, bad)",
+                    "main.bl[4.20-4.23] block.y" );
+                ])
+         [ "-O0"; "-O2" ]
 
 let suite =
   "module native integration"
@@ -233,6 +324,7 @@ let suite =
              gpu_launch_tests;
              gpu_backend_flag_tests;
              gpu_image_tests;
+             cuda_host_launch_tests;
              ( "check-only GPU module graph" >:: fun context ->
                in_temp_dir ~prefix:"blink-gpu-frontend" context (fun () ->
                    write_sources (Sys.getcwd ())

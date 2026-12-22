@@ -7,7 +7,8 @@ OPT_LEVEL_SET=false
 CUDA_REQUESTED=false
 HIP_REQUESTED=false
 BLINK_OPTIONS=()
-BLINK_BIN="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/blink"
+BLINK_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+BLINK_BIN="$BLINK_ROOT/blink"
 LLVM_LL="new_output.ll"
 LLVM_S="new_output.s"
 LLVM_O="new_output.o"
@@ -89,8 +90,15 @@ run_blink() {
     local fn; fn="$1"
     local optimization_level; optimization_level="$2"
     if [[ "$CUDA_REQUESTED" == true || "$HIP_REQUESTED" == true ]]; then
-        # An image-only compile writes no native IR. Do not link from a previous run.
-        rm -f -- "$LLVM_LL" || return 1
+        # Select the link path using only artifacts from this compilation.
+        local outputs=("$LLVM_LL")
+        if [[ "$CUDA_REQUESTED" == true ]]; then
+            outputs+=("$CUDA_PTX")
+        fi
+        if [[ "$HIP_REQUESTED" == true ]]; then
+            outputs+=("$HIP_CODE_OBJECT")
+        fi
+        rm -f -- "${outputs[@]}" || return 1
     fi
     if ! "$BLINK_BIN" "$optimization_level" "${BLINK_OPTIONS[@]}" "$fn"; then
         printf "Error: blink failed\n" >&2
@@ -127,7 +135,17 @@ compile_ll_to_s() {
 }
 
 compile_s_to_o() {
-    if ! clang "$LLVM_S" -o "$LLVM_O" -lm; then
+    local link_args=()
+    if [[ "$CUDA_REQUESTED" == true && -s "$CUDA_PTX" ]]; then
+        local cuda_root="${CUDA_HOME:-/usr/local/cuda}"
+        if [[ ! -r "$cuda_root/include/cuda.h" ]]; then
+            printf 'Error: CUDA headers not found in %s/include. Set CUDA_HOME to the CUDA Toolkit directory.\n' "$cuda_root" >&2
+            return 1
+        fi
+        link_args+=("$BLINK_ROOT/runtime/cuda_launch.c" -I"$cuda_root/include"
+                    -L"$cuda_root/lib64/stubs" -lcuda)
+    fi
+    if ! clang "$LLVM_S" "${link_args[@]}" -o "$LLVM_O" -lm; then
         printf "Error: clang failed\n" >&2
         return 1
     fi

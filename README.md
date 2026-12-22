@@ -147,7 +147,8 @@ without emitting code. Programs with `@device` helpers or `@global` kernels
 require `--cuda`, `--hip`, or both, including in check-only mode.
 
 ```sh
-./blink --cuda --cuda-arch sm_86 examples/cu/kernels.bl
+./compile --cuda examples/cu/kernels.bl
+./new_output.o
 ./blink --hip --hip-arch gfx1100 examples/cu/kernels.bl
 ```
 
@@ -155,9 +156,13 @@ For GPU programs, `blink` and `compile` write `new_output.ptx` for NVIDIA
 and `new_output.hsaco` for AMD in the current directory. The default CUDA
 architecture is `sm_53` for the Jetson Nano. The default AMD architecture is
 `gfx1100` and AMD output requires `ld.lld` on `PATH`. Device code generation
-requires the corresponding LLVM target. GPU compilation type-checks the complete
-program and emits the device functions. Running a kernel requires a CUDA or HIP
-host application to load and launch it. [GPU example](examples/cu/README.md)
+requires the corresponding LLVM target.
+
+When a CUDA program has a host `main`, `blink` also emits host LLVM IR and
+`compile` links it as `new_output.o`. The executable embeds the PTX and waits
+for each kernel launch to finish. Linking requires the CUDA Toolkit. Set
+`CUDA_HOME` if it is installed outside `/usr/local/cuda`. Running requires
+an NVIDIA GPU and a working driver. [GPU example](examples/cu/README.md)
 
 To build the frontend, you can simply run `dune build` in `frontend/`. 
 
