@@ -12,6 +12,8 @@ program to use GPU function values on NVIDIA and AMD.
   [AMDGPU backend](https://releases.llvm.org/16.0.0/docs/AMDGPUUsage.html)
 - [x] Lower typed CUDA host launches. Evaluate grid, block, and arguments in
   source order, validate geometry, and launch the named kernel from embedded PTX.
+- [x] Automatically copy fixed-size scalar arrays into and out of CUDA launches.
+  Verify vector addition and in-place updates with `examples/cu/vector_add.bl`.
 - [ ] Add HIP host launches and device buffers. Run the same Blink program on
   both vendors to establish the kernel argument ABI and buffer semantics.
 

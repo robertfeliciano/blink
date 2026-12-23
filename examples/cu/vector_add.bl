@@ -1,0 +1,35 @@
+type Vec4 = [f32; 4];
+
+@C fun puts(text: string) => i32;
+
+@device fun sum(a: Vec4, b: Vec4, i: u32) => f32 {
+    return a[i] + b[i];
+}
+
+@global fun add(a: Vec4, b: Vec4, count: u32, out: Vec4) {
+    let i = blockIdx.x * blockDim.x + threadIdx.x;
+    if i < count {
+        out[i] = sum(a, b, i);
+    }
+}
+
+fun matches(values: Vec4, x: f32, y: f32, z: f32, w: f32) => bool {
+    return values[0] == x and values[1] == y and values[2] == z and values[3] == w;
+}
+
+fun main() => i32 {
+    let a: Vec4 = [1.0, 2.0, 3.0, 4.0];
+    let b: Vec4 = new [10.0, 20.0, 30.0, 40.0];
+    let out: Vec4;
+
+    add<<<1, 8>>>(a, b, 4, out);
+    let first = matches(out, 11.0, 22.0, 33.0, 44.0);
+    add<<<1, 8>>>(out, b, 4, out);
+    let second = matches(out, 21.0, 42.0, 63.0, 84.0);
+
+    free b;
+    if first and second and puts("Blink CUDA vector addition passed") >= 0 {
+        return 0;
+    }
+    return 1;
+}

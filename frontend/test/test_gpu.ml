@@ -305,6 +305,24 @@ let suite =
     return blockIdx.x * blockDim.x + threadIdx.x;
 }|})
          );
+         ( "kernel arrays may be indexed and passed to device helpers"
+         >:: fun _ ->
+           ignore
+             (type_ok
+                {|type Pair = [f32; 2];
+@device fun read(values: Pair, i: u32) => f32 {
+    let alias: Pair = values;
+    return alias[i];
+}
+@global fun copy(src: Pair, dst: Pair) {
+    dst[threadIdx.x] = read(src, threadIdx.x);
+}
+fun main() {
+    let source: Pair = [2.0, 3.0];
+    let target: Pair;
+    copy<<<1, 2>>>(source, target);
+}|})
+         );
          "diagnostics"
          >::: List.map rejects
                 [
@@ -391,9 +409,19 @@ let suite =
                   ( "global read",
                     "let host = 42; @device fun f() => i32 { return host; }",
                     "Host globals" );
-                  ( "array parameter",
-                    "@global fun f(buffer: [i32; 4]) {}",
-                    "only scalar values" );
+                  ( "array of references parameter",
+                    "@global fun f(buffer: [string; 4]) {}",
+                    "GPU arrays require" );
+                  ( "nested array parameter",
+                    "@device fun f(buffer: [[i32; 2]; 4]) {}",
+                    "GPU arrays require" );
+                  ( "wide array element parameter",
+                    "@global fun f(buffer: [i128; 4]) {}",
+                    "up to 64-bit integer" );
+                  ( "launch array length mismatch",
+                    "@global fun f(buffer: [i32; 4]) {} fun main() { let a: \
+                     [i32; 2]; f<<<1, 1>>>(a); }",
+                    "Expected i32_x_4 but got i32_x_2" );
                   ( "array default",
                     "@global fun f() { let buffer: [i32; 4]; }",
                     "only scalar values" );

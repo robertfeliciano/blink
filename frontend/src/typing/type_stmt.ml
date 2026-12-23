@@ -26,6 +26,16 @@ let check_gpu_scalar node = function
   | Typed_ast.(TBool | TInt _ | TFloat _) -> ()
   | _ -> type_error node "GPU functions support only scalar values."
 
+let check_gpu_value node = function
+  | Typed_ast.TRef (RArray (element, _)) -> (
+      match element with
+      | TInt (TSigned Ti128 | TUnsigned Tu128) | TRef _ | TTuple _ ->
+          type_error node
+            "GPU arrays require boolean, up to 64-bit integer, or \
+             floating-point elements."
+      | TBool | TInt _ | TFloat _ -> ())
+  | ty -> check_gpu_scalar node ty
+
 let in_device_code (tc : Tctxt.t) = Gpu.is_device_code tc.execution_space
 
 let lookup_gpu_variable tc name =
@@ -1289,18 +1299,18 @@ and type_lambda_scope (tc : Tctxt.t) enclosing_class (scope : exp node list) =
   (locals', scope')
 
 and type_variable_initializer stmt_n tc annotation init enclosing_class =
-  let annotated_type ty =
+  let annotated_type check_gpu_ty ty =
     let ty = validate_and_convert_ty stmt_n tc ty in
-    if in_device_code tc then check_gpu_scalar stmt_n ty;
+    if in_device_code tc then check_gpu_ty stmt_n ty;
     ty
   in
   match (annotation, init) with
   | None, None -> type_error stmt_n "Must provide type or initial value."
   | Some ty, None ->
-      let ty = annotated_type ty in
+      let ty = annotated_type check_gpu_scalar ty in
       (create_default_init stmt_n tc ty, ty)
   | None, Some en -> type_exp tc en enclosing_class
   | Some ty, Some en ->
-      let ty = annotated_type ty in
+      let ty = annotated_type check_gpu_value ty in
       let te, _ = type_exp_as ty tc en enclosing_class in
       (te, ty)

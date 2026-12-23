@@ -124,7 +124,7 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
         Option.value (List.assoc_opt fname tc.gpu_functions) ~default:Gpu.Host
   in
   if Gpu.is_device_code execution_space then (
-    List.iter (fun (ty, _) -> check_gpu_scalar fn ty) args';
+    List.iter (fun (ty, _) -> check_gpu_value fn ty) args';
     match frtyp' with RetVoid -> () | RetVal ty -> check_gpu_scalar fn ty);
   let body_context =
     List.fold_left

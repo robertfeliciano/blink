@@ -14,6 +14,33 @@ finishes. Linking uses the CUDA Toolkit at `/usr/local/cuda` by default. Set
 `CUDA_HOME` for another installation. Running requires access to the GPU through
 the NVIDIA driver. Use `--cuda-arch sm_86` for a GeForce RTX 3070 Ti.
 
+## Pass host arrays to a CUDA kernel
+
+```sh
+./compile --cuda examples/cu/vector_add.bl
+./new_output.o
+```
+
+Pass ordinary fixed-size arrays of scalar elements to `@global` kernels and
+index them in GPU code. The launch copies each distinct array to temporary
+device storage, waits for the kernel, then copies the contents back to the
+original host array. Stack arrays and arrays allocated with `new` use the same
+launch syntax. Arguments that refer to the same array share its device buffer.
+The runtime rejects null arrays and partially overlapping ranges. The example
+checks both a separate output array and an in-place addition.
+
+## Naive matrix multiplication
+
+```sh
+./compile --cuda examples/cu/matmul.bl
+./new_output.o
+```
+
+`matmul.bl` multiplies a row-major 2-by-3 matrix by a 3-by-4 matrix. Each
+in-bounds GPU thread computes one output element by taking a row-column dot
+product. The host checks all eight values after the automatic copy-back and
+prints `Blink CUDA matrix multiplication passed` on success.
+
 ## Compile Blink GPU kernels
 
 From the repository root, compile the portable Blink kernel example into a
@@ -37,16 +64,17 @@ from GPU code. Both can use the read-only `u32` components `.x`, `.y`, and `.z`
 of `threadIdx`, `blockIdx`, `blockDim`, and `gridDim`. `warpSize` is an `i32`
 whose value depends on the target. Device-image code generation supports
 booleans, integers up to 64 bits, `f32`, `f64`, scalar control flow, and direct
-calls to `@device` helpers. Floating-point exponentiation requires device math
+calls to `@device` helpers. CUDA kernels and helpers can index flat arrays of
+these scalar types. Floating-point exponentiation requires device math
 libraries and `i128` and `u128` require wider integer lowering. Both are pending.
 
 The source shows a host launch with `inspect_threads<<<blocks, threads>>>(4096)`.
 The two configuration expressions give the grid and block dimensions. Each
 accepts an integer or a two- or three-element integer tuple. Omitted axes have
-size `1`. CUDA launches evaluate grid, block, and scalar arguments in order and
-wait for the kernel to finish before the next Blink statement. HIP host launch
-support and device buffers are pending. Use `-check-only -print-typed-ast` to
-inspect launch typing without generating a device image.
+size `1`. CUDA launches evaluate grid, block, and arguments in order and
+wait for the kernel to finish before the next Blink statement. Use
+`-check-only -print-typed-ast` to inspect launch typing without generating a
+device image.
 
 ## CUDA interop
 

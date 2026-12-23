@@ -316,6 +316,44 @@ fun main() => i32 {
                 ])
          [ "-O0"; "-O2" ]
 
+let cuda_array_launch_tests =
+  let example = executable_path "../../../../examples/cu/vector_add.bl" in
+  let runtime = executable_path "../../../../runtime/cuda_launch.c" in
+  let driver = executable_path "fixtures/cuda_array_driver/driver.c" in
+  "CUDA array transfers"
+  >::: List.map
+         (fun optimization ->
+           optimization >:: fun context ->
+           in_temp_dir ~prefix:"blink-cuda-arrays" context (fun () ->
+               write_sources (Sys.getcwd ())
+                 [ ("vector_add.bl", Core.In_channel.read_all example) ];
+               assert_success_silently "compile CUDA array kernel"
+                 (command ~options:[ "--cuda"; optimization ] "vector_add.bl");
+               assert_contains ~substring:"st.global.f32"
+                 (Core.In_channel.read_all "new_output.ptx");
+               link_native
+                 ~inputs:[ "-I" ^ Filename.dirname driver; runtime; driver ]
+                 ();
+               assert_exit_code 0 "timeout 10 ./program > program.stdout";
+               assert_equal "Blink CUDA vector addition passed\n"
+                 (Core.In_channel.read_all "program.stdout");
+               List.iter
+                 (fun (stage, operation) ->
+                   assert_exit_code 1
+                     ("BLINK_CUDA_FAIL=" ^ stage
+                    ^ " timeout 10 ./program > program.stdout 2> program.stderr"
+                     );
+                   assert_equal "" (Core.In_channel.read_all "program.stdout");
+                   let diagnostic = Core.In_channel.read_all "program.stderr" in
+                   assert_contains ~substring:"vector_add.bl[" diagnostic;
+                   assert_contains ~substring:(operation ^ " failed") diagnostic)
+                 [
+                   ("upload", "cuMemcpyHtoD");
+                   ("synchronize", "cuCtxSynchronize");
+                   ("download", "cuMemcpyDtoH");
+                 ]))
+         [ "-O0"; "-O2" ]
+
 let suite =
   "module native integration"
   >::: List.concat
@@ -325,6 +363,26 @@ let suite =
              gpu_backend_flag_tests;
              gpu_image_tests;
              cuda_host_launch_tests;
+             cuda_array_launch_tests;
+             ( "CUDA array transfer size preserves the full array length"
+             >:: fun context ->
+               skip_if (Sys.word_size < 64)
+                 "Large array types require a 64-bit host";
+               in_temp_dir ~prefix:"blink-cuda-array-size" context (fun () ->
+                   write_sources (Sys.getcwd ())
+                     [
+                       ( "main.bl",
+                         {|type Buffer = [u8; 4294967297];
+@C fun buffer() => Buffer;
+@global fun use(data: Buffer) {}
+fun main() { use<<<1, 1>>>(buffer()); }|}
+                       );
+                     ];
+                   assert_success_silently
+                     "compile a kernel with a large buffer"
+                     (command ~options:[ "--cuda" ] "main.bl");
+                   assert_contains ~substring:"i64 4294967297"
+                     (Core.In_channel.read_all "new_output.ll")) );
              ( "check-only GPU module graph" >:: fun context ->
                in_temp_dir ~prefix:"blink-gpu-frontend" context (fun () ->
                    write_sources (Sys.getcwd ())

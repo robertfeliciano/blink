@@ -102,11 +102,15 @@
  (deps
   ../src/blink.exe
   fixtures/cuda_launch_stub.c
+  fixtures/cuda_array_driver/cuda.h
+  fixtures/cuda_array_driver/driver.c
   ../../compile
+  ../../runtime/cuda_launch.c
   ../../runtime/stdlib/io.bl
   ../../runtime/stdlib/math.bl
   ../../runtime/stdlib/math_native.bl
   ../../examples/cu/kernels.bl
+  ../../examples/cu/vector_add.bl
   ../../examples/modules/main.bl
   ../../examples/modules/helper.bl
   ../../examples/modules/geometry.bl
