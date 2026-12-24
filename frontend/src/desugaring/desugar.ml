@@ -123,19 +123,18 @@ let has_host_main (Typed.Prog (_, fns, _, _, _, _)) =
       fn.fname = "main" && not (Gpu.is_device_code fn.execution_space))
     fns
 
-let gpu_compilation_error gpu_backends prog =
-  match gpu_backends with
-  | Some _ -> None
-  | None ->
-      Option.map
-        (fun loc ->
-          Util.Range.string_of_range loc
-          ^ ": GPU annotations require --cuda or --hip.")
-        (gpu_annotation_location prog)
+let gpu_compilation_error ~cuda_enabled prog =
+  if cuda_enabled then None
+  else
+    Option.map
+      (fun loc ->
+        Util.Range.string_of_range loc
+        ^ ": GPU annotations require 'enable cuda;'.")
+      (gpu_annotation_location prog)
 
-let desugar_program ?gpu_backends ?(host = false) (prog : Typed.program) :
-    program =
-  Option.iter desugar_error (gpu_compilation_error gpu_backends prog);
+let desugar_program ?(cuda_enabled = false) ?(host = false)
+    (prog : Typed.program) : program =
+  Option.iter desugar_error (gpu_compilation_error ~cuda_enabled prog);
   let (Typed.Prog (optimization_level, fns, cns, pns, gds, interfaces)) =
     prog
   in
@@ -230,9 +229,9 @@ let desugar_program ?gpu_backends ?(host = false) (prog : Typed.program) :
       List.map desugar_global gds,
       interfaces )
 
-let desugar_prog ?gpu_backends ?host (prog : Typed.program) :
+let desugar_prog ?cuda_enabled ?host (prog : Typed.program) :
     (program, Core.Error.t) result =
-  try Ok (desugar_program ?gpu_backends ?host prog)
+  try Ok (desugar_program ?cuda_enabled ?host prog)
   with DesugarError msg ->
     let err = Fmt.str "Error: %s" msg in
     Error (Core.Error.of_string err)

@@ -9,7 +9,7 @@ let example_source name =
   Core.In_channel.read_all
     (executable_path ("../../../../examples/modules/" ^ name))
 
-let gpu_example = executable_path "../../../../examples/cu/kernels.bl"
+let gpu_example = executable_path "fixtures/cuda/kernels.bl"
 let cuda_launch_stub = executable_path "fixtures/cuda_launch_stub.c"
 let stdlib_source = executable_path "../../../../runtime/stdlib/io.bl"
 
@@ -18,13 +18,18 @@ let command ?(options = []) filename =
     (List.map Filename.quote
        ((compiler :: "-module-root" :: Sys.getcwd () :: options) @ [ filename ]))
 
+let cuda_arch_options = [ "--cuda-arch"; "sm_53" ]
+
+let cuda_command ?(options = []) filename =
+  command ~options:(cuda_arch_options @ options) filename
+
 let assert_missing_outputs files =
   List.iter
     (fun file ->
       assert_bool ("unexpected output " ^ file) (not (Sys.file_exists file)))
     files
 
-let compiler_outputs = [ "new_output.ll"; "new_output.ptx"; "new_output.hsaco" ]
+let compiler_outputs = [ "new_output.ll"; "new_output.ptx" ]
 
 let native ?(options = []) name files =
   List.map
@@ -51,17 +56,15 @@ let negative ?(options = []) ?(also = []) name files expected =
 
 let check_gpu_frontend expected =
   assert_success_silently "GPU frontend check"
-    (command ~options:[ "--cuda"; "-check-only"; "-print-typed-ast" ] "main.bl");
+    (command ~options:[ "-check-only"; "-print-typed-ast" ] "main.bl");
   let stdout = Core.In_channel.read_all "command.stdout" in
   List.iter (fun substring -> assert_contains ~substring stdout) expected;
   assert_missing_outputs compiler_outputs
 
 let gpu_launch_tests =
   let invalid_launch name source expected =
-    negative
-      ~options:[ "--cuda"; "-check-only" ]
-      ~also:[ "main.bl:2:" ] name
-      [ ("main.bl", source) ]
+    negative ~options:[ "-check-only" ] ~also:[ "main.bl:3:" ] name
+      [ ("main.bl", "enable cuda;\n" ^ source) ]
       expected
   in
   "GPU launch validation"
@@ -100,76 +103,156 @@ let gpu_launch_tests =
                write_sources (Sys.getcwd ())
                  [
                    ( "main.bl",
-                     "@global fun kernel(data: [u32; 4]) { data[0] = 42; }" );
+                     "enable cuda;\n\
+                      @global fun kernel(data: [u32; 4]) { data[0] = 42; }" );
                  ];
                assert_success_silently "compile bare array kernel"
-                 (command ~options:[ "--cuda" ] "main.bl");
+                 (cuda_command "main.bl");
                assert_contains ~substring:".visible .entry"
                  (Core.In_channel.read_all "new_output.ptx");
                assert_missing_outputs [ "new_output.ll" ]) );
        ]
 
-let gpu_backend_flag_tests =
-  let files = [ ("main.bl", "@global fun kernel() {}") ] in
-  "GPU backend flags"
+let gpu_target_tests =
+  let kernel = "@global fun kernel() {}" in
+  let files = [ ("main.bl", kernel) ] in
+  let cuda_files = [ ("main.bl", "enable cuda;\n" ^ kernel) ] in
+  "GPU target selection"
   >::: [
-         ( "check-only accepts one or both backends" >:: fun context ->
+         ( "check-only accepts a CUDA kernel" >:: fun context ->
            in_temp_dir ~prefix:"blink-gpu-backend" context (fun () ->
-               write_sources (Sys.getcwd ()) files;
-               List.iter
-                 (fun flags ->
-                   assert_success_silently "GPU frontend check"
-                     (command ~options:("-check-only" :: flags) "main.bl"))
-                 [ [ "--cuda" ]; [ "--hip" ]; [ "--cuda"; "--hip" ] ];
+               write_sources (Sys.getcwd ()) cuda_files;
+               assert_success_silently "CUDA frontend check"
+                 (command ~options:[ "-check-only" ] "main.bl");
                assert_missing_outputs compiler_outputs) );
          negative
-           ~options:[ "--cuda"; "--cuda-arch"; "sm_999" ]
-           "invalid CUDA architecture" files "sm_999";
-         negative
-           ~options:[ "--hip"; "--hip-arch"; "gfx9999" ]
-           "invalid AMD architecture" files "gfx9999";
-         negative
-           ~options:[ "--cuda"; "--hip"; "--hip-arch"; "gfx9999" ]
-           "invalid AMD architecture prevents device and host output"
+           ~options:[ "--cuda-arch"; "sm_999" ]
+           "invalid CUDA architecture prevents device and host output"
            [
              ( "main.bl",
-               "@global fun kernel() {} fun main() { kernel<<<1, 1>>>(); }" );
+               "enable cuda;\n\
+                @global fun kernel() {} fun main() { kernel<<<1, 1>>>(); }" );
            ]
-           "gfx9999";
-         negative
-           ~options:[ "--cuda"; "--cuda-arch"; "" ]
-           "empty CUDA architecture" files
-           "--cuda-arch requires a GPU architecture";
+           "Unsupported GPU architecture sm_999";
+         negative ~options:[ "--cuda-arch"; "" ] "empty CUDA architecture"
+           cuda_files "--cuda-arch requires a GPU architecture";
          negative ~options:[ "--cuda-arch"; "sm_86" ]
-           "CUDA architecture requires CUDA" files "--cuda";
-         negative
-           ~options:[ "--hip-arch"; "gfx1100" ]
-           "AMD architecture requires HIP" files "--hip";
-         negative "kernel compilation requires a backend" files
-           "main.bl[1.2-1.8]: GPU annotations require --cuda or --hip.";
-         negative ~options:[ "--cuda" ]
+           "CUDA architecture requires CUDA" files
+           "--cuda-arch requires 'enable cuda;'";
+         negative "kernel compilation requires the CUDA directive" files
+           "main.bl[1.2-1.8]: GPU annotations require 'enable cuda;'.";
+         negative ~options:[ "--cuda" ] "CUDA flag is no longer accepted"
+           cuda_files "unknown flag";
+         negative "unknown enable target"
+           [ ("main.bl", "enable vulkan;") ]
+           "main.bl[1.8-1.14]: Unknown enable target 'vulkan'.";
+         negative "enable directive in a function"
+           [ ("main.bl", "fun main() { enable cuda; }") ]
+           "Parser Error";
+         negative "enable directive after a declaration"
+           [ ("main.bl", "fun main() {}\nenable cuda;") ]
+           "Parser Error";
+         negative ~options:cuda_arch_options
            "device exponentiation requires a library"
            [
              ( "main.bl",
-               "@global fun kernel(base: f32, power: f32) { let value = base \
+               "enable cuda;\n\
+                @global fun kernel(base: f32, power: f32) { let value = base \
                 ** power; }" );
            ]
            "Floating-point exponentiation in GPU code requires device math \
             libraries";
-         negative ~options:[ "--hip" ] "unsupported wide GPU integer"
+         negative ~options:cuda_arch_options "unsupported wide GPU integer"
            [
              ( "main.bl",
-               "@global fun kernel(value: i128) { let quotient = value / 2; }"
+               "enable cuda;\n\
+                @global fun kernel(value: i128) { let quotient = value / 2; }"
              );
            ]
            "128-bit integers are not supported in GPU code generation";
          negative ~options:[ "-check-only" ]
-           "checking an imported device helper requires a backend"
+           "checking an imported device helper requires the CUDA directive"
            [
              ("main.bl", "import helpers; fun main() {}");
              ("helpers.bl", "export @device fun helper() {}");
            ]
-           "helpers.bl[1.9-1.15]: GPU annotations require --cuda or --hip.";
+           "helpers.bl[1.9-1.15]: GPU annotations require 'enable cuda;'.";
+       ]
+
+let cuda_arch_detection_tests =
+  let driver_dir = Filename.dirname (executable_path "libcuda.so.1") in
+  let library_path =
+    match Sys.getenv_opt "LD_LIBRARY_PATH" with
+    | Some path when path <> "" -> driver_dir ^ ":" ^ path
+    | _ -> driver_dir
+  in
+  let compile ?(options = []) mode filename =
+    Printf.sprintf "LD_LIBRARY_PATH=%s BLINK_TEST_CUDA_DEVICE=%s %s"
+      (Filename.quote library_path)
+      (Filename.quote mode)
+      (command ~options filename)
+  in
+  let with_cuda_source context f =
+    in_temp_dir ~prefix:"blink-cuda-arch" context (fun () ->
+        write_sources (Sys.getcwd ())
+          [
+            ( "main.bl",
+              {|enable cuda;
+@global fun kernel() {}
+fun main() { kernel<<<1, 1>>>(); }|}
+            );
+          ];
+        f ())
+  in
+  let check_target arch =
+    let check filename =
+      assert_contains ~substring:(".target " ^ arch)
+        (Core.In_channel.read_all filename)
+    in
+    check "new_output.ptx";
+    check "new_output.ll"
+  in
+  let rejects name mode expected =
+    name >:: fun context ->
+    with_cuda_source context (fun () ->
+        assert_exit_code 1 (compile mode "main.bl" ^ " 2> compiler.stderr");
+        assert_contains ~substring:expected
+          (Core.In_channel.read_all "compiler.stderr");
+        assert_missing_outputs compiler_outputs)
+  in
+  "CUDA architecture detection"
+  >::: [
+         ( "targets the first visible device" >:: fun context ->
+           with_cuda_source context (fun () ->
+               assert_success_silently "detect CUDA architecture"
+                 (compile "visible" "main.bl");
+               check_target "sm_87") );
+         ( "explicit architecture bypasses detection" >:: fun context ->
+           with_cuda_source context (fun () ->
+               assert_success_silently
+                 "compile for a specific CUDA architecture"
+                 (compile ~options:[ "--cuda-arch"; "sm_86" ] "forbidden"
+                    "main.bl");
+               check_target "sm_86") );
+         ( "check-only bypasses detection" >:: fun context ->
+           with_cuda_source context (fun () ->
+               assert_success_silently "type-check a CUDA program"
+                 (compile ~options:[ "-check-only" ] "forbidden" "main.bl");
+               assert_missing_outputs compiler_outputs) );
+         ( "host-only compilation bypasses detection" >:: fun context ->
+           with_cuda_source context (fun () ->
+               write_sources (Sys.getcwd ())
+                 [
+                   ("host.bl", "enable cuda;\nfun main() => i32 { return 42; }");
+                 ];
+               assert_success_silently "compile host-only source"
+                 (compile "forbidden" "host.bl");
+               assert_missing_outputs [ "new_output.ptx" ];
+               compile_and_run ~expected_exit:42) );
+         rejects "offline compilation requires an explicit architecture"
+           "absent" "no visible CUDA device. Pass --cuda-arch";
+         rejects "reports a detected architecture unsupported by LLVM"
+           "unsupported" "Unsupported GPU architecture sm_997";
        ]
 
 let gpu_image_tests =
@@ -184,7 +267,8 @@ let gpu_image_tests =
 }|}
       );
       ( "kernels.bl",
-        {|import position from helpers;
+        {|enable cuda;
+import position from helpers;
 export @global fun inspect(limit: u32) {
     if position() >= limit { return; }
 }|}
@@ -212,60 +296,43 @@ fun main() => i32 { inspect<<<(2, 3, 4), (4, 8, 2)>>>(64); return 42; }|}
             [ "x"; "y"; "z" ])
         [ "%tid"; "%ctaid"; "%ntid"; "%nctaid" ])
   in
-  let inspect_hsaco arch =
-    assert_success_silently "inspect AMD code object"
-      {|"$(llvm-config --bindir)/llvm-readobj" --file-headers --symbols new_output.hsaco|};
-    let elf = Core.In_channel.read_all "command.stdout" in
-    List.iter
-      (fun substring -> assert_contains ~substring elf)
-      [
-        "OS/ABI: AMDGPU_HSA";
-        "Type: SharedObject";
-        "EF_AMDGPU_MACH_AMDGCN_" ^ String.uppercase_ascii arch;
-        "Name: _BLM1_7kernels_7inspect.kd";
-      ];
-    assert_bool "AMD code object contains no host main"
-      (not (contains elf "Name: main"))
-  in
-  let emits ~source_has_main ~has_host_ir options verify =
-    String.concat " " options >:: fun context ->
+  let emits name ~source_has_main ~arch ~optimization =
+    name >:: fun context ->
     in_temp_dir ~prefix:"blink-gpu-image" context (fun () ->
         let source, files =
           if source_has_main then ("main.bl", host_file :: device_files)
           else ("kernels.bl", device_files)
         in
         write_sources (Sys.getcwd ()) files;
-        assert_success_silently "compile device image" (command ~options source);
+        assert_success_silently "compile CUDA image"
+          (command ~options:[ "--cuda-arch"; arch; optimization ] source);
         assert_missing_outputs [ "new_output.o" ];
-        if has_host_ir then
-          assert_contains ~substring:"@main("
-            (Core.In_channel.read_all "new_output.ll")
+        if source_has_main then
+          let ir = Core.In_channel.read_all "new_output.ll" in
+          List.iter
+            (fun substring -> assert_contains ~substring ir)
+            [
+              "define i32 @main(";
+              "call void @blink_cuda_launch(";
+              ".target " ^ arch;
+            ]
         else assert_missing_outputs [ "new_output.ll" ];
-        verify ())
+        inspect_ptx ~arch ~check_builtins:(optimization = "-O0"))
   in
-  "GPU device images"
+  "CUDA device images"
   >::: [
-         emits ~source_has_main:false ~has_host_ir:false [ "--cuda"; "-O0" ]
-           (fun () ->
-             inspect_ptx ~arch:"sm_53" ~check_builtins:true;
-             assert_missing_outputs [ "new_output.hsaco" ]);
-         emits ~source_has_main:true ~has_host_ir:false
-           [ "--hip"; "--hip-arch"; "gfx90a"; "-O0" ] (fun () ->
-             inspect_hsaco "gfx90a";
-             assert_missing_outputs [ "new_output.ptx" ]);
-         emits ~source_has_main:true ~has_host_ir:true
-           [ "--cuda"; "--cuda-arch"; "sm_86"; "--hip"; "-O2" ] (fun () ->
-             inspect_ptx ~arch:"sm_86" ~check_builtins:false;
-             inspect_hsaco "gfx1100");
+         emits "standalone PTX" ~source_has_main:false ~arch:"sm_53"
+           ~optimization:"-O0";
+         emits "PTX embedded in host IR" ~source_has_main:true ~arch:"sm_86"
+           ~optimization:"-O2";
        ]
 
 let cuda_host_launch_tests =
   let compile ~optimization files =
     write_sources (Sys.getcwd ()) files;
     assert_success_silently "compile CUDA host and device code"
-      (command ~options:[ "--cuda"; optimization ] "main.bl");
+      (cuda_command ~options:[ optimization ] "main.bl");
     assert_nonempty_file "new_output.ptx";
-    assert_missing_outputs [ "new_output.hsaco" ];
     link_native ~inputs:[ cuda_launch_stub ] ()
   in
   let launches optimization =
@@ -274,7 +341,8 @@ let cuda_host_launch_tests =
         compile ~optimization
           [
             ( "kernels.bl",
-              {|export @global fun inspect(active: bool, a: i8, b: u16, c: i32, count: u64, x: f32, y: f64) {}
+              {|enable cuda;
+export @global fun inspect(active: bool, a: i8, b: u16, c: i32, count: u64, x: f32, y: f64) {}
 export @global fun noop() {}|}
             );
             ( "main.bl",
@@ -301,7 +369,8 @@ fun main() => i32 {
     in_temp_dir ~prefix:"blink-cuda-geometry" context (fun () ->
         let source =
           Printf.sprintf
-            {|@global fun inspect() {}
+            {|enable cuda;
+@global fun inspect() {}
 fun main() => i32 {
   let bad: %s;
   inspect<<<%s>>>();
@@ -320,34 +389,30 @@ fun main() => i32 {
            launches optimization
            :: List.map (rejects optimization)
                 [
-                  ("zero grid", "i32 = 0", "bad, 1", "main.bl[4.13-4.16] grid.x");
+                  ("zero grid", "i32 = 0", "bad, 1", "main.bl[5.13-5.16] grid.x");
                   ( "negative signed grid before truncation",
                     "i64 = -4294967295",
                     "bad, 1",
-                    "main.bl[4.13-4.16] grid.x" );
+                    "main.bl[5.13-5.16] grid.x" );
                   ( "oversized unsigned block axis before truncation",
                     "u128 = 18446744073709551617",
                     "1, (1, bad)",
-                    "main.bl[4.20-4.23] block.y" );
+                    "main.bl[5.20-5.23] block.y" );
                 ])
          [ "-O0"; "-O2" ]
 
 let cuda_buffer_launch_tests =
   let example = executable_path "../../../../examples/cu/vector_add.bl" in
   let selective = executable_path "fixtures/cuda_array_driver/transfers.bl" in
-  let class_example =
-    executable_path "../../../../examples/cu/class_buffer.bl"
-  in
-  let graph_example =
-    executable_path "../../../../examples/cu/class_graph.bl"
-  in
+  let class_example = executable_path "fixtures/cuda/class_buffer.bl" in
+  let graph_example = executable_path "fixtures/cuda/class_graph.bl" in
   let runtime = executable_path "../../../../runtime/cuda_launch.c" in
   let driver = executable_path "fixtures/cuda_array_driver/driver.c" in
   let compile ?(store = "st.global.f32") optimization source =
     let name = Filename.basename source in
     write_sources (Sys.getcwd ()) [ (name, Core.In_channel.read_all source) ];
     assert_success_silently "compile CUDA buffer kernel"
-      (command ~options:[ "--cuda"; optimization ] name);
+      (cuda_command ~options:[ optimization ] name);
     assert_contains ~substring:store (Core.In_channel.read_all "new_output.ptx");
     link_native ~inputs:[ "-I" ^ Filename.dirname driver; runtime; driver ] ()
   in
@@ -401,13 +466,13 @@ let cuda_buffer_launch_tests =
          [ "-O0"; "-O2" ]
 
 let cuda_shared_memory_test =
-  let example = executable_path "../../../../examples/cu/shared_memory.bl" in
+  let example = executable_path "fixtures/cuda/shared_memory.bl" in
   "CUDA scalar and array shared storage" >:: fun context ->
   in_temp_dir ~prefix:"blink-cuda-shared" context (fun () ->
       write_sources (Sys.getcwd ())
         [ ("shared_memory.bl", Core.In_channel.read_all example) ];
       assert_success_silently "compile CUDA shared storage"
-        (command ~options:[ "--cuda"; "-O0" ] "shared_memory.bl");
+        (cuda_command ~options:[ "-O0" ] "shared_memory.bl");
       let ptx = Core.In_channel.read_all "new_output.ptx" in
       List.iter
         (fun substring -> assert_contains ~substring ptx)
@@ -423,21 +488,20 @@ let cuda_shared_memory_test =
         (Core.In_channel.read_all "new_output.ll"))
 
 let cuda_module_shared_tests =
-  let read_example filename =
-    Core.In_channel.read_all
-      (executable_path ("../../../../examples/cu/" ^ filename))
+  let read_fixture filename =
+    Core.In_channel.read_all (executable_path ("fixtures/cuda/" ^ filename))
   in
-  let shared_state = read_example "shared_state.bl" in
+  let shared_state = read_fixture "shared_state.bl" in
   let compiles optimization =
     "module and helper use one shared symbol " ^ optimization >:: fun context ->
     in_temp_dir ~prefix:"blink-cuda-module-shared" context (fun () ->
         write_sources (Sys.getcwd ())
           [
             ("shared_state.bl", shared_state);
-            ("main.bl", read_example "module_shared.bl");
+            ("main.bl", read_fixture "module_shared.bl");
           ];
         assert_success_silently "compile module-scoped CUDA shared storage"
-          (command ~options:[ "--cuda"; optimization ] "main.bl");
+          (cuda_command ~options:[ optimization ] "main.bl");
         let ptx = Core.In_channel.read_all "new_output.ptx" in
         let declarations =
           Core.String.split_lines ptx
@@ -454,9 +518,8 @@ let cuda_module_shared_tests =
   >::: [
          compiles "-O0";
          compiles "-O2";
-         negative
-           ~options:[ "--cuda"; "-check-only" ]
-           ~also:[ "main.bl:2:" ] "host reading an imported shared array"
+         negative ~options:[ "-check-only" ] ~also:[ "main.bl:2:" ]
+           "host reading an imported shared array"
            [
              ("shared_state.bl", shared_state);
              ( "main.bl",
@@ -464,17 +527,16 @@ let cuda_module_shared_tests =
                 fun main() => u32 { return tile[0]; }" );
            ]
            "Shared storage is only available in @device and @global functions";
-         negative ~options:[ "--hip"; "-check-only" ]
+         negative ~options:[ "-check-only" ]
            ~also:[ "Type Error: Error at"; "main.bl:1:" ]
-           "rejects module shared storage on a non-CUDA target"
+           "rejects module shared storage without the CUDA directive"
            [ ("main.bl", "shared tile: [u32; 4];") ]
-           "Shared storage requires a CUDA device target";
-         negative
-           ~options:[ "--cuda"; "--hip"; "-check-only" ]
+           "Shared storage requires 'enable cuda;'.";
+         negative ~options:[ "-check-only" ]
            ~also:[ "Type Error: Error at"; "main.bl:1:" ]
-           "rejects function shared storage for dual-target compilation"
+           "rejects function shared storage without the CUDA directive"
            [ ("main.bl", "@global fun kernel() { shared tile: [u32; 4]; }") ]
-           "Shared storage requires a CUDA device target";
+           "Shared storage requires 'enable cuda;'.";
        ]
 
 let cuda_block_sync_tests =
@@ -490,23 +552,8 @@ let cuda_block_sync_tests =
         write_sources (Sys.getcwd ())
           [ ("block_sync.bl", Core.In_channel.read_all example) ];
         assert_success_silently "compile CUDA block synchronization"
-          (command ~options:[ "--cuda"; optimization ] "block_sync.bl");
+          (cuda_command ~options:[ optimization ] "block_sync.bl");
         assert_barrier ())
-  in
-  let unsupported_sync options name =
-    negative ~options
-      ~also:[ "Type Error: Error at"; "main.bl:3:9:" ]
-      name
-      [
-        ( "main.bl",
-          {|@global fun kernel() {
-    if blockIdx.x == 0 {
-        sync();
-    }
-}|}
-        );
-      ]
-      "sync() requires a CUDA device target"
   in
   "GPU block synchronization"
   >::: [
@@ -517,22 +564,30 @@ let cuda_block_sync_tests =
                write_sources (Sys.getcwd ())
                  [
                    ( "main.bl",
-                     "@device fun wait() { sync(); }\n\
+                     "enable cuda;\n\
+                      @device fun wait() { sync(); }\n\
                       @global fun kernel() { wait(); }" );
                  ];
                assert_success_silently "compile CUDA helper with a barrier"
-                 (command ~options:[ "--cuda" ] "main.bl");
+                 (cuda_command "main.bl");
                assert_barrier ()) );
          negative ~options:[ "-check-only" ] ~also:[ "main.bl:1:" ]
            "reports a host sync call at its source"
            [ ("main.bl", "fun main() { sync(); }") ]
            "sync() is only available in @device and @global functions";
-         unsupported_sync [ "--hip"; "-check-only" ]
-           "type checking rejects sync for HIP at the call site";
-         unsupported_sync [ "-check-only" ]
-           "type checking rejects sync without a GPU target";
-         unsupported_sync [ "--cuda"; "--hip" ]
-           "rejects dual-target output for a kernel with sync";
+         negative ~options:[ "-check-only" ]
+           ~also:[ "Type Error: Error at"; "main.bl:3:9:" ]
+           "type checking rejects sync without the CUDA directive"
+           [
+             ( "main.bl",
+               {|@global fun kernel() {
+    if blockIdx.x == 0 {
+        sync();
+    }
+}|}
+             );
+           ]
+           "sync() requires 'enable cuda;'.";
        ]
 
 let suite =
@@ -541,7 +596,8 @@ let suite =
          [
            [
              gpu_launch_tests;
-             gpu_backend_flag_tests;
+             gpu_target_tests;
+             cuda_arch_detection_tests;
              gpu_image_tests;
              cuda_host_launch_tests;
              cuda_buffer_launch_tests;
@@ -556,7 +612,8 @@ let suite =
                    write_sources (Sys.getcwd ())
                      [
                        ( "main.bl",
-                         {|type Buffer = [u8; 4294967297];
+                         {|enable cuda;
+type Buffer = [u8; 4294967297];
 @C fun buffer() => Buffer;
 @global(in=[data]) fun use(data: Buffer) {}
 fun main() { use<<<1, 1>>>(buffer()); }|}
@@ -564,15 +621,17 @@ fun main() { use<<<1, 1>>>(buffer()); }|}
                      ];
                    assert_success_silently
                      "compile a kernel with a large buffer"
-                     (command ~options:[ "--cuda" ] "main.bl");
+                     (cuda_command "main.bl");
                    assert_contains ~substring:"i64 4294967297"
                      (Core.In_channel.read_all "new_output.ll")) );
              ( "check-only GPU module graph" >:: fun context ->
                in_temp_dir ~prefix:"blink-gpu-frontend" context (fun () ->
                    write_sources (Sys.getcwd ())
                      [
+                       ("cuda_config.bl", "enable cuda;\nenable cuda;");
                        ( "helpers.bl",
-                         {|export @device fun position() => u32 {
+                         {|import cuda_config;
+export @device fun position() => u32 {
     return blockIdx.x * blockDim.x + threadIdx.x;
 }
 export @device fun touch(value: u32) {}
@@ -1436,7 +1495,12 @@ fun main() => i32 {
                        "import helper; fun main() => i32 { return \
                         helper.answer(); }" );
                      ("helper.bl", "export fun answer() => i32 { return 42; }");
-                     ("gpu.bl", "@global fun kernel() {}");
+                     ("gpu.bl", "enable cuda;\nexport @global fun kernel() {}");
+                     ( "launch.bl",
+                       "import kernel from gpu;\n\
+                        fun main() { kernel<<<1, 1>>>(); }" );
+                     ( "host_only.bl",
+                       "enable cuda;\nfun main() => i32 { return 42; }" );
                    ];
                  let invoke arguments =
                    String.concat " "
@@ -1446,26 +1510,41 @@ fun main() => i32 {
                    ~data:"invalid stale host IR\n";
                  assert_success_silently "compile wrapper GPU output"
                    (invoke
-                      [
-                        Filename.concat root "gpu.bl";
-                        "--cuda";
-                        "--cuda-arch";
-                        "sm_86";
-                        "--hip";
-                      ]);
+                      [ Filename.concat root "gpu.bl"; "--cuda-arch"; "sm_86" ]);
                  assert_contains ~substring:".target sm_86"
                    (Core.In_channel.read_all "new_output.ptx");
-                 assert_nonempty_file "new_output.hsaco";
+                 assert_missing_outputs [ "new_output.ll"; "new_output.o" ];
+                 let without_toolkit =
+                   "CUDA_HOME="
+                   ^ Filename.quote (Filename.concat root "missing-toolkit")
+                   ^ " "
+                 in
+                 assert_exit_code 1
+                   (without_toolkit
+                   ^ invoke
+                       (cuda_arch_options @ [ Filename.concat root "launch.bl" ])
+                   ^ " > wrapper.stdout 2> wrapper.stderr");
+                 assert_contains ~substring:"CUDA headers not found"
+                   (Core.In_channel.read_all "wrapper.stderr");
+                 assert_nonempty_file "new_output.ptx";
+                 assert_nonempty_file "new_output.ll";
                  assert_missing_outputs [ "new_output.o" ];
                  assert_success_silently "compile wrapper"
-                   (invoke
-                      [
-                        "-module-root";
-                        root;
-                        "--cuda";
-                        Filename.concat root "main.bl";
-                        "-O2";
-                      ]);
+                   (without_toolkit
+                   ^ invoke
+                       [
+                         "-module-root";
+                         root;
+                         Filename.concat root "main.bl";
+                         "-O2";
+                       ]);
+                 assert_missing_outputs [ "new_output.ptx" ];
+                 assert_exit_code 42 "timeout 10 ./new_output.o";
+                 assert_success_silently
+                   "CUDA-enabled source with only host code"
+                   (without_toolkit
+                   ^ invoke [ Filename.concat root "host_only.bl" ]);
+                 assert_missing_outputs [ "new_output.ptx" ];
                  assert_exit_code 42 "timeout 10 ./new_output.o";
                  (* Existing successful output must not be linked after a later failure. *)
                  write_sources root

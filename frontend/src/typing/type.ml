@@ -912,18 +912,17 @@ let type_generic_instances tc =
   aux []
 
 let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
-    ~gpu_backends ?(optimization_level = Util.Optimization_level.default)
+    ~cuda_enabled ?(optimization_level = Util.Optimization_level.default)
     (prog : Ast.program) : Typed_ast.program =
   (* create global var ctxt *)
-  let (Prog (imports, _)) = prog in
-  (match imports with
+  (match Ast.program_imports prog with
   | import :: _ -> type_error import "Imports must be resolved before typing."
   | [] -> ());
   let fns, cns, pns, gds = Ast.partition_declarations prog in
   let fns = List.map Ast.bind_fdecl_params fns in
   let pns = List.map Ast.bind_proto_params pns in
   let class_names =
-    create_class_name_ctxt { Tctxt.empty with gpu_functions; gpu_backends } cns
+    create_class_name_ctxt { Tctxt.empty with gpu_functions; cuda_enabled } cns
   in
   let interfaces = Ast.interface_declarations prog in
   let interface_ctxt = create_interface_ctxt class_names interfaces in
@@ -997,8 +996,9 @@ let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
             })
         interfaces )
 
-let type_program ?gpu_backends
+let type_program ?(cuda_enabled = false)
     ?(optimization_level = Util.Optimization_level.default) prog =
+  let cuda_enabled = cuda_enabled || Ast.cuda_enabled prog in
   let gpu_functions = validate_gpu_annotations prog in
   let prog = Type_aliases.expand prog in
   let functions, classes, prototypes, _ = Ast.partition_declarations prog in
@@ -1018,7 +1018,7 @@ let type_program ?gpu_backends
   let rec specialize () =
     let concrete = Nominal_generics.prepare nominals prog in
     try
-      type_concrete_program nominals ~gpu_functions ~gpu_backends
+      type_concrete_program nominals ~gpu_functions ~cuda_enabled
         ~optimization_level concrete
     with Nominal_generics.New_instances -> specialize ()
   in
@@ -1036,10 +1036,10 @@ let type_program ?gpu_backends
            (Nominal_generics.display_names nominals
               (generic_error_message loc message)))
 
-let type_prog ?gpu_backends
+let type_prog ?cuda_enabled
     ?(optimization_level = Util.Optimization_level.default) (prog : Ast.program)
     : (Typed_ast.program, Core.Error.t) result =
-  try Ok (type_program ?gpu_backends ~optimization_level prog) with
+  try Ok (type_program ?cuda_enabled ~optimization_level prog) with
   | Nominal_generics.Error (loc, msg)
   | Generics.GenericError (loc, msg)
   | Generics.CannotInfer (loc, msg) ->

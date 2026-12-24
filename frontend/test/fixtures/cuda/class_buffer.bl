@@ -1,3 +1,5 @@
+enable cuda;
+
 fun default_value() => f64 {
     return 0.0;
 }

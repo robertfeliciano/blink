@@ -1,3 +1,5 @@
+enable cuda;
+
 type Left = [f32; 6];
 type Right = [f32; 12];
 type Product = [f32; 8];

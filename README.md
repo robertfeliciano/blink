@@ -127,8 +127,8 @@ mkdir build && cd build
 
 cmake -G Ninja -S ../llvm -B . \
   -DCMAKE_BUILD_TYPE=Release \
-  -DLLVM_ENABLE_PROJECTS="clang;lld;clang-tools-extra" \
-  -DLLVM_TARGETS_TO_BUILD="AArch64;AMDGPU;ARM;NVPTX;X86;XCore;RISCV" \
+  -DLLVM_ENABLE_PROJECTS="clang;clang-tools-extra" \
+  -DLLVM_TARGETS_TO_BUILD="AArch64;ARM;NVPTX;X86;XCore;RISCV" \
   -DCMAKE_CXX_STANDARD=17 \
   -DLLVM_ENABLE_ASSERTIONS=OFF \
   -DCMAKE_INSTALL_PREFIX=/usr/local/llvm16
@@ -144,19 +144,22 @@ Running `make` in the root directory of this project builds the entire compiler.
 
 Use `./blink -check-only example.bl` to resolve imports and type-check a program
 without emitting code. Programs with `@device` helpers or `@global` kernels
-require `--cuda`, `--hip`, or both, including in check-only mode.
+require `enable cuda;` alongside imports before declarations, including in
+check-only mode. A directive in the entry file or any imported module enables
+CUDA for the whole program. Repeating the directive has the same effect as
+writing it once.
 
 ```sh
-./compile --cuda examples/cu/kernels.bl
+./compile examples/cu/vector_add.bl
 ./new_output.o
-./blink --hip --hip-arch gfx1100 examples/cu/kernels.bl
+./blink --cuda-arch sm_87 examples/cu/vector_add.bl
 ```
 
-For GPU programs, `blink` and `compile` write `new_output.ptx` for NVIDIA
-and `new_output.hsaco` for AMD in the current directory. The default CUDA
-architecture is `sm_53` for the Jetson Nano. The default AMD architecture is
-`gfx1100` and AMD output requires `ld.lld` on `PATH`. Device code generation
-requires the corresponding LLVM target.
+For CUDA programs, `blink` and `compile` write `new_output.ptx` in the current
+directory. Blink queries the NVIDIA driver for the first visible GPU's CUDA
+architecture. Use `--cuda-arch ARCH` to select a specific target or generate
+PTX on a machine without a visible NVIDIA GPU. Device code generation requires
+LLVM's NVPTX target and support for the selected architecture.
 
 When a CUDA program has a host `main`, `blink` also emits host LLVM IR and
 `compile` links it as `new_output.o`. The executable embeds the PTX and waits

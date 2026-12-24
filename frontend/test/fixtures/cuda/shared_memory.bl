@@ -1,3 +1,5 @@
+enable cuda;
+
 type Tile = [u32; 4];
 type Output = [u32; 8];
 

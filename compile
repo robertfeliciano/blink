@@ -4,8 +4,6 @@ set -o pipefail
 FILENAME=""
 OPT_LEVEL="-O0"
 OPT_LEVEL_SET=false
-CUDA_REQUESTED=false
-HIP_REQUESTED=false
 BLINK_OPTIONS=()
 BLINK_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 BLINK_BIN="$BLINK_ROOT/blink"
@@ -13,7 +11,6 @@ LLVM_LL="new_output.ll"
 LLVM_S="new_output.s"
 LLVM_O="new_output.o"
 CUDA_PTX="new_output.ptx"
-HIP_CODE_OBJECT="new_output.hsaco"
 
 parse_args() {
     local arg
@@ -29,15 +26,7 @@ parse_args() {
                 BLINK_OPTIONS+=("$arg" "$1")
                 shift
                 ;;
-            --cuda)
-                CUDA_REQUESTED=true
-                BLINK_OPTIONS+=("$arg")
-                ;;
-            --hip)
-                HIP_REQUESTED=true
-                BLINK_OPTIONS+=("$arg")
-                ;;
-            --cuda-arch|--hip-arch)
+            --cuda-arch)
                 if [[ $# -eq 0 || "$1" == -* ]]; then
                     printf "Error: %s requires a GPU architecture\n" "$arg" >&2
                     return 1
@@ -89,37 +78,11 @@ sanitize_filename() {
 run_blink() {
     local fn; fn="$1"
     local optimization_level; optimization_level="$2"
-    if [[ "$CUDA_REQUESTED" == true || "$HIP_REQUESTED" == true ]]; then
-        # Select the link path using only artifacts from this compilation.
-        local outputs=("$LLVM_LL")
-        if [[ "$CUDA_REQUESTED" == true ]]; then
-            outputs+=("$CUDA_PTX")
-        fi
-        if [[ "$HIP_REQUESTED" == true ]]; then
-            outputs+=("$HIP_CODE_OBJECT")
-        fi
-        rm -f -- "${outputs[@]}" || return 1
-    fi
+    # Select the link path using only artifacts from this compilation.
+    rm -f -- "$LLVM_LL" "$CUDA_PTX" || return 1
     if ! "$BLINK_BIN" "$optimization_level" "${BLINK_OPTIONS[@]}" "$fn"; then
         printf "Error: blink failed\n" >&2
         return 1
-    fi
-}
-
-report_device_images() {
-    if [[ "$CUDA_REQUESTED" == true && ! -s "$CUDA_PTX" ]]; then
-        printf "Error: %s not created or empty\n" "$CUDA_PTX" >&2
-        return 1
-    fi
-    if [[ "$HIP_REQUESTED" == true && ! -s "$HIP_CODE_OBJECT" ]]; then
-        printf "Error: %s not created or empty\n" "$HIP_CODE_OBJECT" >&2
-        return 1
-    fi
-    if [[ "$CUDA_REQUESTED" == true ]]; then
-        printf "Build completed: %s\n" "$CUDA_PTX"
-    fi
-    if [[ "$HIP_REQUESTED" == true ]]; then
-        printf "Build completed: %s\n" "$HIP_CODE_OBJECT"
     fi
 }
 
@@ -136,7 +99,7 @@ compile_ll_to_s() {
 
 compile_s_to_o() {
     local link_args=()
-    if [[ "$CUDA_REQUESTED" == true && -s "$CUDA_PTX" ]]; then
+    if [[ -s "$CUDA_PTX" ]]; then
         local cuda_root="${CUDA_HOME:-/usr/local/cuda}"
         if [[ ! -r "$cuda_root/include/cuda.h" ]]; then
             printf 'Error: CUDA headers not found in %s/include. Set CUDA_HOME to the CUDA Toolkit directory.\n' "$cuda_root" >&2
@@ -169,8 +132,8 @@ main() {
     fi
 
     if [[ ! -s "$LLVM_LL" ]]; then
-        if [[ "$CUDA_REQUESTED" == true || "$HIP_REQUESTED" == true ]]; then
-            report_device_images
+        if [[ -s "$CUDA_PTX" ]]; then
+            printf "Build completed: %s\n" "$CUDA_PTX"
             return $?
         fi
         printf "Error: %s not created or empty\n" "$LLVM_LL" >&2

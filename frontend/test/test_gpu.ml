@@ -3,21 +3,21 @@ module T = Typing.Typed_ast
 module D = Desugaring.Desugared_ast
 module Gpu = Util.Gpu
 
-let type_source ?gpu_backends source =
+let type_source ?cuda_enabled source =
   let lexbuf = Lexing.from_string source in
   lexbuf.lex_curr_p <- { lexbuf.lex_curr_p with pos_fname = "gpu.bl" };
   match Parsing.Parse.parse_prog lexbuf with
-  | Ok program -> Typing.Type.type_prog ?gpu_backends program
+  | Ok program -> Typing.Type.type_prog ?cuda_enabled program
   | Error error -> assert_failure (Core.Error.to_string_hum error)
 
-let type_ok ?gpu_backends source =
-  match type_source ?gpu_backends source with
+let type_ok ?cuda_enabled source =
+  match type_source ?cuda_enabled source with
   | Ok program -> program
   | Error error -> assert_failure (Core.Error.to_string_hum error)
 
 let rejects (name, source, expected) =
   name >:: fun _ ->
-  match type_source ~gpu_backends:Gpu.Cuda source with
+  match type_source ~cuda_enabled:true source with
   | Ok _ -> assert_failure "Expected a type error"
   | Error error ->
       let diagnostic = Core.Error.to_string_hum error in
@@ -82,9 +82,7 @@ let test_device_lowering _ =
 @global fun entry() { let count = helper(); }
 fun main() { entry<<<1, 1>>>(); }|}
   in
-  match
-    Desugaring.Desugar.desugar_prog ~gpu_backends:Gpu.Cuda (type_ok source)
-  with
+  match Desugaring.Desugar.desugar_prog ~cuda_enabled:true (type_ok source) with
   | Ok (D.Prog (_, [ helper; kernel ], [], [], [], [])) ->
       assert_equal "helper" helper.fname;
       assert_equal [ "device" ] helper.annotations;
@@ -115,8 +113,8 @@ let test_shared_lowering _ =
 }|}
   in
   match
-    Desugaring.Desugar.desugar_prog ~gpu_backends:Gpu.Cuda
-      (type_ok ~gpu_backends:Gpu.Cuda source)
+    Desugaring.Desugar.desugar_prog ~cuda_enabled:true
+      (type_ok ~cuda_enabled:true source)
   with
   | Ok (D.Prog (_, [ _; { body = first :: second :: _; _ } ], [], [], [], []))
     -> (
@@ -140,11 +138,9 @@ shared base: u32;
 @global fun kernel() { base = 1; tile[threadIdx.x] = base; }
 fun main() => i32 { return count; }|}
   in
-  let typed = type_ok ~gpu_backends:Gpu.Cuda source in
+  let typed = type_ok ~cuda_enabled:true source in
   let globals ~host =
-    match
-      Desugaring.Desugar.desugar_prog ~gpu_backends:Gpu.Cuda ~host typed
-    with
+    match Desugaring.Desugar.desugar_prog ~cuda_enabled:true ~host typed with
     | Ok (D.Prog (_, _, _, _, globals, _)) -> globals
     | Error error -> assert_failure (Core.Error.to_string_hum error)
   in
@@ -168,7 +164,7 @@ let test_sync_lowering _ =
 @global fun kernel() { helper(); sync(); }|}
   in
   let (T.Prog (_, functions, _, _, _, _) as typed) =
-    type_ok ~gpu_backends:Gpu.Cuda source
+    type_ok ~cuda_enabled:true source
   in
   let barrier =
     T.(
@@ -185,7 +181,7 @@ let test_sync_lowering _ =
         ]
         kernel.body
   | _ -> assert_failure "Expected typed device helper and kernel");
-  match Desugaring.Desugar.desugar_prog ~gpu_backends:Gpu.Cuda typed with
+  match Desugaring.Desugar.desugar_prog ~cuda_enabled:true typed with
   | Ok
       (D.Prog
          ( _,
@@ -215,7 +211,7 @@ fun main() {
 }|}
   in
   match
-    Desugaring.Desugar.desugar_prog ~gpu_backends:Gpu.Cuda ~host:true
+    Desugaring.Desugar.desugar_prog ~cuda_enabled:true ~host:true
       (type_ok source)
   with
   | Ok (D.Prog (_, [ main ], [], [], [], []) as lowered) -> (
@@ -265,7 +261,7 @@ fun main() {
 fun work(result: Buffer, size: u32, scratch: Buffer, source: Buffer) {}|}
   in
   match
-    Desugaring.Desugar.desugar_prog ~gpu_backends:Gpu.Cuda ~host:true
+    Desugaring.Desugar.desugar_prog ~cuda_enabled:true ~host:true
       (type_ok source)
   with
   | Ok (D.Prog (_, [ main ], [], [], [], [])) -> (
@@ -285,9 +281,7 @@ class HostOnly { let label = "host"; }
 @device fun read(cell: Cell) => i32 { return cell.value; }
 @global fun kernel(cell: Cell) { cell.value = read(cell); }|}
   in
-  match
-    Desugaring.Desugar.desugar_prog ~gpu_backends:Gpu.Cuda (type_ok source)
-  with
+  match Desugaring.Desugar.desugar_prog ~cuda_enabled:true (type_ok source) with
   | Ok
       (D.Prog
          (_, [ _; _ ], [ { cname = "Cell"; fields; impls = []; _ } ], [], [], []))
@@ -449,6 +443,8 @@ let suite =
                  sync(); }") );
          "transfer lists lower in signature order" >:: test_transfer_lowering;
          "GPU classes lower as field layouts" >:: test_class_layout_lowering;
+         ( "CUDA directive enables shared storage in direct typing" >:: fun _ ->
+           ignore (type_ok "enable cuda;\nshared tile: [u32; 4];") );
          ( "GPU definitions require a backend for lowering" >:: fun _ ->
            match
              Desugaring.Desugar.desugar_prog (type_ok "@global fun f() {}")
@@ -459,8 +455,8 @@ let suite =
                assert_bool diagnostic
                  (Core.String.is_substring diagnostic
                     ~substring:
-                      "gpu.bl[1.2-1.8]: GPU annotations require --cuda or \
-                       --hip.") );
+                      "gpu.bl[1.2-1.8]: GPU annotations require 'enable cuda;'.")
+         );
          ( "forward helper calls and scalar control flow" >:: fun _ ->
            ignore
              (type_ok

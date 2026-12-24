@@ -3,7 +3,7 @@ open Type_util
 
 (* Expand after module resolution and parameter binding, but before nominal
    specialization. Aliases never introduce an identity into the typed AST. *)
-let expand (Prog (imports, declarations)) =
+let expand (Prog (directives, declarations)) =
   let aliases = Hashtbl.create 16 in
   List.iter
     (fun item ->
@@ -99,6 +99,6 @@ let expand (Prog (imports, declarations)) =
     in
     { item with elt = { item.elt with declaration } }
   in
-  try Prog (imports, List.map map declarations)
+  try Prog (directives, List.map map declarations)
   with InvalidObjectType loc ->
     type_error { elt = (); loc } "Object construction requires a class type."

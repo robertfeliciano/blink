@@ -113,6 +113,7 @@ rule read = parse
   | "null" { NULL }
   | "inline" { INLINE }
   | "import" { IMPORT }
+  | "enable" { ENABLE }
   | "from" { FROM }
   | "export" { EXPORT }
   | "fun" { FUN }

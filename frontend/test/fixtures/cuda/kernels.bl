@@ -1,3 +1,5 @@
+enable cuda;
+
 @C fun puts(text: string) => i32;
 
 @device fun linear_thread_id() => u32 {

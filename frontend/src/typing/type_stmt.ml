@@ -94,9 +94,8 @@ let require_gpu_context tc node name =
       (name ^ " is only available in @device and @global functions.")
 
 let require_cuda_target (tc : Tctxt.t) node name =
-  if tc.gpu_backends <> Some Gpu.Cuda then
-    type_error node
-      (name ^ " requires a CUDA device target. Compile with --cuda alone.")
+  if not tc.cuda_enabled then
+    type_error node (name ^ " requires 'enable cuda;'.")
 
 let type_shared_storage tc (annotation : ty node) =
   require_cuda_target tc annotation "Shared storage";

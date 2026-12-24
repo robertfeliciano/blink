@@ -4,6 +4,7 @@ type 'a node = { elt : 'a; loc : Range.t }
 
 exception ParserError of Lexing.position * string
 exception InvalidObjectType of Range.t
+exception Unknown_enable_target of string node
 
 let show_node show_elt { elt; loc } =
   Printf.sprintf "{ elt = %s; loc = %s }" (show_elt elt)
@@ -245,6 +246,7 @@ type import_selection =
   | Named_import of id node list
 
 type import = { path : qualified_name node; selection : import_selection }
+type directive = Import of import | Enable_cuda
 type alias_decl = { aname : id node; target : ty node }
 
 type top_level_decl =
@@ -256,7 +258,20 @@ type top_level_decl =
   | TypeAlias of alias_decl node
 
 type top_level = { declaration : top_level_decl; export_loc : Range.t option }
-type program = Prog of import node list * top_level node list
+type program = Prog of directive node list * top_level node list
+
+let program_imports (Prog (directives, _)) =
+  List.filter_map
+    (fun { elt; loc } ->
+      match elt with
+      | Import import -> Some { elt = import; loc }
+      | Enable_cuda -> None)
+    directives
+
+let cuda_directive (Prog (directives, _)) =
+  List.find_opt (fun directive -> directive.elt = Enable_cuda) directives
+
+let cuda_enabled program = Option.is_some (cuda_directive program)
 
 (* Preserve source order in the AST; consumers that collect headers by kind
    share this partition rather than duplicating the classification rule. *)
@@ -878,8 +893,13 @@ let show_top_level { elt = { declaration; export_loc }; _ } =
   in
   prefix ^ declaration
 
-let show_prog (Prog (imports, declarations)) =
+let show_directive { elt; loc } =
+  match elt with
+  | Import import -> show_import { elt = import; loc }
+  | Enable_cuda -> "enable cuda;"
+
+let show_prog (Prog (directives, declarations)) =
   let items =
-    List.map show_import imports @ List.map show_top_level declarations
+    List.map show_directive directives @ List.map show_top_level declarations
   in
   Printf.sprintf "Program{\n%s\n}" (String.concat "\n" items)

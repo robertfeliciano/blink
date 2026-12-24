@@ -37,7 +37,7 @@ let declaration_info = function
 let make_scope entry source =
   let declarations = Hashtbl.create 16 in
   let seen = Hashtbl.create 16 in
-  let (Prog (imports, items)) = source.program in
+  let (Prog (_, items)) = source.program in
   List.iter
     (fun item ->
       let decl = item.elt.declaration in
@@ -89,7 +89,7 @@ let make_scope entry source =
       in
       Hashtbl.replace declarations name { identity; kind; public })
     items;
-  { source; declarations; imports = Hashtbl.create (List.length imports) }
+  { source; declarations; imports = Hashtbl.create 16 }
 
 let module_alias scope name =
   match Hashtbl.find_opt scope.imports name with
@@ -131,7 +131,6 @@ let register_imports by_id scope =
     | None, _ -> ());
     Hashtbl.add scope.imports node.elt binding
   in
-  let (Prog (imports, _)) = scope.source.program in
   List.iter
     (fun import ->
       let owner =
@@ -151,7 +150,7 @@ let register_imports by_id scope =
               in
               add name (Imported_symbol symbol))
             names)
-    imports
+    (program_imports scope.source.program)
 
 let resolve graph : (program, diagnostic) result =
   try
@@ -556,5 +555,10 @@ let resolve graph : (program, diagnostic) result =
           { node with elt = { declaration; export_loc = None } })
         declarations
     in
-    Ok (Prog ([], List.concat_map resolve_scope scopes))
+    let cuda =
+      List.find_map
+        (fun source -> cuda_directive source.program)
+        graph.dependency_order
+    in
+    Ok (Prog (Option.to_list cuda, List.concat_map resolve_scope scopes))
   with Resolution_error diagnostic -> Error diagnostic

@@ -305,7 +305,7 @@ let normalize_function state fn =
     raise New_instances);
   fn
 
-let prepare state (Prog (imports, declarations)) =
+let prepare state (Prog (directives, declarations)) =
   (* Concrete applications inside unused nominal bounds still have obligations. *)
   List.iter
     (fun (_, owner) ->
@@ -377,7 +377,7 @@ let prepare state (Prog (imports, declarations)) =
         })
       state.ordered
   in
-  Prog (imports, declarations @ instances)
+  Prog (directives, declarations @ instances)
 
 let check_constraints ~convert_ty ~implements state =
   List.iter

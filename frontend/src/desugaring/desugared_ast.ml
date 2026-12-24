@@ -149,10 +149,8 @@ let local_decl (name, ty, init, const) =
 [@@boxed]
 
 external convert_caml_ast : program -> unit = "convert_caml_ast"
-
-external convert_gpu_ast : program -> string -> string -> unit
-  = "convert_gpu_ast"
+external convert_gpu_ast : program -> string -> unit = "convert_gpu_ast"
 
 external convert_gpu_executable :
-  device:program -> host:program -> cuda:string -> hip:string -> unit
+  device:program -> host:program -> cuda:string -> unit
   = "convert_gpu_executable"

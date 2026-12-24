@@ -18,7 +18,7 @@ type interface_info = { fields : ifield list; methods : method_header list }
 
 type t = {
   generics : Generics.t option;
-  gpu_backends : Util.Gpu.backends option;
+  cuda_enabled : bool;
   execution_space : Util.Gpu.execution_space;
   gpu_functions : (id * Util.Gpu.execution_space) list;
   kernel_transfers : (id * Util.Gpu.buffer_transfer option list) list;
@@ -34,7 +34,7 @@ type t = {
 let empty =
   {
     generics = None;
-    gpu_backends = None;
+    cuda_enabled = false;
     execution_space = Util.Gpu.Host;
     gpu_functions = [];
     kernel_transfers = [];

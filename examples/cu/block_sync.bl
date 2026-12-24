@@ -1,3 +1,5 @@
+enable cuda;
+
 type Output = [u32; 2];
 
 @C fun puts(text: string) => i32;

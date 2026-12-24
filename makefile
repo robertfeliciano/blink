@@ -31,4 +31,4 @@ test-backend:
 	cd frontend && dune build ./test/backend_fixture_compiler.exe && dune exec ./test/backend_tests.exe
 
 clean: 
-	@rm -rf backend/build *.{s,o,ll} new_output.ptx new_output.hsaco && cd frontend && dune clean
+	@rm -rf backend/build *.{s,o,ll} new_output.ptx && cd frontend && dune clean

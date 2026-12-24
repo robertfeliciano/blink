@@ -11,8 +11,8 @@ let parse source =
   | Error error -> assert_failure error.message
 
 let import name =
-  match parse ("import " ^ name ^ ";") with
-  | Prog ([ import ], []) -> import
+  match program_imports (parse ("import " ^ name ^ ";")) with
+  | [ import ] -> import
   | _ -> assert_failure "expected import"
 
 let success = function
@@ -180,7 +180,8 @@ let test_parse_import context =
   let project, stdlib, config = roots context in
   Unix.mkdir (Filename.concat project "app") 0o700;
   let filename = Filename.concat project "app/helper.bl" in
-  write filename "import absent; export fun answer() => i32 { return 42; }";
+  write filename
+    "enable cuda; import absent; export fun answer() => i32 { return 42; }";
   let source =
     success (Loader.parse_import config (import "app.helper as helper"))
   in
@@ -188,9 +189,9 @@ let test_parse_import context =
   assert_equal (Unix.realpath filename) source.filename;
   (match source.program with
   | Prog
-      ( [ dependency ],
+      ( [ { elt = Enable_cuda; _ }; { elt = Import dependency; _ } ],
         [ { elt = { export_loc = Some _; _ }; loc = file, _, _ } ] ) ->
-      assert_equal "absent" (show_qualified_name dependency.elt.path);
+      assert_equal "absent" (show_qualified_name dependency.path);
       assert_equal source.filename file
   | _ ->
       assert_failure "imported AST must retain imports, exports and locations");
@@ -219,9 +220,9 @@ let test_syntax _ =
        fun private_helper() {}"
   in
   (match program with
-  | Prog ([ imp ], first :: rest) ->
-      assert_equal "std.io" (show_qualified_name imp.elt.path);
-      (match imp.elt.selection with
+  | Prog ([ { elt = Import imp; _ } ], first :: rest) ->
+      assert_equal "std.io" (show_qualified_name imp.path);
+      (match imp.selection with
       | Module_import (Some alias) -> assert_equal "io" alias.elt
       | _ -> assert_failure "expected a module alias");
       assert_equal (Some ("input.bl", (2, 1), (2, 7))) first.elt.export_loc;
@@ -336,8 +337,8 @@ let test_prepare_entry context =
   assert_equal (Unix.realpath filename) entry.filename;
   assert_equal [ "app"; "main" ] entry.id;
   (match entry.program with
-  | Prog ([ imp ], [ _ ]) ->
-      assert_equal "absent" (show_qualified_name imp.elt.path)
+  | Prog ([ { elt = Import imp; _ } ], [ _ ]) ->
+      assert_equal "absent" (show_qualified_name imp.path)
   | _ -> assert_failure "entry imports must be retained");
   ignore (failure "absent.bl" (Loader.load config ~entry_filename:filename));
   write filename "fun broken(";

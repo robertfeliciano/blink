@@ -73,7 +73,7 @@ AST debugging flags are `-print-ast`, `-print-typed-ast`, and
 - `LICENSE` contains the project license.
 
 Generated root artifacts include `blink`, `new_output.ll`, `new_output.s`,
-`new_output.o`, `new_output.ptx`, and `new_output.hsaco`.
+`new_output.o` and `new_output.ptx`.
 They are ignored and should not be committed.
 
 ### Frontend entry points
@@ -155,12 +155,12 @@ Typing validates unused declarations and expansion rejects cycles. Nominal targe
 keep their defining-module identities and share ordinary generic instances.
 Keep constness and class context intact when extending context operations.
 Function prototypes and definitions are collected before bodies are checked.
-The portable GPU frontend records execution space for `@device` helpers and
+The GPU frontend records execution space for `@device` helpers and
 `@global` kernels. Both can read the execution-configuration built-ins and call
 `@device` helpers directly. Host launches use `kernel<<<grid, block>>>(args)`.
 Typing checks the target, geometry, and kernel arguments. GPU programs stop at
 the typed AST in `-check-only` mode. GPU code generation lowers device
-definitions and built-in reads for the selected targets. A CUDA program with a
+definitions and built-in reads to LLVM's NVPTX target. A CUDA program with a
 host `main` also lowers launch statements into the native program. CUDA kernels
 can index fixed-size arrays and read and write scalar fields of concrete class
 instances. Supported class fields include scalars, concrete class references,
@@ -321,8 +321,8 @@ Exercise every changed constructor through a backend or end-to-end test.
   data layout, runs the optimization pipeline, and writes textual IR.
 - `backend/src/codegen/native.cpp` registers the native target, declares the
   host runtime, and runs the native module pipeline.
-- `backend/src/codegen/gpu.cpp` registers the selected GPU targets, lowers
-  GPU built-in reads, and emits PTX or a linked AMD code object.
+- `backend/src/codegen/gpu.cpp` registers LLVM's NVPTX target, lowers GPU
+  built-in reads, and emits PTX.
 - `backend/src/codegen/shared.cpp` lowers CUDA block shared declarations.
 - `backend/src/codegen/class_transfer.cpp` checks host and CUDA layouts and
   emits buffer descriptors with the offsets and types of reference fields.
@@ -452,12 +452,15 @@ The wrapper validates `.bl` filenames and rejects unknown options.
 The wrapper finds `blink` beside itself and forwards root paths as quoted
 arguments, so compilation from a different working directory is supported.
 All generated output is written relative to the current working directory.
-GPU programs generate `new_output.ptx` with `--cuda` and
-`new_output.hsaco` with `--hip`. Use `--cuda-arch` or `--hip-arch` to
-select the GPU architecture. The HIP target uses `ld.lld` to link the device
-code object. `./compile --cuda examples/cu/kernels.bl` links a runnable host
-executable when the CUDA Toolkit is installed. HIP host launches and device
-buffers that persist across launches are future work.
+GPU programs generate `new_output.ptx` with `enable cuda;`. Place the CUDA
+directive alongside imports, before declarations. One directive anywhere in
+the import graph enables CUDA for the whole program. Blink loads the NVIDIA
+driver during CUDA code generation
+to detect the first visible GPU's architecture. Use `--cuda-arch` to override
+detection or generate PTX without a visible CUDA device.
+`./compile examples/cu/vector_add.bl` links a runnable host
+executable when the CUDA Toolkit is installed. Device buffers that persist
+across launches are future work.
 
 ## Test commands
 

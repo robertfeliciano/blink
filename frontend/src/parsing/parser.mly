@@ -105,8 +105,7 @@ let loc (startpos:Lexing.position) (endpos:Lexing.position) (elt:'a) : 'a node =
 %token TRUE      /* true */
 %token FALSE     /* false */
 // %token WHERE     /* where */
-%token IMPORT EXPORT FROM
-// %token ENABLE    /* enable */
+%token IMPORT EXPORT FROM ENABLE
 %token INTERFACE
 %token CLASS     /* class */
 %token FREE       /* free */
@@ -207,11 +206,16 @@ import_names:
   | name=IDENT COMMA rest=import_names
       { (loc $startpos(name) $endpos(name) name) :: rest }
 
+directive:
+  | import=import_decl { { elt = Import import.elt; loc = import.loc } }
+  | ENABLE target=IDENT SEMI
+      { match target with
+        | "cuda" -> loc $startpos $endpos Enable_cuda
+        | _ -> raise (Unknown_enable_target (loc $startpos(target) $endpos(target) target)) }
+
 program:
-  | imports=list(import_decl) decls=list(tdecl) EOF
-      {
-        Prog (imports, decls)
-      }
+  | directives=list(directive) decls=list(tdecl) EOF
+      { Prog (directives, decls) }
 
 (* -----------------------
    Function, Prototype, & Class decls

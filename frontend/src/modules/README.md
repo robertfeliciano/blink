@@ -45,6 +45,10 @@ Named imports reuse original declaration identities without re-exporting them
 or binding an implicit module alias. No import metadata reaches typing or the
 native bridge. `from` is reserved by the lexer.
 
+The parser also accepts `enable cuda;` alongside imports, before declarations.
+The loader follows only imports. The resolver combines CUDA directives from the
+loaded files into one directive for the compiler's target selection.
+
 Top-level global variables use `gdecl` nodes and the same export filtering and
 symbol encoding as functions. A qualified read or assignment is rewritten to
 the defining module's identity, so every importer accesses one shared storage
