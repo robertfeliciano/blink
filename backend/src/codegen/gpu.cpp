@@ -97,9 +97,12 @@ namespace {
 
     void prepareKernels(llvm::Module& module, const Program& program, llvm::CallingConv::ID convention) {
         for (const auto& declaration : program.functions) {
+            auto* function = module.getFunction(declaration.fname);
+            // A CUDA function can reach a barrier through any of its device helpers.
+            if (convention == llvm::CallingConv::PTX_Kernel)
+                function->addFnAttr(llvm::Attribute::Convergent);
             if (!llvm::is_contained(declaration.annotations, "global"))
                 continue;
-            auto* function = module.getFunction(declaration.fname);
             function->setLinkage(llvm::GlobalValue::ExternalLinkage);
             function->setCallingConv(convention);
         }
@@ -131,6 +134,8 @@ namespace {
                                       llvm::CallingConv::ID convention, llvm::CodeGenFileType type,
                                       const GPUOutput& file) {
         CompilationModule device("Blink GPU", config);
+        if (convention == llvm::CallingConv::PTX_Kernel)
+            llvm::Intrinsic::getDeclaration(&device.ir(), llvm::Intrinsic::nvvm_barrier0);
         Generator(device.ir()).codegenProgram(program);
         prepareKernels(device.ir(), program, convention);
         validateDeviceIR(device.ir());

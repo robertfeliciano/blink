@@ -30,6 +30,7 @@ let coordinate_names =
   ]
 
 let warp_size_name = "warpSize"
+let sync_name = "sync"
 
 let variable name =
   if name = warp_size_name then Some Subgroup_width

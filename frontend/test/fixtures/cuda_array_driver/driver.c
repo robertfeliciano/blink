@@ -16,6 +16,7 @@ typedef struct Node {
     int32_t      value;
     struct Node* next;
     Grid*        grid;
+    int32_t      visits;
 } Node;
 
 typedef struct {
@@ -34,8 +35,14 @@ static union {
     Grid   grid;
     Node*  members[2];
 } buffers[16];
-static size_t   sizes[16];
-static uint64_t patches[16];
+static struct {
+    size_t   size;
+    uint64_t uploaded;
+    uint64_t downloaded;
+    uint64_t expected_download;
+    unsigned upload_calls;
+    unsigned download_calls;
+} transfers[16];
 
 static enum { VectorAdd, ArrayDirections, ClassBuffer, ClassGraph } kernel_kind;
 static const char* const entry_names[] = {
@@ -44,7 +51,8 @@ static const char* const entry_names[] = {
     "_BLM1_12class_buffer_6update",
     "_BLM1_11class_graph_6update",
 };
-static unsigned int allocated, uploaded, downloaded, expected_downloads, launches;
+static unsigned int allocated, launches;
+static bool         upload_started;
 static int          active, synchronized, failed;
 
 static size_t buffer_size(void) {
@@ -54,7 +62,7 @@ static size_t buffer_size(void) {
 static unsigned int buffer_index(CUdeviceptr device) {
     for (unsigned int i = 0; i < allocated; ++i) {
         uintptr_t base = (uintptr_t)&buffers[i];
-        if (device >= base && device - base < sizes[i])
+        if (device >= base && device - base < transfers[i].size)
             return i;
     }
     abort();
@@ -62,6 +70,24 @@ static unsigned int buffer_index(CUdeviceptr device) {
 
 static unsigned int buffer_bit(CUdeviceptr device) {
     return 1U << buffer_index(device);
+}
+
+static uint64_t byte_mask(size_t offset, size_t count) {
+    assert(count != 0 && count < 64 && offset <= 64 - count);
+    return ((UINT64_C(1) << count) - 1) << offset;
+}
+
+static void expect_flat_uploads(unsigned int selected) {
+    for (unsigned int i = 0; i < allocated; ++i) {
+        bool copy = (selected & (1U << i)) != 0;
+        assert(transfers[i].uploaded == (copy ? byte_mask(0, transfers[i].size) : 0));
+        assert(transfers[i].upload_calls == (unsigned)copy);
+    }
+}
+
+static void expect_full_download(CUdeviceptr device) {
+    unsigned int index                 = buffer_index(device);
+    transfers[index].expected_download = byte_mask(0, transfers[index].size);
 }
 
 static int fail_at(const char* operation) {
@@ -94,15 +120,25 @@ CUresult cuCtxCreate(CUcontext* context, unsigned int flags, CUdevice device) {
     assert(!active && flags == 0 && device == 0);
     active       = 1;
     synchronized = failed = 0;
-    allocated = uploaded = downloaded = expected_downloads = 0;
-    *context                                               = &active;
+    allocated             = 0;
+    upload_started        = false;
+    memset(transfers, 0, sizeof(transfers));
+    *context = &active;
     return CUDA_SUCCESS;
 }
 
 CUresult cuCtxDestroy(CUcontext context) {
     assert(context == &active && active);
-    if (!failed)
-        assert(synchronized && downloaded == expected_downloads);
+    if (!failed) {
+        assert(synchronized);
+        for (unsigned int i = 0; i < allocated; ++i) {
+            uint64_t expected = transfers[i].expected_download;
+            assert(transfers[i].downloaded == expected);
+            // Each run of contiguous bytes should be one copy call.
+            uint64_t starts = expected & ~(expected << 1);
+            assert(transfers[i].download_calls == (unsigned)__builtin_popcountll(starts));
+        }
+    }
     active = 0;
     return CUDA_SUCCESS;
 }
@@ -132,8 +168,7 @@ CUresult cuModuleGetFunction(CUfunction* function, CUmodule module, const char* 
 CUresult cuMemAlloc(CUdeviceptr* device, size_t bytes) {
     assert(active && allocated < sizeof(buffers) / sizeof(buffers[0]));
     assert(kernel_kind == ClassGraph ? bytes <= sizeof(buffers[0]) : bytes == buffer_size());
-    sizes[allocated]   = bytes;
-    patches[allocated] = 0;
+    transfers[allocated].size = bytes;
     memset(&buffers[allocated], 0xA5, bytes);
     *device = (uintptr_t)&buffers[allocated++];
     return CUDA_SUCCESS;
@@ -141,33 +176,29 @@ CUresult cuMemAlloc(CUdeviceptr* device, size_t bytes) {
 
 CUresult cuMemcpyHtoD(CUdeviceptr device, const void* host, size_t bytes) {
     unsigned int index  = buffer_index(device);
-    unsigned int bit    = 1U << index;
     size_t       offset = device - (uintptr_t)&buffers[index];
-    assert(active && !synchronized && !(uploaded & bit) && bytes <= sizes[index] - offset);
-    if (uploaded != 0 && fail_at("upload"))
+    uint64_t     mask   = byte_mask(offset, bytes);
+    assert(active && !synchronized && !(transfers[index].uploaded & mask) && bytes <= transfers[index].size - offset);
+    if (upload_started && fail_at("upload"))
         return CUDA_ERROR_INVALID_VALUE;
     memcpy((void*)device, host, bytes);
-    if (bytes == sizes[index]) {
-        assert(!patches[index]);
-        uploaded |= bit;
-    } else {
-        assert(kernel_kind == ClassGraph && bytes == sizeof(void*) && offset < 64);
-        uint64_t patch = UINT64_C(1) << offset;
-        assert(!(patches[index] & patch));
-        patches[index] |= patch;
-    }
+    transfers[index].uploaded |= mask;
+    ++transfers[index].upload_calls;
+    upload_started = true;
     return CUDA_SUCCESS;
 }
 
 CUresult cuMemcpyDtoH(void* host, CUdeviceptr device, size_t bytes) {
-    unsigned int index = buffer_index(device);
-    unsigned int bit   = 1U << index;
-    assert(active && synchronized && (expected_downloads & bit) && !(downloaded & bit) &&
-           device == (uintptr_t)&buffers[index] && bytes == sizes[index]);
+    unsigned int index  = buffer_index(device);
+    size_t       offset = device - (uintptr_t)&buffers[index];
+    uint64_t     mask   = byte_mask(offset, bytes);
+    assert(active && synchronized && !(mask & ~transfers[index].expected_download) &&
+           !(mask & transfers[index].downloaded));
     if (fail_at("download"))
         return CUDA_ERROR_INVALID_VALUE;
     memcpy(host, (const void*)device, bytes);
-    downloaded |= bit;
+    transfers[index].downloaded |= mask;
+    ++transfers[index].download_calls;
     return CUDA_SUCCESS;
 }
 
@@ -181,14 +212,14 @@ static void launch_array_kernel(void** params) {
     float*       out              = (float*)out_device;
     uint32_t     count            = *(uint32_t*)params[2];
     assert(count == 4 && right != left);
-    assert(uploaded == (buffer_bit(left_device) | buffer_bit(right_device)));
+    expect_flat_uploads(buffer_bit(left_device) | buffer_bit(right_device));
     if (uses_accumulator) {
         assert(out != left && (out == right) == (launches != 0));
-        expected_downloads = buffer_bit(left_device) | buffer_bit(out_device);
+        expect_full_download(left_device);
     } else {
         assert(out != right && (out == left) == (launches != 0));
-        expected_downloads = buffer_bit(out_device);
     }
+    expect_full_download(out_device);
     for (uint32_t i = 0; i < count; ++i) {
         out[i] = left[i] + right[i];
         if (uses_accumulator)
@@ -204,11 +235,12 @@ static void launch_class_kernel(void** params) {
     const Sample* source        = (const Sample*)source_device;
     Sample*       state         = (Sample*)state_device;
     assert(state != source && state != result && (source == result) == (launches != 0));
-    assert(uploaded == (buffer_bit(source_device) | buffer_bit(state_device)));
-    expected_downloads = buffer_bit(result_device) | buffer_bit(state_device);
-    result->code       = source->code;
-    result->ready      = source->ready;
-    result->value      = source->value + state->value;
+    expect_flat_uploads(buffer_bit(source_device) | buffer_bit(state_device));
+    expect_full_download(result_device);
+    expect_full_download(state_device);
+    result->code  = source->code;
+    result->ready = source->ready;
+    result->value = source->value + state->value;
     state->value += 1.0;
 }
 
@@ -218,27 +250,43 @@ static void launch_graph_kernel(void** params) {
     Node*       alias  = (Node*)*(CUdeviceptr*)params[2];
     Node*       first  = graph->head;
     assert(allocated == 9 && launches == 0);
-    assert(sizes[buffer_index((uintptr_t)graph)] == sizeof(Graph));
-    assert(sizes[buffer_index((uintptr_t)first)] == sizeof(Node));
-    assert(sizes[buffer_index((uintptr_t)graph->members)] == 2 * sizeof(void*));
-    assert(sizes[buffer_index((uintptr_t)graph->output)] == sizeof(Grid));
+    const unsigned int root    = buffer_index((uintptr_t)graph);
+    const unsigned int members = buffer_index((uintptr_t)graph->members);
+    const unsigned int output  = buffer_index((uintptr_t)graph->output);
+    assert(transfers[root].size == sizeof(Graph));
+    assert(transfers[members].size == 2 * sizeof(void*));
+    assert(transfers[output].size == sizeof(Grid));
     assert(graph->members[0] == first && graph->members[1] == alias);
     assert(first->next == alias && alias->next == first && !source->next && !graph->optional);
-    const unsigned int source_bits = buffer_bit((uintptr_t)source) | buffer_bit((uintptr_t)source->grid);
-    assert(uploaded == (source_bits | buffer_bit((uintptr_t)first) | buffer_bit((uintptr_t)first->grid) |
-                        buffer_bit((uintptr_t)alias) | buffer_bit((uintptr_t)alias->grid)));
-    assert(patches[buffer_index((uintptr_t)graph)] ==
-           ((UINT64_C(1) << offsetof(Graph, head)) | (UINT64_C(1) << offsetof(Graph, members)) |
-            (UINT64_C(1) << offsetof(Graph, optional)) | (UINT64_C(1) << offsetof(Graph, output))));
-    assert(patches[buffer_index((uintptr_t)graph->members)] == (1 | (UINT64_C(1) << sizeof(void*))));
-    assert(!patches[buffer_index((uintptr_t)graph->output)]);
-    expected_downloads   = ((1U << allocated) - 1) & ~source_bits;
-    int32_t value        = (*source->grid)[0][0] + alias->value + first->value;
-    graph->valid         = true;
-    first->value         = value;
+    const uint64_t root_links = byte_mask(0, offsetof(Graph, valid));
+    assert(transfers[root].uploaded == root_links && transfers[root].upload_calls == 4);
+    assert(transfers[members].uploaded == byte_mask(0, transfers[members].size) &&
+           transfers[members].upload_calls == 2);
+    assert(!transfers[output].uploaded);
+    transfers[root].expected_download = byte_mask(0, sizeof(Graph)) & ~root_links;
+    const uint64_t node_data =
+        byte_mask(0, offsetof(Node, next)) | byte_mask(offsetof(Node, visits), sizeof(Node) - offsetof(Node, visits));
+    const Node* nodes[] = {source, first, alias};
+    for (unsigned int i = 0; i < sizeof(nodes) / sizeof(nodes[0]); ++i) {
+        unsigned int node = buffer_index((uintptr_t)nodes[i]);
+        unsigned int grid = buffer_index((uintptr_t)nodes[i]->grid);
+        assert(transfers[node].size == sizeof(Node) && transfers[node].uploaded == byte_mask(0, sizeof(Node)));
+        assert(transfers[node].upload_calls == 4);
+        assert(transfers[grid].size == sizeof(Grid) && transfers[grid].uploaded == byte_mask(0, sizeof(Grid)));
+        assert(transfers[grid].upload_calls == 1);
+        if (nodes[i] != source) {
+            transfers[node].expected_download = node_data;
+            expect_full_download((uintptr_t)nodes[i]->grid);
+        }
+    }
+    expect_full_download((uintptr_t)graph->output);
+    int32_t value = (*source->grid)[0][0] + alias->value + first->value;
+    graph->valid  = true;
+    first->value  = value;
+    ++first->visits;
     (*alias->grid)[1][1] = value + 1;
-    const Grid output    = {{value, 2}, {3, 4}};
-    memcpy(graph->output, output, sizeof(output));
+    const Grid values    = {{value, 2}, {3, 4}};
+    memcpy(graph->output, values, sizeof(values));
 }
 
 CUresult cuLaunchKernel(CUfunction function, unsigned int gx, unsigned int gy, unsigned int gz, unsigned int bx,

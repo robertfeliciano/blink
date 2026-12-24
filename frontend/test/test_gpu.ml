@@ -3,21 +3,21 @@ module T = Typing.Typed_ast
 module D = Desugaring.Desugared_ast
 module Gpu = Util.Gpu
 
-let type_source source =
+let type_source ?gpu_backends source =
   let lexbuf = Lexing.from_string source in
   lexbuf.lex_curr_p <- { lexbuf.lex_curr_p with pos_fname = "gpu.bl" };
   match Parsing.Parse.parse_prog lexbuf with
-  | Ok program -> Typing.Type.type_prog program
+  | Ok program -> Typing.Type.type_prog ?gpu_backends program
   | Error error -> assert_failure (Core.Error.to_string_hum error)
 
-let type_ok source =
-  match type_source source with
+let type_ok ?gpu_backends source =
+  match type_source ?gpu_backends source with
   | Ok program -> program
   | Error error -> assert_failure (Core.Error.to_string_hum error)
 
 let rejects (name, source, expected) =
   name >:: fun _ ->
-  match type_source source with
+  match type_source ~gpu_backends:Gpu.Cuda source with
   | Ok _ -> assert_failure "Expected a type error"
   | Error error ->
       let diagnostic = Core.Error.to_string_hum error in
@@ -128,6 +128,50 @@ let test_shared_lowering _ =
             (Core.String.is_prefix count_loc ~prefix:"gpu.bl[5.")
       | _ -> assert_failure "Expected shared declarations without initializers")
   | Ok _ -> assert_failure "Expected lowered device definitions"
+  | Error error -> assert_failure (Core.Error.to_string_hum error)
+
+let test_sync_lowering _ =
+  let source =
+    {|@device fun helper() { sync(); }
+@global fun kernel() { helper(); sync(); }|}
+  in
+  let (T.Prog (_, functions, _, _, _, _) as typed) =
+    type_ok ~gpu_backends:Gpu.Cuda source
+  in
+  let barrier =
+    T.(
+      SCall
+        (Id ("llvm.nvvm.barrier0", TRef (RFun ([], RetVoid))), [], [], RetVoid))
+  in
+  (match functions with
+  | [ helper; kernel ] ->
+      assert_equal [ barrier ] helper.body;
+      assert_equal
+        [
+          T.(SCall (Id ("helper", TRef (RFun ([], RetVoid))), [], [], RetVoid));
+          barrier;
+        ]
+        kernel.body
+  | _ -> assert_failure "Expected typed device helper and kernel");
+  match Desugaring.Desugar.desugar_prog ~gpu_backends:Gpu.Cuda typed with
+  | Ok
+      (D.Prog
+         ( _,
+           [
+             { body = [ D.SCall ("llvm.nvvm.barrier0", []) ]; _ };
+             {
+               body =
+                 [ D.SCall ("helper", []); D.SCall ("llvm.nvvm.barrier0", []) ];
+               _;
+             };
+           ],
+           [],
+           [],
+           [],
+           [] )) ->
+      ()
+  | Ok _ ->
+      assert_failure "Expected ordinary barrier calls in the helper and kernel"
   | Error error -> assert_failure (Core.Error.to_string_hum error)
 
 let test_host_lowering _ =
@@ -361,6 +405,13 @@ let suite =
          >:: test_device_lowering;
          "host lowering materializes launch operands" >:: test_host_lowering;
          "shared storage keeps its type and range" >:: test_shared_lowering;
+         "sync lowers to an ordinary call in kernels and helpers"
+         >:: test_sync_lowering;
+         ( "a user-defined sync remains an ordinary function" >:: fun _ ->
+           ignore
+             (type_ok
+                "fun sync() => i32 { return 42; } fun main() => i32 { return \
+                 sync(); }") );
          "transfer lists lower in signature order" >:: test_transfer_lowering;
          "GPU classes lower as field layouts" >:: test_class_layout_lowering;
          ( "GPU definitions require a backend for lowering" >:: fun _ ->
@@ -497,6 +548,17 @@ fun main() {
                   ( "shared declaration on host",
                     "fun main() { shared value: i32; }",
                     "Shared storage is only available in @device and @global" );
+                  ( "sync on host",
+                    "fun main() { sync(); }",
+                    "sync() is only available in @device and @global functions"
+                  );
+                  ( "sync with an argument",
+                    "@global fun kernel() { sync(1); }",
+                    "invalid number of arguments supplied: expected 0 but got 1"
+                  );
+                  ( "sync as a typed expression",
+                    "@global fun kernel() { let value: i32 = sync(); }",
+                    "assigning void function return type to variable" );
                   ( "unsupported shared element",
                     "@global fun f() { shared tile: [string; 4]; }",
                     "Shared storage requires a supported scalar" );

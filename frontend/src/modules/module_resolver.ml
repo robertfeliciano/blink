@@ -242,7 +242,8 @@ let resolve graph : (program, diagnostic) result =
                 ("Module alias " ^ name
                ^ " is not a value; select an exported member.")
           | Id name
-            when Option.is_some (Util.Gpu.variable name)
+            when (name = Util.Gpu.sync_name
+                 || Option.is_some (Util.Gpu.variable name))
                  && Option.is_none (find_local_symbol name) ->
               Id name
           | Id name ->

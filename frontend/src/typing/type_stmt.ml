@@ -93,6 +93,16 @@ let require_gpu_context tc node name =
     type_error node
       (name ^ " is only available in @device and @global functions.")
 
+let is_gpu_sync tc enclosing_class callee =
+  match callee.elt with
+  | Id name when name = Gpu.sync_name ->
+      Option.is_none (Tctxt.lookup_option name tc)
+      && Option.is_none (Tctxt.lookup_generic_option name tc)
+      && Option.is_none
+           (Option.bind enclosing_class (fun cls ->
+                Tctxt.lookup_field_option cls name tc))
+  | _ -> false
+
 let type_gpu_builtin expected node builtin =
   let ty = Typed_ast.gpu_builtin_type builtin in
   check_expected_ty expected ty node;
@@ -1061,6 +1071,13 @@ and type_call ?expected tc node f args from_exp enclosing_class =
     | Error message -> type_error node message
   in
   match (gpu_function, f.elt) with
+  | _ when is_gpu_sync tc enclosing_class f ->
+      require_gpu_context tc node "sync()";
+      if tc.gpu_backends <> Some Gpu.Cuda then
+        type_error node
+          "sync() requires a CUDA device target. Compile with --cuda alone.";
+      let ty = Typed_ast.TRef (RFun ([], RetVoid)) in
+      apply (Typed_ast.Id ("llvm.nvvm.barrier0", ty)) ty
   | Some (Gpu.Global _), _ ->
       type_error node "@global kernels require a GPU launch."
   | Some (Gpu.Device _), Id name ->

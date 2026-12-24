@@ -170,6 +170,11 @@ for scalar launches and device-image generation. See `examples/cu/`.
 CUDA `@global` and `@device` functions can declare uninitialized block shared
 scalars and flat fixed-size arrays as `shared name: Type;`. The declaration
 is scoped like a local, and each block gets its own instance of the storage.
+CUDA device code can call `sync()` to synchronize a block and make earlier
+shared and global memory accesses visible within that block. The parser treats
+`sync` as an identifier. Call typing checks the execution space, CUDA target,
+and signature, then resolves the call to `llvm.nvvm.barrier0`. The CUDA backend
+declares the intrinsic before lowering function bodies.
 Classes track fields and method headers in a separate class context.
 Generic top-level functions use `fun identity<T>(value: T) => T` syntax. The source
 AST binds located `TParam` types before module resolution. Calls and function
@@ -319,8 +324,9 @@ Exercise every changed constructor through a backend or end-to-end test.
 - `runtime/cuda_launch.c` loads embedded PTX, executes synchronous launches,
   and copies array and class arguments through temporary device buffers.
   It follows the reference descriptors from `runtime/cuda_launch_abi.h`,
-  combines transfer directions for aliases and cycles, and patches references
-  in device copies while preserving the host graph.
+  combines transfer directions for aliases and cycles, and copies data ranges
+  directly around reference slots. It writes the corresponding device
+  addresses into those slots before launch.
 - `backend/include/util/` and `backend/src/util/` provide debug and print tools.
 - `backend/CMakeLists.txt` discovers OCaml and LLVM and builds `libbackend.a`.
 

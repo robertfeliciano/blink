@@ -114,6 +114,7 @@
   ../../examples/cu/class_buffer.bl
   ../../examples/cu/class_graph.bl
   ../../examples/cu/kernels.bl
+  ../../examples/cu/block_sync.bl
   ../../examples/cu/shared_memory.bl
   ../../examples/cu/vector_add.bl
   ../../examples/modules/main.bl

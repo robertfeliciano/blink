@@ -184,6 +184,31 @@ static uintptr_t device_reference(const TransferGraph* graph, const BufferEdge* 
     return edge->target == NO_BUFFER ? 0 : (uintptr_t)graph->buffers[edge->target].device;
 }
 
+static CUresult copy_data(const DeviceBuffer* buffer, enum BlinkCudaTransferDirection direction,
+                          const char** operation) {
+    if (!(buffer->directions & direction))
+        return CUDA_SUCCESS;
+
+    const bool upload = direction == BLINK_CUDA_UPLOAD;
+    *operation        = upload ? "cuMemcpyHtoD" : "cuMemcpyDtoH";
+    // Reference slots are ordered by byte offset. Transfer each intervening
+    // range directly, leaving host links intact and device links to be patched.
+    size_t start = 0;
+    for (size_t i = 0;; ++i) {
+        const bool last = i == buffer->edge_count;
+        size_t     end  = last ? buffer->layout->bytes : buffer->edges[i].offset;
+        if (end > start) {
+            CUresult status = upload ? cuMemcpyHtoD(buffer->device + start, buffer->host + start, end - start)
+                                     : cuMemcpyDtoH(buffer->host + start, buffer->device + start, end - start);
+            if (status != CUDA_SUCCESS)
+                return status;
+        }
+        if (last)
+            return CUDA_SUCCESS;
+        start = end + sizeof(void*);
+    }
+}
+
 static CUresult upload_buffers(TransferGraph* graph, const char** operation) {
     // Allocate every object before writing any device addresses.
     *operation = "cuMemAlloc";
@@ -197,36 +222,18 @@ static CUresult upload_buffers(TransferGraph* graph, const char** operation) {
 
     for (size_t i = 0; i < graph->count; ++i) {
         const DeviceBuffer* buffer = &graph->buffers[i];
-        size_t              bytes  = buffer->layout->bytes;
-        if ((buffer->directions & BLINK_CUDA_UPLOAD) && bytes != 0) {
-            unsigned char* staging = NULL;
-            if (buffer->edge_count) {
-                *operation = "allocating CUDA upload staging memory";
-                staging    = malloc(bytes);
-                if (!staging)
-                    return CUDA_ERROR_OUT_OF_MEMORY;
-                memcpy(staging, buffer->host, bytes);
-                for (size_t j = 0; j < buffer->edge_count; ++j) {
-                    const BufferEdge* edge    = &buffer->edges[j];
-                    uintptr_t         address = device_reference(graph, edge);
-                    memcpy(staging + edge->offset, &address, sizeof(address));
-                }
-            }
-            *operation      = "cuMemcpyHtoD";
-            CUresult status = cuMemcpyHtoD(buffer->device, staging ? staging : buffer->host, bytes);
-            free(staging);
+        CUresult            status = copy_data(buffer, BLINK_CUDA_UPLOAD, operation);
+        if (status != CUDA_SUCCESS)
+            return status;
+
+        // Output-only objects need these links too.
+        *operation = "cuMemcpyHtoD";
+        for (size_t j = 0; j < buffer->edge_count; ++j) {
+            const BufferEdge* edge    = &buffer->edges[j];
+            uintptr_t         address = device_reference(graph, edge);
+            status                    = cuMemcpyHtoD(buffer->device + edge->offset, &address, sizeof(address));
             if (status != CUDA_SUCCESS)
                 return status;
-        } else {
-            // Output-only objects need their device references, but no original scalar data.
-            *operation = "cuMemcpyHtoD";
-            for (size_t j = 0; j < buffer->edge_count; ++j) {
-                const BufferEdge* edge    = &buffer->edges[j];
-                uintptr_t         address = device_reference(graph, edge);
-                CUresult          status  = cuMemcpyHtoD(buffer->device + edge->offset, &address, sizeof(address));
-                if (status != CUDA_SUCCESS)
-                    return status;
-            }
         }
     }
     return CUDA_SUCCESS;
@@ -234,28 +241,7 @@ static CUresult upload_buffers(TransferGraph* graph, const char** operation) {
 
 static CUresult download_buffers(const TransferGraph* graph, const char** operation) {
     for (size_t i = 0; i < graph->count; ++i) {
-        const DeviceBuffer* buffer = &graph->buffers[i];
-        size_t              bytes  = buffer->layout->bytes;
-        if (!(buffer->directions & BLINK_CUDA_DOWNLOAD) || bytes == 0)
-            continue;
-
-        unsigned char* staging = NULL;
-        if (buffer->edge_count) {
-            *operation = "allocating CUDA download staging memory";
-            staging    = malloc(bytes);
-            if (!staging)
-                return CUDA_ERROR_OUT_OF_MEMORY;
-        }
-        *operation      = "cuMemcpyDtoH";
-        CUresult status = cuMemcpyDtoH(staging ? staging : buffer->host, buffer->device, bytes);
-        if (status == CUDA_SUCCESS && staging) {
-            for (size_t j = 0; j < buffer->edge_count; ++j) {
-                size_t offset = buffer->edges[j].offset;
-                memcpy(staging + offset, buffer->host + offset, sizeof(void*));
-            }
-            memcpy(buffer->host, staging, bytes);
-        }
-        free(staging);
+        CUresult status = copy_data(&graph->buffers[i], BLINK_CUDA_DOWNLOAD, operation);
         if (status != CUDA_SUCCESS)
             return status;
     }

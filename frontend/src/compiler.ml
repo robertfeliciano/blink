@@ -43,7 +43,7 @@ let compile_program ?(print_ast = false) ?(print_tast = false)
     >>= fun (cuda_arch, hip_arch) ->
     Ok program
     >>= printer print_ast Ast.show_prog
-    >>= type_prog ~optimization_level
+    >>= type_prog ?gpu_backends ~optimization_level
     >>= printer print_tast show_typed_program
     >>= fun typed ->
     if check_only then

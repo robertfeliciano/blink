@@ -422,6 +422,64 @@ let cuda_shared_memory_test =
       assert_contains ~substring:"call void @blink_cuda_launch_buffers"
         (Core.In_channel.read_all "new_output.ll"))
 
+let cuda_block_sync_tests =
+  let example = executable_path "../../../../examples/cu/block_sync.bl" in
+  let assert_barrier () =
+    let ptx = Core.In_channel.read_all "new_output.ptx" in
+    assert_contains ~substring:"bar.sync0;"
+      (Core.String.filter ptx ~f:(fun c -> not (Core.Char.is_whitespace c)))
+  in
+  let emits optimization =
+    "emits barrier " ^ optimization >:: fun context ->
+    in_temp_dir ~prefix:"blink-cuda-sync" context (fun () ->
+        write_sources (Sys.getcwd ())
+          [ ("block_sync.bl", Core.In_channel.read_all example) ];
+        assert_success_silently "compile CUDA block synchronization"
+          (command ~options:[ "--cuda"; optimization ] "block_sync.bl");
+        assert_barrier ())
+  in
+  let unsupported_sync options name =
+    negative ~options
+      ~also:[ "Type Error: Error at"; "main.bl:3:9:" ]
+      name
+      [
+        ( "main.bl",
+          {|@global fun kernel() {
+    if blockIdx.x == 0 {
+        sync();
+    }
+}|}
+        );
+      ]
+      "sync() requires a CUDA device target"
+  in
+  "GPU block synchronization"
+  >::: [
+         emits "-O0";
+         emits "-O2";
+         ( "emits barrier in a device helper" >:: fun context ->
+           in_temp_dir ~prefix:"blink-cuda-sync-helper" context (fun () ->
+               write_sources (Sys.getcwd ())
+                 [
+                   ( "main.bl",
+                     "@device fun wait() { sync(); }\n\
+                      @global fun kernel() { wait(); }" );
+                 ];
+               assert_success_silently "compile CUDA helper with a barrier"
+                 (command ~options:[ "--cuda" ] "main.bl");
+               assert_barrier ()) );
+         negative ~options:[ "-check-only" ] ~also:[ "main.bl:1:" ]
+           "reports a host sync call at its source"
+           [ ("main.bl", "fun main() { sync(); }") ]
+           "sync() is only available in @device and @global functions";
+         unsupported_sync [ "--hip"; "-check-only" ]
+           "type checking rejects sync for HIP at the call site";
+         unsupported_sync [ "-check-only" ]
+           "type checking rejects sync without a GPU target";
+         unsupported_sync [ "--cuda"; "--hip" ]
+           "rejects dual-target output for a kernel with sync";
+       ]
+
 let suite =
   "module native integration"
   >::: List.concat
@@ -433,6 +491,7 @@ let suite =
              cuda_host_launch_tests;
              cuda_buffer_launch_tests;
              cuda_shared_memory_test;
+             cuda_block_sync_tests;
              ( "CUDA array transfer size preserves the full array length"
              >:: fun context ->
                skip_if (Sys.word_size < 64)

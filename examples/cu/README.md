@@ -59,9 +59,11 @@ both parameters use one device allocation.
 The graph example transfers linked objects, a fixed array of class references,
 and nested scalar arrays. The runtime follows existing host links and copies
 each reachable allocation according to the combined directions of its roots.
-Aliases, cycles, and null links are preserved. Output-only objects receive the
-device addresses of their children while their scalar contents start
-uninitialized.
+Aliases, cycles, and null links are preserved. The runtime transfers the
+contiguous data ranges around reference slots directly between host and device.
+It writes device addresses into the reference slots and leaves the original
+host links in place on copy-back. Output-only objects receive their device
+links while their scalar contents start uninitialized.
 
 ## Naive matrix multiplication
 
@@ -93,6 +95,21 @@ those types.
 The example launches two blocks of four threads. Each thread writes and reads
 its own shared array slot, which requires no block synchronization. The host
 checks all eight copied-back results and prints `Blink CUDA shared memory passed`.
+
+## Synchronize threads in a CUDA block
+
+```sh
+./compile --cuda examples/cu/block_sync.bl
+./new_output.o
+```
+
+Call `sync()` in a CUDA kernel or device helper to wait at a block barrier.
+Shared and global memory writes before the call are visible to threads in the
+block after the barrier. All threads in the block must reach the same barrier.
+Place the call on a path that is uniform across the block.
+
+The example launches two blocks of 64 threads. In each block, thread 0 reads
+the value written by thread 63 after `sync()`. The host checks for 63 and 127.
 
 ## Compile Blink GPU kernels
 

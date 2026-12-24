@@ -77,6 +77,15 @@ let invalid_programs =
 let test_valid_program source _ = ignore (parse_exn source)
 let test_invalid_program source _ = assert_parse_error source
 
+let test_sync_call _ =
+  let program = parse_exn "@global fun kernel() { sync(); }" in
+  match partition_declarations program with
+  | [ { elt = { body = [ call ]; _ }; _ } ], [], [], [] -> (
+      match call.elt with
+      | SCall ({ elt = Id "sync"; _ }, []) -> ()
+      | _ -> assert_failure "Expected an ordinary call to the identifier sync")
+  | _ -> assert_failure "Expected a kernel with one call statement"
+
 let test_shared_declaration _ =
   let program =
     parse_exn "@global fun kernel() {\n  shared tile: [f32; 4];\n}"
@@ -444,6 +453,7 @@ let suite =
          "valid programs" >::: valid_tests;
          "invalid programs" >::: invalid_tests;
          "shared declaration and source ranges" >:: test_shared_declaration;
+         "sync parses as an ordinary call" >:: test_sync_call;
          "generic declarations" >:: test_generic_declarations;
          "generic parser boundaries" >:: test_generic_parser_boundaries;
          "kernel launch forms and source ranges" >:: test_kernel_launch_forms;
