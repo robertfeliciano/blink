@@ -33,7 +33,6 @@ RUN apt-get -o Acquire::Retries=5 update \
     && apt-get -o Acquire::Retries=5 update \
     && apt-get -o Acquire::Retries=5 install --yes --no-install-recommends \
         clang-16 \
-        lld-16 \
         llvm-16 \
         llvm-16-dev \
     && rm -rf /var/lib/apt/lists/*

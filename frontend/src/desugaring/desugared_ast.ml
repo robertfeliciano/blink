@@ -70,8 +70,9 @@ type exp =
   | InterfaceProj of exp * int * ty
   | Tuple of exp list * ty
   | TupleProj of exp * int * ty
+  | Gpu_builtin of Util.Gpu.builtin * ty
 
-and vdecl = id * ty * exp * bool
+and vdecl = id * ty * exp Util.Gpu.storage * bool
 
 and stmt =
   | Assn of exp * exp * ty
@@ -84,6 +85,19 @@ and stmt =
   | Break
   | Continue
   | InterfaceSCall of exp * int * exp list * ret_ty
+  | GpuLaunch of
+      id
+      * string
+      * launch_dimensions
+      * launch_dimensions
+      * (exp * ty * Util.Gpu.buffer_transfer option) list
+
+and launch_dimensions = exp * launch_axis list
+
+and launch_axis =
+  | Default_axis
+  | Fixed_axis of string
+  | Checked_axis of int_ty * string
 
 and block = stmt list
 
@@ -106,7 +120,13 @@ type proto = {
 type ifield = { fieldName : id; ftyp : ty; fconst : bool }
 type idecl = { iname : id; protos : proto list; fields : ifield list }
 type impl = { iname : id; methods : id list }
-type field = { prelude : stmt list; fieldName : id; ftyp : ty; init : exp }
+
+type field = {
+  prelude : stmt list;
+  fieldName : id;
+  ftyp : ty;
+  init : exp option;
+}
 
 type cdecl = {
   cname : id;
@@ -115,16 +135,22 @@ type cdecl = {
   impls : impl list;
 }
 
-type gdecl = { gname : id; gtyp : ty; ginit : exp; gconst : bool }
-
 type program =
   | Prog of
       Util.Optimization_level.t
       * fdecl list
       * cdecl list
       * proto list
-      * gdecl list
+      * vdecl list
       * idecl list
+
+let local_decl (name, ty, init, const) =
+  Decl (name, ty, Util.Gpu.Initialized init, const)
 [@@boxed]
 
 external convert_caml_ast : program -> unit = "convert_caml_ast"
+external convert_gpu_ast : program -> string -> unit = "convert_gpu_ast"
+
+external convert_gpu_executable :
+  device:program -> host:program -> cuda:string -> unit
+  = "convert_gpu_executable"

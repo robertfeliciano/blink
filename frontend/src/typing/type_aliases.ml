@@ -3,7 +3,7 @@ open Type_util
 
 (* Expand after module resolution and parameter binding, but before nominal
    specialization. Aliases never introduce an identity into the typed AST. *)
-let expand (Prog (imports, declarations)) =
+let expand (Prog (directives, declarations)) =
   let aliases = Hashtbl.create 16 in
   List.iter
     (fun item ->
@@ -23,7 +23,7 @@ let expand (Prog (imports, declarations)) =
         | Prototype pn -> Some pn.elt.fname
         | Class cn -> Some cn.elt.cname
         | Interface i -> Some i.elt.iname
-        | Global gn -> Some gn.elt.gname
+        | Global gn -> Some (variable_name gn.elt)
         | TypeAlias _ -> None
       in
       Option.iter
@@ -94,16 +94,11 @@ let expand (Prog (imports, declarations)) =
           Global
             {
               gn with
-              elt =
-                {
-                  gn.elt with
-                  gtyp = Option.map expand gn.elt.gtyp;
-                  ginit = Option.map (map_exp_types expand) gn.elt.ginit;
-                };
+              elt = map_variable_decl expand (map_exp_types expand) gn.elt;
             }
     in
     { item with elt = { item.elt with declaration } }
   in
-  try Prog (imports, List.map map declarations)
+  try Prog (directives, List.map map declarations)
   with InvalidObjectType loc ->
     type_error { elt = (); loc } "Object construction requires a class type."

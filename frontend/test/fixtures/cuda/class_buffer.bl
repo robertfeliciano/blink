@@ -1,0 +1,44 @@
+enable cuda;
+
+fun default_value() => f64 {
+    return 0.0;
+}
+
+class Sample {
+    let code: u8 = 0;
+    let value = default_value();
+    let ready: bool = false;
+
+    fun read() => f64 {
+        return value;
+    }
+}
+
+@device fun set_value(sample: Sample, value: f64) {
+    sample.value = value;
+}
+
+@global(in=[source, state], out=[result, state])
+fun update(result: Sample, source: Sample, state: Sample) {
+    result.code = source.code;
+    result.ready = source.ready;
+    set_value(result, source.value + state.value);
+    state.value += 1.0;
+}
+
+fun main() => i32 {
+    let source = new Sample { code = 7, value = 10.0, ready = true };
+    let state = new Sample { value = 2.0 };
+    let result = new Sample {};
+
+    update<<<1, 1>>>(result, source, state);
+    let first_ok = result.code == 7 and result.ready and result.read() == 12.0
+        and state.value == 3.0 and source.value == 10.0;
+
+    let alias = source;
+    update<<<1, 1>>>(alias, source, state);
+    let alias_ok = source.code == 7 and source.ready and source.value == 13.0
+        and state.value == 4.0;
+    free source, state, result;
+    return first_ok and alias_ok ? 0 : 1;
+}

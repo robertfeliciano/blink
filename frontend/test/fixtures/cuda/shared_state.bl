@@ -1,0 +1,9 @@
+enable cuda;
+
+type Tile = [u32; 64];
+
+export shared tile: Tile;
+
+export @device fun read_last() => u32 {
+    return tile[63];
+}

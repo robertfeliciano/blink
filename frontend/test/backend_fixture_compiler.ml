@@ -33,7 +33,7 @@ let array_index () =
   let array_ty = DA.TRef (DA.RArray (i32, 3)) in
   let body =
     [
-      DA.Decl
+      DA.local_decl
         ( "values",
           array_ty,
           DA.Array ([ int 4; int 8; int 15 ], array_ty, false),
@@ -54,17 +54,17 @@ let array_call () =
   let matrix_ty = DA.TRef (DA.RArray (array_ty, 2)) in
   let body =
     [
-      DA.Decl
+      DA.local_decl
         ( "values",
           array_ty,
           DA.Array ([ int 20; int 22 ], array_ty, false),
           true );
-      DA.Decl
+      DA.local_decl
         ( "direct",
           array_ty,
           DA.Call ("array_identity", [ DA.Id ("values", array_ty) ], array_ty),
           true );
-      DA.Decl
+      DA.local_decl
         ( "matrix",
           matrix_ty,
           DA.Array
@@ -72,7 +72,7 @@ let array_call () =
               matrix_ty,
               false ),
           true );
-      DA.Decl
+      DA.local_decl
         ( "nested",
           matrix_ty,
           DA.Call ("matrix_identity", [ DA.Id ("matrix", matrix_ty) ], matrix_ty),
@@ -117,12 +117,12 @@ let array_callback () =
   in
   let body =
     [
-      DA.Decl
+      DA.local_decl
         ( "values",
           array_ty,
           DA.Array ([ int 20; int 22 ], array_ty, false),
           true );
-      DA.Decl
+      DA.local_decl
         ( "result",
           array_ty,
           DA.Call
@@ -151,7 +151,7 @@ let array_callback () =
 
 let object_field () =
   let field name =
-    DA.{ prelude = []; fieldName = name; ftyp = i32; init = int 0 }
+    DA.{ prelude = []; fieldName = name; ftyp = i32; init = Some (int 0) }
   in
   let box =
     DA.
@@ -165,7 +165,7 @@ let object_field () =
   let box_ty = DA.TRef (DA.RClass "Box") in
   let body =
     [
-      DA.Decl
+      DA.local_decl
         ( "box",
           box_ty,
           DA.ObjInit ("Box", [ ("left", int 20); ("right", int 24) ]),
@@ -185,8 +185,9 @@ let conditional () =
   let expression =
     DA.Conditional
       ( DA.Bool true,
-        ([ DA.Decl ("chosen", i32, int 42, true) ], DA.Id ("chosen", i32)),
-        ([ DA.Decl ("ignored", i32, int 99, true) ], DA.Id ("ignored", i32)),
+        ([ DA.local_decl ("chosen", i32, int 42, true) ], DA.Id ("chosen", i32)),
+        ( [ DA.local_decl ("ignored", i32, int 99, true) ],
+          DA.Id ("ignored", i32) ),
         i32 )
   in
   DA.Prog
@@ -200,9 +201,11 @@ let conditional () =
 let literal_values () =
   let body =
     [
-      DA.Decl ("message", DA.TRef DA.RString, DA.Str "bridge", true);
-      DA.Decl ("nothing", DA.TRef DA.RString, DA.Null (DA.TRef DA.RString), true);
-      DA.Decl ("decimal", DA.TFloat DA.Tf64, DA.Float (42.0, DA.Tf64), true);
+      DA.local_decl ("message", DA.TRef DA.RString, DA.Str "bridge", true);
+      DA.local_decl
+        ("nothing", DA.TRef DA.RString, DA.Null (DA.TRef DA.RString), true);
+      DA.local_decl
+        ("decimal", DA.TFloat DA.Tf64, DA.Float (42.0, DA.Tf64), true);
       DA.Ret
         (Some
            (DA.Uop
@@ -225,7 +228,8 @@ let interface_dispatch () =
         cname = "Box";
         annotations = [];
         impls = [ { iname = "Value"; methods = [ "box_get"; "box_set" ] } ];
-        fields = [ { prelude = []; fieldName = "n"; ftyp = i32; init = int 0 } ];
+        fields =
+          [ { prelude = []; fieldName = "n"; ftyp = i32; init = Some (int 0) } ];
       }
   in
   let receiver = DA.Id ("this", box_ty) in
@@ -266,13 +270,13 @@ let interface_dispatch () =
   let main =
     function_ "main"
       [
-        DA.Decl ("box", box_ty, DA.ObjInit ("Box", []), false);
-        DA.Decl
+        DA.local_decl ("box", box_ty, DA.ObjInit ("Box", []), false);
+        DA.local_decl
           ( "view",
             iface_ty,
             DA.InterfaceCast (DA.Id ("box", box_ty), "Box", "Value"),
             false );
-        DA.Decl
+        DA.local_decl
           ( "result",
             i32,
             DA.Call ("read", [ DA.Id ("view", iface_ty) ], i32),
@@ -297,7 +301,9 @@ let interface_dispatch () =
 
 let interface_fields () =
   let interface_ty = DA.TRef (DA.RInterface "Fields") in
-  let field fieldName ftyp init = DA.{ prelude = []; fieldName; ftyp; init } in
+  let field fieldName ftyp init =
+    DA.{ prelude = []; fieldName; ftyp; init = Some init }
+  in
   let enabled = field "enabled" DA.TBool (DA.Bool true) in
   let count = field "count" i32 (int 0) in
   let first =
@@ -329,19 +335,19 @@ let interface_fields () =
   let main =
     function_ "main"
       [
-        DA.Decl
+        DA.local_decl
           ("first", DA.TRef (DA.RClass "First"), DA.ObjInit ("First", []), false);
-        DA.Decl
+        DA.local_decl
           ( "second",
             DA.TRef (DA.RClass "Second"),
             DA.ObjInit ("Second", []),
             false );
-        DA.Decl
+        DA.local_decl
           ( "left",
             interface_ty,
             DA.InterfaceCast (class_id "first" "First", "First", "Fields"),
             false );
-        DA.Decl
+        DA.local_decl
           ( "right",
             interface_ty,
             DA.InterfaceCast (class_id "second" "Second", "Second", "Fields"),
@@ -367,7 +373,7 @@ let interface_fields () =
                 DA.TBool ),
             [ DA.Ret (Some (int 2)) ],
             [] );
-        DA.Decl
+        DA.local_decl
           ( "result",
             i32,
             DA.Bop
@@ -411,7 +417,7 @@ let tuple_values () =
   let inner = DA.TupleProj (value, 1, pair) in
   let body =
     [
-      DA.Decl ("value", triple, tuple, false);
+      DA.local_decl ("value", triple, tuple, false);
       DA.If
         ( DA.Uop (DA.Not, DA.TupleProj (value, 0, DA.TBool), DA.TBool),
           [ DA.Ret (Some (int 1)) ],
@@ -448,8 +454,8 @@ let tuple_aggregate_calls () =
   in
   let body =
     [
-      DA.Decl ("value", pair, DA.Tuple ([ int 1; int 2 ], pair), false);
-      DA.Decl ("copy", pair, DA.Id ("value", pair), true);
+      DA.local_decl ("value", pair, DA.Tuple ([ int 1; int 2 ], pair), false);
+      DA.local_decl ("copy", pair, DA.Id ("value", pair), true);
       DA.Assn
         ( DA.Id ("value", pair),
           DA.Call
@@ -486,7 +492,7 @@ let tuple_aggregate_calls () =
       [] )
 
 let global ?(constant = false) name ty initial =
-  DA.{ gname = name; gtyp = ty; ginit = initial; gconst = constant }
+  (name, ty, Util.Gpu.Initialized initial, constant)
 
 let global_storage () =
   let count = DA.Id ("count", i32) in
@@ -499,17 +505,17 @@ let global_storage () =
   in
   let shadow =
     function_ "shadow"
-      [ DA.Decl ("count", i32, int 99, false); DA.Ret (Some count) ]
+      [ DA.local_decl ("count", i32, int 99, false); DA.Ret (Some count) ]
   in
   let main =
     function_ "main"
       [
-        DA.Decl ("shadowed", i32, DA.Call ("shadow", [], i32), true);
+        DA.local_decl ("shadowed", i32, DA.Call ("shadow", [], i32), true);
         DA.If
           ( DA.Bop (DA.Neq, DA.Id ("shadowed", i32), int 99, DA.TBool),
             [ DA.Ret (Some (int 1)) ],
             [] );
-        DA.Decl ("updated", i32, DA.Call ("bump", [], i32), true);
+        DA.local_decl ("updated", i32, DA.Call ("bump", [], i32), true);
         DA.Ret (Some count);
       ]
   in
@@ -649,22 +655,24 @@ let fixtures =
     ("tuple-aggregate-calls", tuple_aggregate_calls);
   ]
 
-let () =
-  if Array.length Sys.argv <> 2 && Array.length Sys.argv <> 3 then (
-    Printf.eprintf "usage: %s FIXTURE [-O0|-O2]\n" Sys.argv.(0);
-    exit 2);
-  match List.assoc_opt Sys.argv.(1) fixtures with
+let emit_fixture name level =
+  match List.assoc_opt name fixtures with
   | Some build ->
-      let level =
-        if Array.length Sys.argv = 2 then optimization_level
-        else
-          match Sys.argv.(2) with
-          | "-O0" -> Util.Optimization_level.O0
-          | "-O2" -> Util.Optimization_level.O2
-          | option -> invalid_arg ("unknown optimization level: " ^ option)
-      in
       let (DA.Prog (_, fs, cs, ps, gs, interfaces)) = build () in
       DA.convert_caml_ast (DA.Prog (level, fs, cs, ps, gs, interfaces))
   | None ->
-      Printf.eprintf "unknown backend fixture: %s\n" Sys.argv.(1);
+      Printf.eprintf "unknown backend fixture: %s\n" name;
+      exit 2
+
+let () =
+  match Array.to_list Sys.argv with
+  | [ _; name ] -> emit_fixture name optimization_level
+  | [ _; name; "-O0" ] -> emit_fixture name Util.Optimization_level.O0
+  | [ _; name; "-O2" ] -> emit_fixture name Util.Optimization_level.O2
+  | [ _; first; "-then"; second ] ->
+      emit_fixture first optimization_level;
+      Sys.rename "new_output.ll" "first_output.ll";
+      emit_fixture second optimization_level
+  | _ ->
+      Printf.eprintf "usage: %s FIXTURE [-O0|-O2|-then FIXTURE]\n" Sys.argv.(0);
       exit 2

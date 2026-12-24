@@ -73,21 +73,23 @@ let test_exported_global_location _ =
           };
           { elt = { declaration = Global counter; export_loc = None }; _ };
         ] ) ->
-      assert_equal "answer" answer.elt.gname;
+      assert_equal "answer" (variable_name answer.elt);
       assert_bool "export survives printing"
         (Core.String.is_substring (show_prog program) ~substring:"export ");
       assert_equal ("module.bl", (1, 1), (1, 7)) export_loc;
       let filename, (line, _), _ = answer.loc in
       assert_equal "module.bl" filename;
       assert_equal 1 line;
-      (match answer.elt.ginit with
-      | Some initial ->
+      (match answer.elt with
+      | Ordinary (_, _, Some initial, true) ->
           let file, (line, column), _ = initial.loc in
           assert_equal "module.bl" file;
           assert_equal 1 line;
           assert_equal 28 column
-      | None -> assert_failure "missing constant initializer range");
-      assert_equal None counter.elt.ginit
+      | _ -> assert_failure "missing constant initializer range");
+      assert_equal
+        (Ordinary ("counter", Some (TInt (TSigned Ti32)), None, false))
+        counter.elt
   | _ -> assert_failure "exported globals should preserve source ranges"
 
 let located line first last value =
@@ -115,7 +117,9 @@ let test_located_import _ =
   in
   assert_equal "import std.io;" (show_import unaliased);
   let (Prog (_, declarations)) = parse declarations_source in
-  let program = Prog ([ import ], declarations) in
+  let program =
+    Prog ([ { import with elt = Import import.elt } ], declarations)
+  in
   assert_bool "program printer must include imports"
     (Core.String.is_substring (show_prog program)
        ~substring:"import std.io as console;");
@@ -131,10 +135,8 @@ let test_located_import _ =
 let test_named_imports _ =
   List.iter
     (fun source ->
-      match parse source with
-      | Prog
-          ( [ ({ elt = { path; selection = Named_import names }; _ } as imp) ],
-            [] ) ->
+      match program_imports (parse source) with
+      | [ ({ elt = { path; selection = Named_import names }; _ } as imp) ] ->
           assert_equal "app.helper" (show_qualified_name path);
           assert_equal [ "abc"; "xyz" ] (List.map (fun name -> name.elt) names);
           assert_equal ("module.bl", (1, 8), (1, 11)) (List.hd names).loc;
@@ -142,18 +144,32 @@ let test_named_imports _ =
           let printed = show_import imp in
           assert_equal "import abc, xyz from app.helper;" printed;
           assert_equal printed
-            (match parse printed with
-            | Prog ([ imp ], []) -> show_import imp
+            (match program_imports (parse printed) with
+            | [ imp ] -> show_import imp
             | _ -> assert_failure "printed named import did not parse")
       | _ -> assert_failure "expected two located imported names")
     [ "import abc, xyz from app.helper;"; "import abc, xyz, from app.helper;" ];
   List.iter
     (fun source ->
-      match parse source with
-      | Prog ([ { elt = { selection = Named_import [ name ]; _ }; _ } ], []) ->
+      match program_imports (parse source) with
+      | [ { elt = { selection = Named_import [ name ]; _ }; _ } ] ->
           assert_equal "abc" name.elt
       | _ -> assert_failure "expected one imported name")
     [ "import abc from helper;"; "import abc, from helper;" ]
+
+let test_cuda_directives _ =
+  let source = "enable cuda;\nimport helper;\nenable cuda;\nfun cuda() {}" in
+  let program = parse source in
+  (match program with
+  | Prog ([ first; { elt = Import _; _ }; second ], [ _ ]) ->
+      assert_equal Enable_cuda first.elt;
+      assert_equal ("module.bl", (1, 1), (1, 13)) first.loc;
+      assert_equal Enable_cuda second.elt;
+      assert_equal ("module.bl", (3, 1), (3, 13)) second.loc
+  | _ -> assert_failure "Expected both directives around the import");
+  assert_bool "program printer lists directives and imports in source order"
+    (Core.String.is_substring (show_prog program)
+       ~substring:"enable cuda;\nimport helper;\nenable cuda;\n")
 
 let test_exported_generic _ =
   let source =
@@ -175,4 +191,5 @@ let () =
            "exported global locations" >:: test_exported_global_location;
            "located imports" >:: test_located_import;
            "named imports and locations" >:: test_named_imports;
+           "CUDA directives and locations" >:: test_cuda_directives;
          ])

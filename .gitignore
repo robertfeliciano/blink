@@ -44,5 +44,6 @@ backend/build/
 *.o
 
 blink
+new_output.ptx
 
 build/

@@ -1,4 +1,6 @@
 type execution_space = Host | Device of Range.t | Global of Range.t
+type buffer_transfer = Upload | Download | Upload_and_download
+type 'a storage = Initialized of 'a | Block_shared
 
 let is_device_code = function Host -> false | Device _ | Global _ -> true
 
@@ -28,6 +30,7 @@ let coordinate_names =
   ]
 
 let warp_size_name = "warpSize"
+let sync_name = "sync"
 
 let variable name =
   if name = warp_size_name then Some Subgroup_width

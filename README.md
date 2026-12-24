@@ -127,8 +127,8 @@ mkdir build && cd build
 
 cmake -G Ninja -S ../llvm -B . \
   -DCMAKE_BUILD_TYPE=Release \
-  -DLLVM_ENABLE_PROJECTS="clang;lld;clang-tools-extra" \
-  -DLLVM_TARGETS_TO_BUILD="AArch64;AMDGPU;ARM;NVPTX;X86;XCore;RISCV" \
+  -DLLVM_ENABLE_PROJECTS="clang;clang-tools-extra" \
+  -DLLVM_TARGETS_TO_BUILD="AArch64;ARM;NVPTX;X86;XCore;RISCV" \
   -DCMAKE_CXX_STANDARD=17 \
   -DLLVM_ENABLE_ASSERTIONS=OFF \
   -DCMAKE_INSTALL_PREFIX=/usr/local/llvm16
@@ -143,8 +143,29 @@ sudo ninja install
 Running `make` in the root directory of this project builds the entire compiler. This produces the `blink` executable. Running this on a `.bl` file will produce an LLVM-IR file called `new_output.ll`. The compiler accepts `-O0`, `-O1`, `-O2`, and `-O3`; when omitted, `-O0` is used.
 
 Use `./blink -check-only example.bl` to resolve imports and type-check a program
-without emitting LLVM IR. The portable GPU frontend uses this mode for
-`@device` helpers and `@global` kernels. See the [GPU example](examples/cu/README.md).
+without emitting code. Programs with `@device` helpers or `@global` kernels
+require `enable cuda;` alongside imports before declarations, including in
+check-only mode. A directive in the entry file or any imported module enables
+CUDA for the whole program. Repeating the directive has the same effect as
+writing it once.
+
+```sh
+./compile examples/cu/vector_add.bl
+./new_output.o
+./blink --cuda-arch sm_87 examples/cu/vector_add.bl
+```
+
+For CUDA programs, `blink` and `compile` write `new_output.ptx` in the current
+directory. Blink queries the NVIDIA driver for the first visible GPU's CUDA
+architecture. Use `--cuda-arch ARCH` to select a specific target or generate
+PTX on a machine without a visible NVIDIA GPU. Device code generation requires
+LLVM's NVPTX target and support for the selected architecture.
+
+When a CUDA program has a host `main`, `blink` also emits host LLVM IR and
+`compile` links it as `new_output.o`. The executable embeds the PTX and waits
+for each kernel launch to finish. Linking requires the CUDA Toolkit. Set
+`CUDA_HOME` if it is installed outside `/usr/local/cuda`. Running requires
+an NVIDIA GPU and a working driver. [GPU example](examples/cu/README.md)
 
 To build the frontend, you can simply run `dune build` in `frontend/`. 
 
@@ -162,3 +183,39 @@ and stops on formatter failures or any remaining unstaged changes under
 `frontend/` or `backend/`, including changes that existed before formatting.
 Review and stage the desired changes, then retry the commit. The hook never
 stages files automatically.
+
+## CUDA interface arguments (proposed)
+
+The proposal would let a CUDA kernel accept an interface value selected at run
+time. It uses the existing launch syntax and transfer lists:
+
+```blink
+interface Counter {
+    let value: i32;
+}
+
+@global(in=[counter], out=[counter])
+fun increment(counter: Counter) {
+    counter.value += 1;
+}
+```
+
+The host value already contains an object pointer and a table pointer unique
+to the concrete class and interface pair. At launch, look up that table pointer
+to obtain the concrete class's buffer layout and an implementation ID. Pass the
+device object pointer and ID to the kernel. Reuse the current graph transfer
+path so a concrete argument and an interface argument that refer to the same
+object share one device allocation and combine their transfer directions.
+
+1. **Fields.** Use the implementation ID to select the field's byte offset
+   in the concrete device layout. Apply copy-back to the original host object.
+   Report an unsupported concrete layout at the launch site. Test two
+   implementations with different field offsets, choose between them at run
+   time, and verify both field updates and aliasing.
+2. **Methods.** Let implementations opt into device compilation and type-check
+   their bodies under GPU rules. Lower each interface call to a switch on the
+   implementation ID that calls the selected device method directly. Test
+   dispatch to each implementation and diagnostics for unavailable methods.
+
+Interface-typed CUDA arguments are pending. The current compiler accepts
+supported instances passed as concrete classes.

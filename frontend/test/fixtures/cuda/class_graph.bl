@@ -1,0 +1,64 @@
+enable cuda;
+
+type Grid = [[i32; 2]; 2];
+
+class Node {
+    let value: i32 = 0;
+    let next: Node = null;
+    let grid: Grid = null;
+    let visits: i32 = 0;
+}
+
+class Graph {
+    let head: Node = null;
+    let members: [Node; 2] = null;
+    let optional: Node = null;
+    let output: Grid = null;
+    let valid: bool = false;
+}
+
+@global(in=[source, alias], out=[result])
+fun update(result: Graph, source: Node, alias: Node) {
+    result.valid = result.members[0] == result.head
+        and result.members[1] == alias
+        and result.head.next == alias
+        and alias.next == result.head
+        and result.optional == null
+        and source.next == null;
+
+    let value = source.grid[0][0] + alias.value + result.head.value;
+    result.head.value = value;
+    result.head.visits += 1;
+    alias.grid[1][1] = value + 1;
+    result.output[0][0] = value;
+    result.output[0][1] = 2;
+    result.output[1][0] = 3;
+    result.output[1][1] = 4;
+}
+
+fun main() => i32 {
+    let source_grid: Grid = new [[3, 4], [5, 6]];
+    let first_grid: Grid = new [[1, 2], [3, 4]];
+    let second_grid: Grid = new [[5, 6], [7, 8]];
+    let output: Grid = new [[0, 0], [0, 0]];
+    let source = new Node { value = 5, grid = source_grid };
+    let first = new Node { value = 10, grid = first_grid, visits = 6 };
+    let second = new Node { value = 20, grid = second_grid, next = first };
+    first.next = second;
+    let members: [Node; 2] = new [first, second];
+    let result = new Graph { head = first, members = members, output = output };
+
+    update<<<1, 1>>>(result, source, second);
+
+    let ok = result.valid
+        and result.head == first and first.next == second and second.next == first
+        and result.members[0] == first and result.members[1] == second
+        and first.grid == first_grid and second.grid == second_grid and result.output == output
+        and result.optional == null and source.next == null
+        and first.value == 33 and first.visits == 7 and second_grid[1][1] == 34
+        and first_grid[1][1] == 4 and source_grid[0][0] == 3
+        and output[0][0] == 33 and output[0][1] == 2
+        and output[1][0] == 3 and output[1][1] == 4;
+    free result, members, first, second, source, first_grid, second_grid, source_grid, output;
+    return ok ? 0 : 1;
+}

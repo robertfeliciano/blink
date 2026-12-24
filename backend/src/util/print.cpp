@@ -286,6 +286,12 @@ struct ExpToStringVisitor {
     std::string operator()(const ETupleProj& e) const {
         return expToString(*e.tuple) + "[" + std::to_string(e.index) + "]";
     }
+    std::string operator()(const EGpuBuiltin& e) const {
+        if (e.kind == GpuBuiltin::WarpSize)
+            return "warpSize";
+        const char* names[] = {"threadIdx", "blockIdx", "blockDim", "gridDim"};
+        return std::string(names[static_cast<unsigned>(e.kind)]) + "." + "xyz"[e.axis];
+    }
     std::string operator()(const EConditional& e) const {
         auto branchToString = [](const std::vector<std::shared_ptr<Stmt>>& prelude, const Exp& value) {
             std::string res;
@@ -309,10 +315,7 @@ struct StmtToStringVisitor {
     std::string operator()(const Assn& s) const {
         return indent(indentLevel) + expToString(*s.lhs) + " = " + expToString(*s.rhs) + ";";
     }
-    std::string operator()(const VDecl& s) const {
-        return indent(indentLevel) + (s.is_const ? "const " : "let ") + s.id + ": " + tyToString(s.ty) + " = " +
-               expToString(*s.init) + ";";
-    }
+    std::string operator()(const VDecl& s) const { return indent(indentLevel) + vdeclToString(s); }
     std::string operator()(const Ret& s) const {
         if (s.value.has_value())
             return indent(indentLevel) + "return " + expToString(*s.value.value()) + ";";
@@ -335,6 +338,16 @@ struct StmtToStringVisitor {
             if (i)
                 out += ", ";
             out += expToString(*s.args[i]);
+        }
+        return out + ");";
+    }
+    std::string operator()(const GpuLaunch& s) const {
+        std::string out = indent(indentLevel) + s.kernel + "<<<" + expToString(*s.grid.input) + ", " +
+                          expToString(*s.block.input) + ">>>(";
+        for (size_t i = 0; i < s.args.size(); ++i) {
+            if (i)
+                out += ", ";
+            out += expToString(*s.args[i].expression);
         }
         return out + ");";
     }
@@ -439,7 +452,10 @@ std::string cdeclToString(const CDecl& c) {
         for (auto& pre : fld.prelude) {
             oss << indent(1) << stmtToString(*pre, 1) << "\n";
         }
-        oss << indent(1) << fld.fieldName << ": " << tyToString(fld.ftyp) << " = " << expToString(*fld.init) << ";\n";
+        oss << indent(1) << fld.fieldName << ": " << tyToString(fld.ftyp);
+        if (fld.init)
+            oss << " = " << expToString(*fld.init);
+        oss << ";\n";
     }
 
     oss << "};";
@@ -449,7 +465,7 @@ std::string cdeclToString(const CDecl& c) {
 std::string programToString(const Program& prog) {
     std::ostringstream oss;
     for (const auto& g : prog.globals) {
-        oss << gdeclToString(g) << "\n\n";
+        oss << vdeclToString(g) << "\n\n";
     }
     for (const auto& interface : prog.interfaces) {
         oss << "interface " << interface.iname << " {\n";
@@ -472,7 +488,10 @@ std::string programToString(const Program& prog) {
     return oss.str();
 }
 
-std::string gdeclToString(const GDecl& g) {
-    return std::string(g.gconst ? "const " : "let ") + g.gname + ": " + tyToString(g.gtyp) + " = " +
-           expToString(*g.ginit) + ";";
+std::string vdeclToString(const VDecl& declaration) {
+    const std::string binding = declaration.id + ": " + tyToString(declaration.ty);
+    if (std::holds_alternative<BlockShared>(declaration.storage))
+        return "shared " + binding + ";";
+    return (declaration.is_const ? "const " : "let ") + binding + " = " +
+           expToString(*std::get<std::unique_ptr<Exp>>(declaration.storage)) + ";";
 }

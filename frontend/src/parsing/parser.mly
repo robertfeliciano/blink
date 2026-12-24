@@ -71,6 +71,7 @@ let loc (startpos:Lexing.position) (endpos:Lexing.position) (elt:'a) : 'a node =
 %token LET       /* let */
 %token NEW       /* new */
 %token CONST     /* const */
+%token SHARED    /* shared */
 %token TYPE      /* type */
 %token TVOID     /* void */
 /* integer tokens */
@@ -104,8 +105,7 @@ let loc (startpos:Lexing.position) (endpos:Lexing.position) (elt:'a) : 'a node =
 %token TRUE      /* true */
 %token FALSE     /* false */
 // %token WHERE     /* where */
-%token IMPORT EXPORT FROM
-// %token ENABLE    /* enable */
+%token IMPORT EXPORT FROM ENABLE
 %token INTERFACE
 %token CLASS     /* class */
 %token FREE       /* free */
@@ -206,11 +206,16 @@ import_names:
   | name=IDENT COMMA rest=import_names
       { (loc $startpos(name) $endpos(name) name) :: rest }
 
+directive:
+  | import=import_decl { { elt = Import import.elt; loc = import.loc } }
+  | ENABLE target=IDENT SEMI
+      { match target with
+        | "cuda" -> loc $startpos $endpos Enable_cuda
+        | _ -> raise (Unknown_enable_target (loc $startpos(target) $endpos(target) target)) }
+
 program:
-  | imports=list(import_decl) decls=list(tdecl) EOF
-      {
-        Prog (imports, decls)
-      }
+  | directives=list(directive) decls=list(tdecl) EOF
+      { Prog (directives, decls) }
 
 (* -----------------------
    Function, Prototype, & Class decls
@@ -226,7 +231,19 @@ annotation:
       }
 
 annotation_args:
-  | LPAREN l=separated_list(COMMA, exp) RPAREN { l }
+  | LPAREN l=separated_list(COMMA, exp) RPAREN { Positional_args l }
+  | LPAREN l=separated_nonempty_list(COMMA, transfer_list) RPAREN { Transfer_args l }
+
+transfer_list:
+  | name=transfer_key EQUAL LBRACKET params=separated_list(COMMA, transfer_parameter) RBRACKET
+      { (name, params) }
+
+transfer_key:
+  | IN { loc $startpos $endpos "in" }
+  | name=IDENT { loc $startpos $endpos name }
+
+transfer_parameter:
+  | name=IDENT { loc $startpos $endpos name }
 
 fdecl_list:
   | /* empty */ { [] }
@@ -277,7 +294,7 @@ field_list:
   | hd=field tl=field_list { hd :: tl }
 
 field:
-  | v=vdecl SEMI
+  | v=ordinary_vdecl SEMI
     { (loc $startpos $endpos v )}
 
 (* -----------------------
@@ -494,10 +511,15 @@ lhs:
    ----------------------- *)
 gdecl:
   | v=vdecl SEMI
-      { let gname, gtyp, ginit, gconst = v in
-        loc $startpos $endpos { gname; gtyp; ginit; gconst } }
+      { loc $startpos $endpos v }
 
 vdecl:
+  | v=ordinary_vdecl { Ordinary v }
+  | SHARED id=IDENT COLON t=ty
+      { Block_shared (loc $startpos(id) $endpos(id) id,
+                      loc $startpos(t) $endpos(t) t) }
+
+ordinary_vdecl:
   | LET id=IDENT t=ty_spec? EQUAL init=exp
       { (id, t, Some init, false) }
   | LET id=IDENT t=ty_spec?

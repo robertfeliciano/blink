@@ -9,6 +9,7 @@ open Desugar_lambdas
 (* open Desugar_lambdas *)
 open Conversions
 module Typed = Typing.Typed_ast
+module Gpu = Util.Gpu
 
 let desugar_proto (pn : Typed.proto) : proto =
   {
@@ -20,8 +21,15 @@ let desugar_proto (pn : Typed.proto) : proto =
 
 let desugar_fn (fn : Typed.fdecl) : fdecl =
   let body = desugar_block fn.body in
+  let annotations = List.map desugar_annotation fn.annotations in
+  let annotations =
+    match fn.execution_space with
+    | Gpu.Host -> annotations
+    | Device _ -> "device" :: annotations
+    | Global _ -> "global" :: annotations
+  in
   {
-    annotations = List.map desugar_annotation fn.annotations;
+    annotations;
     frtyp = convert_ret_ty fn.frtyp;
     fname = fn.fname;
     args = List.map (fun (t, i) -> (convert_ty t, i)) fn.args;
@@ -62,11 +70,11 @@ let lower_interface_signature structs (p : proto) =
   let frtyp, ret_structs = transform_ret_ty p.frtyp structs in
   (add_cdecls ret_structs structs, { p with args; frtyp })
 
-let desugar_global (gn : Typed.gdecl) : gdecl =
-  let prelude, ginit = desugar_exp gn.ginit in
+let desugar_global declaration =
+  let prelude, declaration = desugar_vdecl declaration in
   if prelude <> [] then
     desugar_error "Global initializer requires runtime code.";
-  { gname = gn.gname; gtyp = convert_ty gn.gtyp; ginit; gconst = gn.gconst }
+  declaration
 
 (* Field defaults run when an object is constructed. Use the same declaration
    lowering as locals so tuple elements containing closures get their runtime
@@ -80,11 +88,13 @@ let lower_class_fields structs classes =
             let name = gensym "field_default" in
             let structs, lifted, prelude =
               lift_lambda_from_block structs []
-                (field.prelude @ [ Decl (name, field.ftyp, field.init, true) ])
+                (field.prelude
+                @ [ local_decl (name, field.ftyp, Option.get field.init, true) ]
+                )
             in
             let ty = fst (transform_ty field.ftyp structs) in
             ( (structs, functions @ lifted),
-              { field with ftyp = ty; prelude; init = Id (name, ty) } ))
+              { field with ftyp = ty; prelude; init = Some (Id (name, ty)) } ))
           (structs, functions) c.fields
       in
       let c = { c with fields } in
@@ -92,31 +102,87 @@ let lower_class_fields structs classes =
         functions ))
     (structs, []) classes
 
-let desugar_program (prog : Typed.program) : program =
-  let (Prog (optimization_level, fns, cns, pns, gds, interfaces)) = prog in
-  let gpu_annotation =
-    List.find_map
-      (fun (fn : Typed.fdecl) ->
-        match fn.execution_space with
-        | Util.Gpu.Host -> None
-        | Util.Gpu.Device loc | Util.Gpu.Global loc -> Some loc)
-      fns
+let gpu_annotation_location (Typed.Prog (_, fns, _, _, _, _)) =
+  List.find_map
+    (fun (fn : Typed.fdecl) ->
+      match fn.execution_space with
+      | Gpu.Host -> None
+      | Device loc | Global loc -> Some loc)
+    fns
+
+let is_shared_global (_, _, storage, _) =
+  match storage with Gpu.Block_shared -> true | Initialized _ -> false
+
+let has_gpu_declarations (Typed.Prog (_, _, _, _, globals, _) as prog) =
+  Option.is_some (gpu_annotation_location prog)
+  || List.exists is_shared_global globals
+
+let has_host_main (Typed.Prog (_, fns, _, _, _, _)) =
+  List.exists
+    (fun (fn : Typed.fdecl) ->
+      fn.fname = "main" && not (Gpu.is_device_code fn.execution_space))
+    fns
+
+let gpu_compilation_error ~cuda_enabled prog =
+  if cuda_enabled then None
+  else
+    Option.map
+      (fun loc ->
+        Util.Range.string_of_range loc
+        ^ ": GPU annotations require 'enable cuda;'.")
+      (gpu_annotation_location prog)
+
+let desugar_program ?(cuda_enabled = false) ?(host = false)
+    (prog : Typed.program) : program =
+  Option.iter desugar_error (gpu_compilation_error ~cuda_enabled prog);
+  let (Typed.Prog (optimization_level, fns, cns, pns, gds, interfaces)) =
+    prog
   in
-  Option.iter
-    (fun loc ->
-      desugar_error
-        (Util.Range.string_of_range loc
-        ^ ": Use -check-only to check GPU programs."))
-    gpu_annotation;
+  let is_device (fn : Typed.fdecl) = Gpu.is_device_code fn.execution_space in
+  let device_image = (not host) && has_gpu_declarations prog in
+  let gds = List.filter (fun g -> is_shared_global g = device_image) gds in
+  let fns, cns, pns, gds, interfaces =
+    if host then
+      (List.filter (fun fn -> not (is_device fn)) fns, cns, pns, gds, interfaces)
+    else if device_image then (List.filter is_device fns, cns, [], gds, [])
+    else (fns, cns, pns, gds, interfaces)
+  in
   let desugared_fns = List.map desugar_fn fns in
   let desugared_protos = List.map desugar_proto pns in
   let interfaces = List.map lower_interface interfaces in
-  let lower_class (c : Typed.cdecl) =
-    desugar_class ~impls:(impls_for_class interfaces c) c
+  let structs, field_functions, initial_fn_list =
+    if device_image then (
+      let class_defs = Hashtbl.create (List.length cns) in
+      List.iter (fun (c : Typed.cdecl) -> Hashtbl.add class_defs c.cname c) cns;
+      let layouts = Hashtbl.create 8 in
+      let rec include_type = function
+        | Typed.TRef (RClass name) when not (Hashtbl.mem layouts name) ->
+            let c = Hashtbl.find class_defs name in
+            Hashtbl.add layouts name (desugar_class_layout c);
+            List.iter
+              (fun (field : Typed.field) -> include_type field.ftyp)
+              c.fields
+        | Typed.TRef (RArray (element, _)) -> include_type element
+        | _ -> ()
+      in
+      List.iter
+        (fun (fn : Typed.fdecl) ->
+          List.iter (fun (ty, _) -> include_type ty) fn.args)
+        fns;
+      let layouts =
+        List.filter_map
+          (fun (c : Typed.cdecl) -> Hashtbl.find_opt layouts c.cname)
+          cns
+      in
+      (layouts, [], desugared_fns))
+    else
+      let lower_class (c : Typed.cdecl) =
+        desugar_class ~impls:(impls_for_class interfaces c) c
+      in
+      let extracted_methods, structs = List.split (List.map lower_class cns) in
+      let structs, field_functions = lower_class_fields structs structs in
+      (structs, field_functions, List.flatten extracted_methods @ desugared_fns)
   in
-  let extracted_methods, structs = List.split (List.map lower_class cns) in
-  let structs, field_functions = lower_class_fields structs structs in
-  let initial_fn_list = List.flatten extracted_methods @ desugared_fns in
   (* thread struct list and accumalte lifted functions while updating 
     fdecl body
     *)
@@ -163,8 +229,9 @@ let desugar_program (prog : Typed.program) : program =
       List.map desugar_global gds,
       interfaces )
 
-let desugar_prog (prog : Typed.program) : (program, Core.Error.t) result =
-  try Ok (desugar_program prog)
+let desugar_prog ?cuda_enabled ?host (prog : Typed.program) :
+    (program, Core.Error.t) result =
+  try Ok (desugar_program ?cuda_enabled ?host prog)
   with DesugarError msg ->
     let err = Fmt.str "Error: %s" msg in
     Error (Core.Error.of_string err)

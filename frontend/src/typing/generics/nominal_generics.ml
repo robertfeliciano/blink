@@ -305,7 +305,7 @@ let normalize_function state fn =
     raise New_instances);
   fn
 
-let prepare state (Prog (imports, declarations)) =
+let prepare state (Prog (directives, declarations)) =
   (* Concrete applications inside unused nominal bounds still have obligations. *)
   List.iter
     (fun (_, owner) ->
@@ -350,19 +350,12 @@ let prepare state (Prog (imports, declarations)) =
           | Prototype pn ->
               Some (Prototype (map_proto_types (normalize state) pn))
           | Global gn ->
+              let ty = normalize state in
               Some
                 (Global
                    {
                      gn with
-                     elt =
-                       {
-                         gn.elt with
-                         gtyp = Option.map (normalize state) gn.elt.gtyp;
-                         ginit =
-                           Option.map
-                             (map_exp_types (normalize state))
-                             gn.elt.ginit;
-                       };
+                     elt = map_variable_decl ty (map_exp_types ty) gn.elt;
                    })
           | Interface i when i.elt.iparams <> [] -> None
           | Interface i ->
@@ -384,7 +377,7 @@ let prepare state (Prog (imports, declarations)) =
         })
       state.ordered
   in
-  Prog (imports, declarations @ instances)
+  Prog (directives, declarations @ instances)
 
 let check_constraints ~convert_ty ~implements state =
   List.iter

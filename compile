@@ -4,11 +4,13 @@ set -o pipefail
 FILENAME=""
 OPT_LEVEL="-O0"
 OPT_LEVEL_SET=false
-MODULE_OPTIONS=()
-BLINK_BIN="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/blink"
+BLINK_OPTIONS=()
+BLINK_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+BLINK_BIN="$BLINK_ROOT/blink"
 LLVM_LL="new_output.ll"
 LLVM_S="new_output.s"
 LLVM_O="new_output.o"
+CUDA_PTX="new_output.ptx"
 
 parse_args() {
     local arg
@@ -21,7 +23,15 @@ parse_args() {
                     printf "Error: %s requires a directory argument\n" "$arg" >&2
                     return 1
                 fi
-                MODULE_OPTIONS+=("$arg" "$1")
+                BLINK_OPTIONS+=("$arg" "$1")
+                shift
+                ;;
+            --cuda-arch)
+                if [[ $# -eq 0 || "$1" == -* ]]; then
+                    printf "Error: %s requires a GPU architecture\n" "$arg" >&2
+                    return 1
+                fi
+                BLINK_OPTIONS+=("$arg" "$1")
                 shift
                 ;;
             -O0|-O1|-O2|-O3)
@@ -68,12 +78,10 @@ sanitize_filename() {
 run_blink() {
     local fn; fn="$1"
     local optimization_level; optimization_level="$2"
-    if ! "$BLINK_BIN" "$optimization_level" "${MODULE_OPTIONS[@]}" "$fn"; then
+    # Select the link path using only artifacts from this compilation.
+    rm -f -- "$LLVM_LL" "$CUDA_PTX" || return 1
+    if ! "$BLINK_BIN" "$optimization_level" "${BLINK_OPTIONS[@]}" "$fn"; then
         printf "Error: blink failed\n" >&2
-        return 1
-    fi
-    if [[ ! -s "$LLVM_LL" ]]; then
-        printf "Error: %s not created or empty\n" "$LLVM_LL" >&2
         return 1
     fi
 }
@@ -90,7 +98,17 @@ compile_ll_to_s() {
 }
 
 compile_s_to_o() {
-    if ! clang "$LLVM_S" -o "$LLVM_O" -lm; then
+    local link_args=()
+    if [[ -s "$CUDA_PTX" ]]; then
+        local cuda_root="${CUDA_HOME:-/usr/local/cuda}"
+        if [[ ! -r "$cuda_root/include/cuda.h" ]]; then
+            printf 'Error: CUDA headers not found in %s/include. Set CUDA_HOME to the CUDA Toolkit directory.\n' "$cuda_root" >&2
+            return 1
+        fi
+        link_args+=("$BLINK_ROOT/runtime/cuda_launch.c" -I"$cuda_root/include"
+                    -L"$cuda_root/lib64/stubs" -lcuda)
+    fi
+    if ! clang "$LLVM_S" "${link_args[@]}" -o "$LLVM_O" -lm; then
         printf "Error: clang failed\n" >&2
         return 1
     fi
@@ -110,6 +128,15 @@ main() {
     fi
 
     if ! run_blink "$FILENAME" "$OPT_LEVEL"; then
+        return 1
+    fi
+
+    if [[ ! -s "$LLVM_LL" ]]; then
+        if [[ -s "$CUDA_PTX" ]]; then
+            printf "Build completed: %s\n" "$CUDA_PTX"
+            return $?
+        fi
+        printf "Error: %s not created or empty\n" "$LLVM_LL" >&2
         return 1
     fi
 

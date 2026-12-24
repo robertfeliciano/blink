@@ -159,9 +159,17 @@ struct ETupleProj {
     Ty                   ty;
 };
 
+enum class GpuBuiltin { ThreadIndex, BlockIndex, BlockDimensions, GridDimensions, WarpSize };
+
+struct EGpuBuiltin {
+    GpuBuiltin kind;
+    unsigned   axis;
+    Ty         ty;
+};
+
 using ExpVariant =
     std::variant<EBool, EInt, EFloat, EStr, EId, ECall, EBop, EUop, EIndex, EArray, ECast, EProj, EObjInit, ENull,
-                 EConditional, EInterfaceCast, EInterfaceCall, EInterfaceProj, ETuple, ETupleProj>;
+                 EConditional, EInterfaceCast, EInterfaceCall, EInterfaceProj, ETuple, ETupleProj, EGpuBuiltin>;
 
 struct Exp {
     ExpVariant val;
