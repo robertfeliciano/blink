@@ -191,11 +191,16 @@ let rec show_exp ?(lvl = 0) = function
         (show_ty ty)
 
 (* Declarations *)
-and show_vdecl ?(lvl = 0) (id, ty, e, is_const) =
+and show_vdecl ?(lvl = 0) (id, ty, storage, is_const) =
+  let init =
+    match storage with
+    | Util.Gpu.Initialized e -> show_exp ~lvl:(lvl + 1) e
+    | Block_shared -> "<block shared>"
+  in
   Printf.sprintf "%sDecl{id=%s; ty=%s; const=%b;\n%sinit=%s}" (indent lvl) id
     (show_ty ty) is_const
     (indent (lvl + 1))
-    (show_exp ~lvl:(lvl + 1) e)
+    init
 
 (* Statements *)
 and show_stmt ?(lvl = 0) = function
@@ -211,8 +216,6 @@ and show_stmt ?(lvl = 0) = function
         (show_ty t)
   | Destructure vs -> String.concat "; " (List.map (show_vdecl ~lvl) vs)
   | Decl v -> show_vdecl ~lvl v
-  | SharedDecl (name, ty, _) ->
-      Printf.sprintf "%sSharedDecl(%s: %s)" (indent lvl) name (show_ty ty)
   | Ret eo ->
       let e_s =
         match eo with None -> "None" | Some e -> show_exp ~lvl:(lvl + 1) e
@@ -385,9 +388,12 @@ let show_typed_program
   let globals_s =
     String.concat "\n"
       (List.map
-         (fun { gname; gtyp; ginit; gconst } ->
-           Printf.sprintf "global %s: %s = %s (const=%b)" gname (show_ty gtyp)
-             (show_exp ginit) gconst)
+         (function
+           | name, ty, Util.Gpu.Initialized init, const ->
+               Printf.sprintf "global %s: %s = %s (const=%b)" name (show_ty ty)
+                 (show_exp init) const
+           | name, ty, Block_shared, _ ->
+               Printf.sprintf "global shared %s: %s" name (show_ty ty))
          gds)
   in
   let cns_s = String.concat "\n" (List.map (show_cdecl ~lvl:1) cns) in

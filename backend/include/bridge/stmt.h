@@ -20,17 +20,13 @@ struct Assn {
     Ty                   ty;
 };
 
-struct VDecl {
-    std::string          id;
-    Ty                   ty;
-    std::unique_ptr<Exp> init;
-    bool                 is_const;
-};
+struct BlockShared {};
 
-struct SharedDecl {
-    std::string id;
-    Ty          ty;
-    std::string location;
+struct VDecl {
+    std::string                                     id;
+    Ty                                              ty;
+    std::variant<std::unique_ptr<Exp>, BlockShared> storage;
+    bool                                            is_const;
 };
 
 struct Ret {
@@ -93,11 +89,12 @@ struct GpuLaunch {
     std::vector<GpuLaunchArgument> args;
 };
 
-using StmtVariant =
-    std::variant<Assn, VDecl, Ret, SCall, If, While, Free, Break, Continue, InterfaceSCall, GpuLaunch, SharedDecl>;
+using StmtVariant = std::variant<Assn, VDecl, Ret, SCall, If, While, Free, Break, Continue, InterfaceSCall, GpuLaunch>;
 
 struct Stmt {
     StmtVariant val;
 };
+
+VDecl convert_vdecl(value v);
 
 Stmt convert_stmt(value v);

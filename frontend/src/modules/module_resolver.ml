@@ -31,7 +31,7 @@ let declaration_info = function
   | Prototype pn -> (pn.elt.fname, Function_kind, pn.elt.annotations)
   | Class cn -> (cn.elt.cname, Class_kind, cn.elt.annotations)
   | Interface value -> (value.elt.iname, Interface_kind, [])
-  | Global gn -> (gn.elt.gname, Global_kind, [])
+  | Global gn -> (variable_name gn.elt, Global_kind, [])
   | TypeAlias alias -> (alias.elt.aname.elt, Alias_kind, [])
 
 let make_scope entry source =
@@ -337,12 +337,10 @@ let resolve graph : (program, diagnostic) result =
                     List.fold_left
                       (fun locals name -> bind name locals name.elt)
                       locals (pattern_bindings p) )
-              | Decl ((name, _, _, _) as declaration) ->
-                  ( Decl (vdecl implicit locals declaration),
+              | Decl declaration ->
+                  let name = variable_name declaration in
+                  ( Decl (map_variable_decl ty recurse declaration),
                     bind node locals name )
-              | SharedDecl (name, t) ->
-                  ( SharedDecl (name, { t with elt = ty t.elt }),
-                    bind name locals name.elt )
               | Assn (left, op, right) ->
                   (Assn (recurse left, op, recurse right), locals)
               | Ret value -> (Ret (Option.map recurse value), locals)
@@ -429,20 +427,17 @@ let resolve graph : (program, diagnostic) result =
                       };
                   }
             | Global value ->
-                Global
-                  {
-                    value with
-                    elt =
-                      {
-                        value.elt with
-                        gname = identity;
-                        gtyp = Option.map ty value.elt.gtyp;
-                        ginit =
-                          Option.map
-                            (exp Names.empty Names.empty)
-                            value.elt.ginit;
-                      };
-                  }
+                let declaration =
+                  map_variable_decl ty (exp Names.empty Names.empty) value.elt
+                in
+                let elt =
+                  match declaration with
+                  | Ordinary (_, annotation, init, const) ->
+                      Ordinary (identity, annotation, init, const)
+                  | Block_shared (name, annotation) ->
+                      Block_shared ({ name with elt = identity }, annotation)
+                in
+                Global { value with elt }
             | Function value ->
                 Function (fn Names.empty Names.empty identity value)
             | Prototype value ->

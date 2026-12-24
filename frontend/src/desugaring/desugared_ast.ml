@@ -72,7 +72,7 @@ type exp =
   | TupleProj of exp * int * ty
   | Gpu_builtin of Util.Gpu.builtin * ty
 
-and vdecl = id * ty * exp * bool
+and vdecl = id * ty * exp Util.Gpu.storage * bool
 
 and stmt =
   | Assn of exp * exp * ty
@@ -91,7 +91,6 @@ and stmt =
       * launch_dimensions
       * launch_dimensions
       * (exp * ty * Util.Gpu.buffer_transfer option) list
-  | SharedDecl of id * ty * string
 
 and launch_dimensions = exp * launch_axis list
 
@@ -136,16 +135,17 @@ type cdecl = {
   impls : impl list;
 }
 
-type gdecl = { gname : id; gtyp : ty; ginit : exp; gconst : bool }
-
 type program =
   | Prog of
       Util.Optimization_level.t
       * fdecl list
       * cdecl list
       * proto list
-      * gdecl list
+      * vdecl list
       * idecl list
+
+let local_decl (name, ty, init, const) =
+  Decl (name, ty, Util.Gpu.Initialized init, const)
 [@@boxed]
 
 external convert_caml_ast : program -> unit = "convert_caml_ast"

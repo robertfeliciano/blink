@@ -1,0 +1,25 @@
+import shared_state as state;
+
+type Output = [u32; 2];
+
+@C fun puts(text: string) => i32;
+
+@global(out=[out])
+fun fill(out: Output) {
+    let thread = threadIdx.x;
+    state.tile[thread] = blockIdx.x * blockDim.x + thread;
+    sync();
+
+    if thread == 0 {
+        out[blockIdx.x] = state.read_last();
+    }
+}
+
+fun main() => i32 {
+    let out: Output;
+    fill<<<2, 64>>>(out);
+    if out[0] != 63 or out[1] != 127 {
+        return 1;
+    }
+    return puts("Blink CUDA module shared memory passed") < 0 ? 1 : 0;
+}

@@ -68,6 +68,9 @@ let invalid_programs =
     ("shared declarations need a type", "@global fun kernel() { shared tile; }");
     ( "shared declarations have no initializer",
       "@global fun kernel() { shared tile: i32 = 1; }" );
+    ("module shared declarations have no initializer", "shared tile: i32 = 1;");
+    ( "shared declarations are allowed in module and function scope",
+      "class Box { shared tile: i32; }" );
     ( "transfer lists take parameter names",
       "@global(in=[data[0]]) fun kernel(data: [u32; 4]) {}" );
     ( "bracketed function type",
@@ -88,19 +91,29 @@ let test_sync_call _ =
 
 let test_shared_declaration _ =
   let program =
-    parse_exn "@global fun kernel() {\n  shared tile: [f32; 4];\n}"
+    parse_exn
+      "@global fun kernel() {\n\
+      \  shared tile: [f32; 4];\n\
+       }\n\
+       export shared module_tile: [f32; 4];"
   in
   match partition_declarations program with
   | ( [
         {
-          elt = { body = [ { elt = SharedDecl (name, annotation); loc } ]; _ };
+          elt =
+            {
+              body = [ { elt = Decl (Block_shared (name, annotation)); loc } ];
+              _;
+            };
           _;
         };
       ],
       [],
       [],
-      [] ) ->
+      [ { elt = Block_shared (module_name, module_type); _ } ] ) ->
       assert_equal "tile" name.elt;
+      assert_equal "module_tile" module_name.elt;
+      assert_equal annotation.elt module_type.elt;
       assert_equal (TRef (RArray (TFloat Tf32, Z.of_int 4))) annotation.elt;
       let _, (statement_line, statement_column), _ = loc in
       let _, (name_line, name_column), _ = name.loc in
@@ -132,18 +145,22 @@ let test_global_declarations _ =
      fun main() => i32 { return count; }"
   in
   match partition_declarations (parse_exn source) with
-  | [ _ ], [], [], [ count; limit; enabled ] ->
-      assert_equal "count" count.elt.gname;
-      assert_equal None count.elt.gtyp;
-      assert_bool "let is mutable" (not count.elt.gconst);
-      (match count.elt.ginit with
-      | Some { elt = Int value; _ } -> assert_equal (Z.of_int 40) value
-      | _ -> assert_failure "global initializer was lost");
-      assert_equal "limit" limit.elt.gname;
-      assert_equal (Some (TInt (TSigned Ti32))) limit.elt.gtyp;
-      assert_bool "const is immutable" limit.elt.gconst;
-      assert_equal None enabled.elt.ginit;
-      let _, (line, _), _ = limit.loc in
+  | ( [ _ ],
+      [],
+      [],
+      [
+        {
+          elt = Ordinary ("count", None, Some { elt = Int value; _ }, false);
+          _;
+        };
+        {
+          elt = Ordinary ("limit", Some (TInt (TSigned Ti32)), Some _, true);
+          loc;
+        };
+        { elt = Ordinary ("enabled", Some TBool, None, false); _ };
+      ] ) ->
+      assert_equal (Z.of_int 40) value;
+      let _, (line, _), _ = loc in
       assert_equal 2 line
   | _ -> assert_failure "expected global declarations in their own partition"
 
@@ -308,8 +325,8 @@ let test_generic_declarations _ =
           assert_bool "bound range preserved" (loc <> Util.Range.norange)
       | _ -> assert_failure "expected a located interface bound");
       match (fn.elt.args, fn.elt.body) with
-      | [ (TParam p, _) ], { elt = Decl (_, Some (TParam local), _, _); _ } :: _
-        ->
+      | ( [ (TParam p, _) ],
+          { elt = Decl (Ordinary (_, Some (TParam local), _, _)); _ } :: _ ) ->
           assert_equal "U" p.elt;
           assert_equal "U" local.elt;
           assert_bool "parameter range preserved" (p.loc <> Util.Range.norange)
@@ -349,7 +366,9 @@ let test_kernel_launch_forms _ =
    { elt = SLaunch launch; loc = statement_loc };
    {
      elt =
-       Decl ("result", _, Some { elt = Launch init; loc = expression_loc }, _);
+       Decl
+         (Ordinary
+            ("result", _, Some { elt = Launch init; loc = expression_loc }, _));
      _;
    };
   ] ->
@@ -392,9 +411,9 @@ fun main() {
   in
   match List.map (fun node -> node.elt) (List.hd fns).elt.body with
   | [
-   Decl ("shifted", _, Some { elt = Bop (Ashr, _, _); _ }, _);
-   Decl ("comparison", _, _, _);
-   Decl ("box", Some (TRef (RGeneric _)), _, _);
+   Decl (Ordinary ("shifted", _, Some { elt = Bop (Ashr, _, _); _ }, _));
+   Decl (Ordinary ("comparison", _, _, _));
+   Decl (Ordinary ("box", Some (TRef (RGeneric _)), _, _));
    SLaunch launch;
    Ret (Some { elt = Bop (Add, _, { elt = Bop (Mul, callee, _); _ }); _ });
   ] -> (

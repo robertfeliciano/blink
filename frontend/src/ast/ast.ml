@@ -136,13 +136,13 @@ and launch = {
   arguments : exp node list;
 }
 
-and vdecl = id * ty option * exp node option * bool
+and ordinary_vdecl = id * ty option * exp node option * bool
+and vdecl = Ordinary of ordinary_vdecl | Block_shared of id node * ty node
 
 and stmt =
   | Destructure of pattern node * ty option * exp node * bool
   | Assn of exp node * aop * exp node
-  | Decl of vdecl (* includes whether it was declared as constant or not *)
-  | SharedDecl of id node * ty node
+  | Decl of vdecl
   | Ret of exp node option
   | SCall of exp node * exp node list
   | SLaunch of launch
@@ -168,12 +168,15 @@ let map_launch f { callee; configuration; arguments } =
     arguments = List.map f arguments;
   }
 
-type gdecl = {
-  gname : id;
-  gtyp : ty option;
-  ginit : exp node option;
-  gconst : bool;
-}
+let variable_name = function
+  | Ordinary (name, _, _, _) -> name
+  | Block_shared (name, _) -> name.elt
+
+let map_variable_decl ty exp = function
+  | Ordinary (name, annotation, init, const) ->
+      Ordinary (name, Option.map ty annotation, Option.map exp init, const)
+  | Block_shared (name, annotation) ->
+      Block_shared (name, { annotation with elt = ty annotation.elt })
 
 type annotation_args =
   | Positional_args of exp node list
@@ -216,7 +219,7 @@ type cdecl = {
   annotations : annotation list;
   cname : id;
   impls : ty node list;
-  fields : vdecl node list;
+  fields : ordinary_vdecl node list;
   methods : fdecl node list;
 }
 
@@ -249,7 +252,7 @@ type top_level_decl =
   | Class of cdecl node
   | Prototype of proto node
   | Interface of idecl node
-  | Global of gdecl node
+  | Global of vdecl node
   | TypeAlias of alias_decl node
 
 type top_level = { declaration : top_level_decl; export_loc : Range.t option }
@@ -312,9 +315,7 @@ let type_mappers ty =
       match sn.elt with
       | Destructure (p, t, e, const) ->
           Destructure (p, Option.map ty t, exp e, const)
-      | Decl (i, t, e, const) ->
-          Decl (i, Option.map ty t, Option.map exp e, const)
-      | SharedDecl (name, t) -> SharedDecl (name, { t with elt = ty t.elt })
+      | Decl declaration -> Decl (map_variable_decl ty exp declaration)
       | Assn (e1, op, e2) -> Assn (exp e1, op, exp e2)
       | Ret e -> Ret (Option.map exp e)
       | SCall (f, es) -> SCall (exp f, List.map exp es)
@@ -644,6 +645,12 @@ and show_vdecl ?(lvl = 0) (id, ty_opt, exp_opt, is_const) =
     (if Option.is_some exp_opt then show_node show_exp (Option.get exp_opt)
      else "<default>")
 
+and show_variable_decl ~lvl = function
+  | Ordinary declaration -> show_vdecl ~lvl declaration
+  | Block_shared (name, ty) ->
+      Printf.sprintf "%sDecl(shared %s: %s)" (indent lvl) name.elt
+        (show_ty ty.elt)
+
 (* Statements *)
 
 and show_stmt ?(lvl = 0) = function
@@ -662,10 +669,7 @@ and show_stmt ?(lvl = 0) = function
         | PTuple ps -> "(" ^ String.concat ", " (List.map pattern ps) ^ ")"
       in
       show_vdecl ~lvl (pattern p, t, Some e, const)
-  | Decl v -> show_vdecl ~lvl v
-  | SharedDecl (name, t) ->
-      Printf.sprintf "%sSharedDecl(%s: %s)" (indent lvl) name.elt
-        (show_ty t.elt)
+  | Decl v -> show_variable_decl ~lvl v
   | Ret exp_opt ->
       let e_s =
         match exp_opt with Some e -> show_node show_exp e | None -> "None"
@@ -870,8 +874,7 @@ let show_top_level { elt = { declaration; export_loc }; _ } =
                value.elt.fields
             @ List.map show_proto value.elt.protos)
         ^ " }"
-    | Global { elt = { gname; gtyp; ginit; gconst }; _ } ->
-        show_vdecl ~lvl:1 (gname, gtyp, ginit, gconst)
+    | Global declaration -> show_variable_decl ~lvl:1 declaration.elt
   in
   prefix ^ declaration
 

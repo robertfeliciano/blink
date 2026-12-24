@@ -19,7 +19,6 @@ class StmtToLLVisitor {
 
     llvm::Value* operator()(const Assn& s);
     llvm::Value* operator()(const VDecl& s);
-    llvm::Value* operator()(const SharedDecl& s);
     llvm::Value* operator()(const Ret& s);
     llvm::Value* operator()(const SCall& s);
     llvm::Value* operator()(const If& s);

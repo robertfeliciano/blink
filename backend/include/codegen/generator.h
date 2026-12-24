@@ -87,7 +87,7 @@ struct Generator {
 
     void codegenCDecl(const CDecl& d) { return declVisitor.codegenCDecl(d); }
 
-    void codegenGDecl(const GDecl& d) { return declVisitor.codegenGDecl(d); }
+    llvm::GlobalVariable* allocateBlockShared(const Ty& ty, const llvm::Twine& name);
 
     const Ty& getExpTy(const Exp& e) { return expVisitor.getExpTy(e); }
 

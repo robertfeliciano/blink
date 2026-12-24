@@ -422,6 +422,61 @@ let cuda_shared_memory_test =
       assert_contains ~substring:"call void @blink_cuda_launch_buffers"
         (Core.In_channel.read_all "new_output.ll"))
 
+let cuda_module_shared_tests =
+  let read_example filename =
+    Core.In_channel.read_all
+      (executable_path ("../../../../examples/cu/" ^ filename))
+  in
+  let shared_state = read_example "shared_state.bl" in
+  let compiles optimization =
+    "module and helper use one shared symbol " ^ optimization >:: fun context ->
+    in_temp_dir ~prefix:"blink-cuda-module-shared" context (fun () ->
+        write_sources (Sys.getcwd ())
+          [
+            ("shared_state.bl", shared_state);
+            ("main.bl", read_example "module_shared.bl");
+          ];
+        assert_success_silently "compile module-scoped CUDA shared storage"
+          (command ~options:[ "--cuda"; optimization ] "main.bl");
+        let ptx = Core.In_channel.read_all "new_output.ptx" in
+        let declarations =
+          Core.String.split_lines ptx
+          |> List.filter (fun line ->
+              Core.String.is_substring line ~substring:".shared .align"
+              && Core.String.is_substring line
+                   ~substring:"shared_state_4tile[256]")
+        in
+        assert_equal ~printer:string_of_int 1 (List.length declarations);
+        assert_contains ~substring:"st.shared.u32" ptx;
+        assert_contains ~substring:"bar.sync" ptx)
+  in
+  "CUDA module shared storage"
+  >::: [
+         compiles "-O0";
+         compiles "-O2";
+         negative
+           ~options:[ "--cuda"; "-check-only" ]
+           ~also:[ "main.bl:2:" ] "host reading an imported shared array"
+           [
+             ("shared_state.bl", shared_state);
+             ( "main.bl",
+               "import tile, from shared_state;\n\
+                fun main() => u32 { return tile[0]; }" );
+           ]
+           "Shared storage is only available in @device and @global functions";
+         negative ~options:[ "--hip"; "-check-only" ]
+           ~also:[ "Type Error: Error at"; "main.bl:1:" ]
+           "rejects module shared storage on a non-CUDA target"
+           [ ("main.bl", "shared tile: [u32; 4];") ]
+           "Shared storage requires a CUDA device target";
+         negative
+           ~options:[ "--cuda"; "--hip"; "-check-only" ]
+           ~also:[ "Type Error: Error at"; "main.bl:1:" ]
+           "rejects function shared storage for dual-target compilation"
+           [ ("main.bl", "@global fun kernel() { shared tile: [u32; 4]; }") ]
+           "Shared storage requires a CUDA device target";
+       ]
+
 let cuda_block_sync_tests =
   let example = executable_path "../../../../examples/cu/block_sync.bl" in
   let assert_barrier () =
@@ -491,6 +546,7 @@ let suite =
              cuda_host_launch_tests;
              cuda_buffer_launch_tests;
              cuda_shared_memory_test;
+             cuda_module_shared_tests;
              cuda_block_sync_tests;
              ( "CUDA array transfer size preserves the full array length"
              >:: fun context ->

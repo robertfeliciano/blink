@@ -77,7 +77,7 @@ type lambda_converter = {
     remain visible across control-flow joins. *)
 let project_lambda_field converter suffix field_name field_ty =
   let projection = gensym (converter.closure_var ^ suffix) in
-  ( Decl
+  ( local_decl
       ( projection,
         field_ty,
         Proj
@@ -110,13 +110,13 @@ let lower_call_result cs fs stmts ty make_call =
       let function_pointer_ty = closure_pointer_ty cs arg_tys rty in
       let setup =
         [
-          Decl (value, struct_ty, make_call struct_ty, true);
-          Decl
+          local_decl (value, struct_ty, make_call struct_ty, true);
+          local_decl
             ( function_pointer,
               function_pointer_ty,
               Proj (Id (value, struct_ty), "lambdaptr", function_pointer_ty),
               true );
-          Decl
+          local_decl
             ( environment,
               i8_ptr,
               Proj (Id (value, struct_ty), "envptr", i8_ptr),
@@ -196,7 +196,7 @@ let rec lift_lambda ?captured_values (cs : cdecl list) (vname_opt : id option)
   in
   let lambda_env_decl =
     (* declare new lambda env struct instance *)
-    Decl
+    local_decl
       ( vname_env,
         i8_ptr,
         Cast (ObjInit (lifted_lambda_scope, set_lambda_env_fields), i8_ptr),
@@ -206,11 +206,13 @@ let rec lift_lambda ?captured_values (cs : cdecl list) (vname_opt : id option)
   (* this lifted env struct is passed to lambda (1) *)
   let captured_var_decls =
     List.map
-      (fun (i, t) -> Decl (i, t, Proj (Id (vname_env, env_ty), i, t), false))
+      (fun (i, t) ->
+        local_decl (i, t, Proj (Id (vname_env, env_ty), i, t), false))
       scope
   in
   let body' =
-    Decl (vname_env, env_ptr_ty, Cast (Id (i8_name, i8_ptr), env_ptr_ty), false)
+    local_decl
+      (vname_env, env_ptr_ty, Cast (Id (i8_name, i8_ptr), env_ptr_ty), false)
     :: captured_var_decls
     @ body
   in
@@ -237,7 +239,7 @@ let rec lift_lambda ?captured_values (cs : cdecl list) (vname_opt : id option)
   let setup =
     [
       lambda_env_decl;
-      Decl
+      local_decl
         ( vname,
           lstruct_ty,
           ObjInit (lstruct_cdecl.cname, set_lambda_struct_fields),
@@ -395,8 +397,8 @@ and lift_lambdas_from_exps (cs : cdecl list)
               let stmts =
                 [
                   (* global functions have no state, so env is Null *)
-                  Decl (env_v, i8_ptr, Null i8_ptr, true);
-                  Decl
+                  local_decl (env_v, i8_ptr, Null i8_ptr, true);
+                  local_decl
                     ( tmp_v,
                       ty',
                       ObjInit
@@ -535,7 +537,8 @@ and lift_lambdas_from_exps (cs : cdecl list)
 
 and lift_lambdas_from_stmt (cs : cdecl list) (fs : fdecl list)
     (lctxt : (id * lambda_converter) list) = function
-  | Decl (vname, (TRef (RFun (args, rty)) as ty), e, const) ->
+  | Decl (vname, (TRef (RFun (args, rty)) as ty), Util.Gpu.Initialized e, const)
+    ->
       (*  lift lambda from initialization exp *)
       let ncs, nfs, ns, _l, _fptr_opt, ne, _env_opt =
         lift_lambdas_from_exps cs lctxt (Some vname) e
@@ -547,7 +550,7 @@ and lift_lambdas_from_stmt (cs : cdecl list) (fs : fdecl list)
         | Id (name, _) when name = vname -> ns
         | _ ->
             (* Box a global function when it initializes a local lambda value. *)
-            ns @ [ Decl (vname, ty', ne, const) ]
+            ns @ [ local_decl (vname, ty', ne, const) ]
       in
       let dcs = add_cdecls ncs cs in
       (* if this variable is a lambda, add it to our context for Call sites *)
@@ -562,7 +565,7 @@ and lift_lambdas_from_stmt (cs : cdecl list) (fs : fdecl list)
       in
       let cs' = add_cdecls dnc_opt dcs in
       (cs', nfs @ fs, nlctxt, ns_with_decl)
-  | Decl (vname, ty, e, const) ->
+  | Decl (vname, ty, Util.Gpu.Initialized e, const) ->
       let cs', nfs, ns, _l, _fptr_opt, ne, _env_opt =
         lift_lambdas_from_exps cs lctxt (Some vname) e
       in
@@ -570,7 +573,7 @@ and lift_lambdas_from_stmt (cs : cdecl list) (fs : fdecl list)
       ( add_cdecls declarations cs',
         nfs @ fs,
         lctxt,
-        ns @ [ Decl (vname, ty, ne, const) ] )
+        ns @ [ local_decl (vname, ty, ne, const) ] )
   | Ret rval -> (
       match rval with
       | Some e ->
@@ -666,7 +669,8 @@ and lift_lambdas_from_stmt (cs : cdecl list) (fs : fdecl list)
       let cs' = add_cdecls tc_opt cs' in
 
       (cs', lfs @ rfs @ fs, lctxt, lss @ rss @ [ Assn (l', r', ty') ])
-  | (Break | Continue | SharedDecl _) as s -> (cs, fs, lctxt, [ s ])
+  | (Break | Continue | Decl (_, _, Util.Gpu.Block_shared, _)) as s ->
+      (cs, fs, lctxt, [ s ])
   | GpuLaunch _ as launch ->
       (* The preceding operand declarations contain all launch expressions. *)
       (cs, fs, lctxt, [ launch ])

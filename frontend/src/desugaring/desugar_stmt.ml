@@ -66,7 +66,7 @@ let rec desugar_stmt (stmt : Typed.stmt) : D.stmt list =
       let value_stmts, previous =
         if has_interface_field lhs || rhs_stmts <> [] then
           let name = gensym "field_value" in
-          ([ D.Decl (name, t', lhs', true) ], D.Id (name, t'))
+          ([ D.local_decl (name, t', lhs', true) ], D.Id (name, t'))
         else ([], lhs')
       in
       let bop = D.Bop (op', previous, rhs', t') in
@@ -98,8 +98,8 @@ let rec desugar_stmt (stmt : Typed.stmt) : D.stmt list =
       let ty = convert_ty ty in
       let step_ = D.Id (step_name, ty) in
       let iter_ = D.Id (iter, ty) in
-      let step_decl = D.Decl (step_name, ty, step', true) in
-      let iter_decl = D.Decl (iter, ty, start', false) in
+      let step_decl = D.local_decl (step_name, ty, step', true) in
+      let iter_decl = D.local_decl (iter, ty, start', false) in
       let zero = get_zero ty in
       let up_to = if incl then D.Lte else Lt in
       let down_to = if incl then D.Gte else Gt in
@@ -141,10 +141,10 @@ let rec desugar_stmt (stmt : Typed.stmt) : D.stmt list =
           let c_name = gensym "arr" in
           let i32 = D.TInt (TSigned Ti32) in
 
-          let arr_decl = D.Decl (c_name, d_coll_ty, coll', true) in
+          let arr_decl = D.local_decl (c_name, d_coll_ty, coll', true) in
 
           let idx_decl =
-            D.Decl (i_name, i32, D.Int ("0", TSigned Ti32), false)
+            D.local_decl (i_name, i32, D.Int ("0", TSigned Ti32), false)
           in
 
           let idx_id = D.Id (i_name, i32) in
@@ -157,7 +157,8 @@ let rec desugar_stmt (stmt : Typed.stmt) : D.stmt list =
 
           (* iter =  coll[idx]*)
           let iter_setup =
-            D.(Decl (iter, elem_ty, Index (arr_id, idx_id, elem_ty), false))
+            D.(
+              local_decl (iter, elem_ty, Index (arr_id, idx_id, elem_ty), false))
           in
 
           (* incr idx *)
@@ -174,7 +175,8 @@ let rec desugar_stmt (stmt : Typed.stmt) : D.stmt list =
           let cond = D.Call (Methods.hasNext, [], TBool) in
           let set_iter =
             (* todo check cty *)
-            D.Decl (iter, cty, D.Call (Methods.iterate, [ coll' ], cty), false)
+            D.local_decl
+              (iter, cty, D.Call (Methods.iterate, [ coll' ], cty), false)
           in
           let body' = set_iter :: desugar_block body in
           coll_stmts @ [ While (cond, body') ])
@@ -201,15 +203,11 @@ let rec desugar_stmt (stmt : Typed.stmt) : D.stmt list =
       | _ ->
           let fn_store = gensym "Fn" in
           let fn_ty = D.TRef (RFun (tys', RetVoid)) in
-          let tmp_decl = D.Decl (fn_store, fn_ty, fn', false) in
+          let tmp_decl = D.local_decl (fn_store, fn_ty, fn', false) in
           sf @ [ tmp_decl ] @ sa @ [ D.SCall (fn_store, args') ])
   | Decl v ->
       let estmts, v' = desugar_vdecl v in
       estmts @ [ Decl v' ]
-  | SharedDecl (name, ty, location) ->
-      [
-        D.SharedDecl (name, convert_ty ty, Util.Range.string_of_range location);
-      ]
   | Ret eo -> (
       match eo with
       | None -> [ Ret None ]
@@ -227,7 +225,7 @@ and desugar_launch_operand exp =
   let setup, value = desugar_exp exp in
   let name = gensym "launch_operand" in
   let ty = expression_ty value in
-  (setup @ [ D.Decl (name, ty, value, true) ], D.Id (name, ty))
+  (setup @ [ D.local_decl (name, ty, value, true) ], D.Id (name, ty))
 
 and desugar_launch_dimensions (dimensions : Typed.launch_dimensions) =
   let setup, input = desugar_launch_operand dimensions.input in
@@ -240,10 +238,15 @@ and desugar_launch_dimensions (dimensions : Typed.launch_dimensions) =
   let x, y, z = dimensions.axes in
   (setup, (input, List.map lower_axis [ x; y; z ]))
 
-and desugar_vdecl (id, ty, e, is_const) : D.stmt list * D.vdecl =
-  (* vdecls may also produce pre-statements now *)
-  let estmts, e' = desugar_exp ~rhs_assn:true e in
-  (estmts, (id, convert_ty ty, e', is_const))
+and desugar_vdecl (id, ty, storage, is_const) : D.stmt list * D.vdecl =
+  let setup, storage =
+    match storage with
+    | Util.Gpu.Initialized exp ->
+        let setup, value = desugar_exp ~rhs_assn:true exp in
+        (setup, Util.Gpu.Initialized value)
+    | Block_shared -> ([], Block_shared)
+  in
+  (setup, (id, convert_ty ty, storage, is_const))
 
 and desugar_exp ?(rhs_assn = false) ?(lvalue = false) (e : Typed.exp) :
     D.stmt list * D.exp =
@@ -277,7 +280,7 @@ and desugar_exp ?(rhs_assn = false) ?(lvalue = false) (e : Typed.exp) :
           let stmts_arr, d_arr = desugar_exp arr in
           let lvalue_typ = convert_ty iter_ty in
           let tmp_id = gensym "lval" in
-          let tmp_decl = D.Decl (tmp_id, lvalue_typ, d_arr, true) in
+          let tmp_decl = D.local_decl (tmp_id, lvalue_typ, d_arr, true) in
           (stmts_arr @ [ tmp_decl ], D.Id (tmp_id, lvalue_typ))
         else desugar_exp arr
       in
@@ -285,7 +288,7 @@ and desugar_exp ?(rhs_assn = false) ?(lvalue = false) (e : Typed.exp) :
       if freeze then
         let name = gensym "field_index" in
         let idx_ty = expression_ty idx' in
-        ( sa @ si @ [ D.Decl (name, idx_ty, idx', true) ],
+        ( sa @ si @ [ D.local_decl (name, idx_ty, idx', true) ],
           D.Index (arr', D.Id (name, idx_ty), convert_ty ty) )
       else
         let setup, operands = sequence_expressions [ (sa, arr'); (si, idx') ] in
@@ -301,7 +304,8 @@ and desugar_exp ?(rhs_assn = false) ?(lvalue = false) (e : Typed.exp) :
                let setup, value = desugar_exp element in
                let ty = expression_ty value in
                let name = gensym "tuple_element" in
-               (setup @ [ D.Decl (name, ty, value, true) ], D.Id (name, ty)))
+               ( setup @ [ D.local_decl (name, ty, value, true) ],
+                 D.Id (name, ty) ))
              elems)
       in
       (List.concat setup, D.Tuple (elems, convert_ty ty))
@@ -318,7 +322,7 @@ and desugar_exp ?(rhs_assn = false) ?(lvalue = false) (e : Typed.exp) :
       let setup, receiver = desugar_exp receiver in
       let receiver_ty = expression_ty receiver in
       let name = gensym "interface_receiver" in
-      ( setup @ [ D.Decl (name, receiver_ty, receiver, true) ],
+      ( setup @ [ D.local_decl (name, receiver_ty, receiver, true) ],
         D.InterfaceProj (D.Id (name, receiver_ty), slot, convert_ty ty) )
   | InterfaceMethod _ -> desugar_error "Interface method value requires a call."
   | Call (InterfaceMethod (receiver, slot, _), args, types, ty) ->
@@ -335,7 +339,7 @@ and desugar_exp ?(rhs_assn = false) ?(lvalue = false) (e : Typed.exp) :
           let stmts_inst, d_inst = desugar_exp inst in
           let lvalue_typ = D.TRef (RClass cname) in
           let tmp_id = gensym "lval" in
-          let tmp_decl = D.Decl (tmp_id, lvalue_typ, d_inst, true) in
+          let tmp_decl = D.local_decl (tmp_id, lvalue_typ, d_inst, true) in
           (stmts_inst @ [ tmp_decl ], D.Id (tmp_id, lvalue_typ))
         else desugar_exp inst
       in
@@ -351,7 +355,7 @@ and desugar_exp ?(rhs_assn = false) ?(lvalue = false) (e : Typed.exp) :
                let setup, value = desugar_exp value in
                let ty = expression_ty value in
                let name = gensym "field_init" in
-               ( setup @ [ D.Decl (name, ty, value, true) ],
+               ( setup @ [ D.local_decl (name, ty, value, true) ],
                  (field, D.Id (name, ty)) ))
              fields)
       in
@@ -400,7 +404,7 @@ and desugar_exp ?(rhs_assn = false) ?(lvalue = false) (e : Typed.exp) :
         *)
           let fn_store = gensym "Fn" in
           let fn_ty = D.TRef (RFun (tys', RetVal ty')) in
-          let tmp_decl = D.Decl (fn_store, fn_ty, fn', false) in
+          let tmp_decl = D.local_decl (fn_store, fn_ty, fn', false) in
           (sf @ [ tmp_decl ] @ sa, D.Call (fn_store, args', ty')))
   | Lambda (scope, args, ret_ty, body) ->
       let converted_args = List.map (fun (i, t) -> (i, convert_ty t)) args in
@@ -428,7 +432,7 @@ and desugar_exp ?(rhs_assn = false) ?(lvalue = false) (e : Typed.exp) :
           D.Lambda (s, converted_args, converted_ret, desugared_body)
         in
         let lty = D.TRef (RFun (List.map snd converted_args, converted_ret)) in
-        let ldecl = D.Decl (tmp_lambda, lty, new_lambda, true) in
+        let ldecl = D.local_decl (tmp_lambda, lty, new_lambda, true) in
         (ls @ [ ldecl ], Id (tmp_lambda, lty))
   | Conditional (cond, when_true, when_false, ty) ->
       let cond_stmts, cond' = desugar_exp cond in
@@ -464,12 +468,12 @@ and desugar_interface_application receiver args types =
         let setup, value = desugar_exp arg in
         let ty = convert_ty ty in
         let name = gensym "interface_arg" in
-        (setup @ [ D.Decl (name, ty, value, true) ], (name, ty)))
+        (setup @ [ D.local_decl (name, ty, value, true) ], (name, ty)))
       args types
   in
   let argument_setup, bindings = List.split arguments in
   ( setup
-    @ [ D.Decl (receiver_name, receiver_ty, receiver, true) ]
+    @ [ D.local_decl (receiver_name, receiver_ty, receiver, true) ]
     @ List.concat argument_setup,
     D.Id (receiver_name, receiver_ty),
     List.map (fun (name, ty) -> D.Id (name, ty)) bindings )

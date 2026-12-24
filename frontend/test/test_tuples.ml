@@ -107,9 +107,21 @@ let test_desugaring _ =
   let (D.Prog (_, functions, _, _, _, _)) = lowered in
   let main = List.find (fun (f : D.fdecl) -> f.fname = "main") functions in
   match main.body with
-  | D.Decl (temporary, D.TTuple [ _; _ ], D.Call ("make", [], _), _)
-    :: D.Decl ("left", _, D.TupleProj (D.Id (first, _), 0, _), true)
-    :: D.Decl ("right", _, D.TupleProj (D.Id (second, _), 1, _), true)
+  | D.Decl
+      ( temporary,
+        D.TTuple [ _; _ ],
+        Util.Gpu.Initialized (D.Call ("make", [], _)),
+        _ )
+    :: D.Decl
+         ( "left",
+           _,
+           Util.Gpu.Initialized (D.TupleProj (D.Id (first, _), 0, _)),
+           true )
+    :: D.Decl
+         ( "right",
+           _,
+           Util.Gpu.Initialized (D.TupleProj (D.Id (second, _), 1, _)),
+           true )
     :: _ ->
       assert_equal temporary first;
       assert_equal temporary second

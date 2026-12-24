@@ -54,7 +54,7 @@ let compile_program ?(print_ast = false) ?(print_tast = false)
       desugar_prog ?gpu_backends typed
       >>= printer print_dast show_desugared_program
       >>= fun lowered ->
-      let gpu_program = has_gpu_functions typed in
+      let gpu_program = has_gpu_declarations typed in
       (if
          gpu_program && (not (String.is_empty cuda_arch)) && has_host_main typed
        then

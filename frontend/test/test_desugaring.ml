@@ -343,7 +343,7 @@ let rec exp_contains_lambda (exp : DA.exp) =
 and stmt_contains_lambda (stmt : DA.stmt) =
   match stmt with
   | DA.Assn (lhs, rhs, _) -> exp_contains_lambda lhs || exp_contains_lambda rhs
-  | DA.Decl (_, _, init, _) -> exp_contains_lambda init
+  | DA.Decl (_, _, Util.Gpu.Initialized init, _) -> exp_contains_lambda init
   | DA.Ret (Some exp) -> exp_contains_lambda exp
   | DA.Ret None -> false
   | DA.InterfaceSCall (receiver, _, args, _) ->
@@ -358,7 +358,7 @@ and stmt_contains_lambda (stmt : DA.stmt) =
       || List.exists stmt_contains_lambda else_block
   | DA.While (cond, body) ->
       exp_contains_lambda cond || List.exists stmt_contains_lambda body
-  | DA.Break | DA.Continue | DA.SharedDecl _ -> false
+  | DA.Break | DA.Continue | DA.Decl (_, _, Util.Gpu.Block_shared, _) -> false
 
 let test_nested_lambda_lifting _ =
   let source =
@@ -432,15 +432,29 @@ fun main() => i32 {
       let rec check_after_branch = function
         | DA.If _
           :: DA.Decl
-               (call_fptr, _, DA.Proj (DA.Id ("f", _), "lambdaptr", _), true)
-          :: DA.Decl (call_env, _, DA.Proj (DA.Id ("f", _), "envptr", _), true)
+               ( call_fptr,
+                 _,
+                 Util.Gpu.Initialized (DA.Proj (DA.Id ("f", _), "lambdaptr", _)),
+                 true )
+          :: DA.Decl
+               ( call_env,
+                 _,
+                 Util.Gpu.Initialized (DA.Proj (DA.Id ("f", _), "envptr", _)),
+                 true )
           :: DA.Decl
                ( "result",
                  _,
-                 DA.Call
-                   (callee, DA.Id (call_env_arg, _) :: [ DA.Int ("40", _) ], _),
+                 Util.Gpu.Initialized
+                   (DA.Call
+                      ( callee,
+                        DA.Id (call_env_arg, _) :: [ DA.Int ("40", _) ],
+                        _ )),
                  false )
-          :: DA.Decl (free_env, _, DA.Proj (DA.Id ("f", _), "envptr", _), true)
+          :: DA.Decl
+               ( free_env,
+                 _,
+                 Util.Gpu.Initialized (DA.Proj (DA.Id ("f", _), "envptr", _)),
+                 true )
           :: DA.Free [ DA.Id (free_env_arg, _); DA.Id ("f", _) ]
           :: _
           when Core.String.equal callee call_fptr
@@ -479,7 +493,11 @@ fun main() => i32 {
   in
   let main = List.find (fun (fn : DA.fdecl) -> fn.fname = "main") functions in
   let rec check_free = function
-    | DA.Decl (env, _, DA.Proj (DA.Id ("callback", _), "envptr", _), true)
+    | DA.Decl
+        ( env,
+          _,
+          Util.Gpu.Initialized (DA.Proj (DA.Id ("callback", _), "envptr", _)),
+          true )
       :: DA.Free
            [
              DA.Proj (DA.Id ("holder", _), "item", _);
@@ -525,7 +543,9 @@ fun main() => i32 {
       let conditional =
         List.find_map
           (function
-            | DA.Decl (_, _, (DA.Conditional _ as conditional), _) ->
+            | DA.Decl
+                (_, _, Util.Gpu.Initialized (DA.Conditional _ as conditional), _)
+              ->
                 Some conditional
             | _ -> None)
           main.body
@@ -557,15 +577,31 @@ fun main() => i32 { count += 1; return count; }|}
   in
   match desugar_exn (parse_and_type_exn source) with
   | DA.Prog (_, [ fn ], [], [], globals, []) -> (
-      let find name =
-        List.find (fun (g : DA.gdecl) -> g.gname = name) globals
-      in
-      assert_bool "global constant keeps its binding mode" (find "base").gconst;
-      assert_bool "mutable global keeps its binding mode"
-        (not (find "count").gconst);
-      assert_equal (DA.Int ("42", DA.TSigned DA.Ti32)) (find "count").ginit;
-      assert_equal (DA.Str "hello") (find "message").ginit;
-      assert_equal (DA.Id ("original", DA.TRef DA.RString)) (find "alias").ginit;
+      let find name = List.find (fun (id, _, _, _) -> id = name) globals in
+      assert_equal
+        ( "base",
+          DA.TInt (DA.TSigned DA.Ti32),
+          Util.Gpu.Initialized (DA.Int ("40", DA.TSigned DA.Ti32)),
+          true )
+        (find "base");
+      assert_equal
+        ( "count",
+          DA.TInt (DA.TSigned DA.Ti32),
+          Util.Gpu.Initialized (DA.Int ("42", DA.TSigned DA.Ti32)),
+          false )
+        (find "count");
+      assert_equal
+        ( "message",
+          DA.TRef DA.RString,
+          Util.Gpu.Initialized (DA.Str "hello"),
+          false )
+        (find "message");
+      assert_equal
+        ( "alias",
+          DA.TRef DA.RString,
+          Util.Gpu.Initialized (DA.Id ("original", DA.TRef DA.RString)),
+          true )
+        (find "alias");
       match fn.body with
       | [
        DA.Assn (DA.Id ("count", _), DA.Bop (DA.Add, DA.Id ("count", _), _, _), _);

@@ -166,10 +166,11 @@ let type_proto (tc : Tctxt.t) (pn : proto node) : Typed_ast.proto =
   let annotations' = type_annotations tc annotations in
   { annotations = annotations'; frtyp = frtyp'; fname; args = args' }
 
-let type_field (tc : Tctxt.t) (cname : id) (fn : vdecl node) : Typed_ast.field =
+let type_field (tc : Tctxt.t) (cname : id) (fn : ordinary_vdecl node) :
+    Typed_ast.field =
   let { elt = vd; loc } = fn in
   let fieldName, fty_opt, en_opt, _const = vd in
-  let stmt_n = { elt = Decl vd; loc } in
+  let stmt_n = { elt = Decl (Ordinary vd); loc } in
   match (fty_opt, en_opt) with
   | Some (TRef (RFun _)), _ ->
       type_error stmt_n
@@ -378,7 +379,7 @@ let get_method_header (tc : Tctxt.t) (method_node : fdecl node) : method_header
   (fname, typed_ret, typed_args)
 
 let create_class_header_ctxt (tc : Tctxt.t) (cns : cdecl node list) : Tctxt.t =
-  let get_field_header (field : vdecl node) =
+  let get_field_header (field : ordinary_vdecl node) =
     let { elt = field_name, ty, init, const; loc = _ } = field in
     match ty with
     | Some ty ->
@@ -523,7 +524,7 @@ let validate_implementations tc classes =
       let method_names = Hashtbl.create 8 in
       let field_names = Hashtbl.create 8 in
       List.iter
-        (fun (f : vdecl node) ->
+        (fun (f : ordinary_vdecl node) ->
           let name, _, _, _ = f.elt in
           if Hashtbl.mem field_names name then
             type_error f ("Duplicate class field " ^ name ^ ".");
@@ -611,7 +612,7 @@ let validate_impl_fields tc classes =
               | Some (actual, is_const) ->
                   let field =
                     List.find
-                      (fun (f : vdecl node) ->
+                      (fun (f : ordinary_vdecl node) ->
                         let n, _, _, _ = f.elt in
                         n = required.fieldName)
                       c.elt.fields
@@ -642,8 +643,8 @@ let type_globals tc declarations =
            types."
   in
   List.iter
-    (fun (node : gdecl node) ->
-      let name = node.elt.gname in
+    (fun (node : vdecl node) ->
+      let name = variable_name node.elt in
       if name = "main" then
         type_error node
           "Only the entry module may declare the Blink function main.";
@@ -654,9 +655,12 @@ let type_globals tc declarations =
         || Option.is_some (lookup_interface_option name tc)
         || Option.is_some (lookup_generic_option name tc)
       then type_error node ("Duplicate declaration " ^ name ^ ".");
-      Option.iter
-        (fun ty -> supported node (validate_and_convert_ty node tc ty))
-        node.elt.gtyp;
+      (match node.elt with
+      | Ordinary (_, annotation, _, _) ->
+          Option.iter
+            (fun ty -> supported node (validate_and_convert_ty node tc ty))
+            annotation
+      | Block_shared _ -> ());
       Hashtbl.add pending name node)
     declarations;
   let invalid node =
@@ -664,11 +668,17 @@ let type_globals tc declarations =
       "Global initializer must be a literal, integer constant expression, or \
        constant global reference."
   in
-  let rec resolve stack (node : gdecl node) =
-    let { gname; gtyp; ginit; gconst } = node.elt in
-    match Hashtbl.find_opt complete gname with
-    | Some typed -> typed
-    | None ->
+  let rec resolve stack (node : vdecl node) =
+    let gname = variable_name node.elt in
+    match (Hashtbl.find_opt complete gname, node.elt) with
+    | Some typed, _ -> typed
+    | None, Block_shared (_, annotation) ->
+        let ty, fixed_binding = type_shared_storage !context annotation in
+        let typed = (gname, ty, Gpu.Block_shared, fixed_binding) in
+        Hashtbl.add complete gname typed;
+        context := add_shared_global !context gname (ty, fixed_binding);
+        typed
+    | None, Ordinary (_, gtyp, ginit, gconst) ->
         if List.mem gname stack then
           type_error node
             ("Cyclic global initializer dependency: "
@@ -680,8 +690,12 @@ let type_globals tc declarations =
           | Bool _ | Int _ | Float _ | Str _ -> ()
           | Id name -> (
               match Hashtbl.find_opt pending name with
-              | Some dependency when dependency.elt.gconst ->
+              | Some ({ elt = Ordinary (_, _, _, true); _ } as dependency) ->
                   ignore (resolve stack dependency)
+              | Some { elt = Block_shared _; _ } ->
+                  type_error expression
+                    ("Global initializer cannot read shared variable " ^ name
+                   ^ ".")
               | Some _ ->
                   type_error expression
                     ("Global initializer cannot read mutable global " ^ name
@@ -700,9 +714,7 @@ let type_globals tc declarations =
         Option.iter dependencies ginit;
         if gconst && Option.is_none ginit then
           type_error node "Constant globals require an initializer.";
-        let stmt =
-          { elt = Decl (gname, gtyp, ginit, gconst); loc = node.loc }
-        in
+        let stmt = { elt = Decl node.elt; loc = node.loc } in
         let initial, ty =
           type_variable_initializer stmt !context gtyp ginit None
         in
@@ -724,10 +736,12 @@ let type_globals tc declarations =
           | Typed_ast.Float (value, float_ty) -> float_constant value float_ty
           | Typed_ast.Id (_, Typed_ast.TRef Typed_ast.RString) as reference ->
               (* Strings use pointer identity. Keep the reference so its static
-                 initializer shares the defining global's backing storage. *)
+             initializer shares the defining global's backing storage. *)
               reference
-          | Typed_ast.Id (name, _) ->
-              (Hashtbl.find complete name).Typed_ast.ginit
+          | Typed_ast.Id (name, _) -> (
+              match Hashtbl.find complete name with
+              | _, _, Gpu.Initialized init, _ -> init
+              | _ -> invalid source)
           | Typed_ast.Cast (value, target) -> (
               match (fold source value, target) with
               | Typed_ast.Int (value, _), Typed_ast.TInt int_ty ->
@@ -792,8 +806,8 @@ let type_globals tc declarations =
           | Some value -> fst (type_integer_constant node value int_ty)
           | None -> invalid node
         in
-        let typed : Typed_ast.gdecl =
-          { gname; gtyp = ty; ginit = fold init_node initial; gconst }
+        let typed =
+          (gname, ty, Gpu.Initialized (fold init_node initial), gconst)
         in
         Hashtbl.add complete gname typed;
         context := add_global !context gname (ty, gconst);

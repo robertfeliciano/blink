@@ -835,26 +835,36 @@ fun main() => i32 { count = result as i32; return count; }|}
   match type_program_exn source with
   | Typed.Prog (_, _, _, _, globals, interfaces) -> (
       assert_equal ~msg:"global-only fixture has no interfaces" [] interfaces;
-      let find name =
-        List.find (fun (g : Typed.gdecl) -> g.gname = name) globals
+      let find name = List.find (fun (id, _, _, _) -> id = name) globals in
+      let ty name =
+        let _, ty, _, _ = find name in
+        ty
       in
-      assert_ty Typed.(TInt (TSigned Ti8)) (find "copy").gtyp;
-      assert_ty Typed.(TFloat Tf32) (find "ratio_copy").gtyp;
-      assert_ty Typed.TBool (find "enabled").gtyp;
-      assert_ty Typed.(TRef RString) (find "greeting").gtyp;
+      let init name =
+        let _, _, init, _ = find name in
+        init
+      in
+      let is_const name =
+        let _, _, _, const = find name in
+        const
+      in
+      assert_ty Typed.(TInt (TSigned Ti8)) (ty "copy");
+      assert_ty Typed.(TFloat Tf32) (ty "ratio_copy");
+      assert_ty Typed.TBool (ty "enabled");
+      assert_ty Typed.(TRef RString) (ty "greeting");
       assert_equal
-        Typed.(Id ("original_greeting", TRef RString))
-        (find "greeting_alias").ginit;
+        (Util.Gpu.Initialized Typed.(Id ("original_greeting", TRef RString)))
+        (init "greeting_alias");
       assert_equal
-        Typed.(Int (Z.of_int 254, TUnsigned Tu8))
-        (find "inverted").ginit;
+        (Util.Gpu.Initialized Typed.(Int (Z.of_int 254, TUnsigned Tu8)))
+        (init "inverted");
       assert_equal
-        Typed.(Int (Z.of_int 127, TSigned Ti8))
-        (find "shifted").ginit;
-      assert_bool "constness survives typing" (find "base").gconst;
-      assert_bool "let remains mutable" (not (find "copy").gconst);
-      match (find "count").ginit with
-      | Typed.Int (value, _) -> assert_equal Z.zero value
+        (Util.Gpu.Initialized Typed.(Int (Z.of_int 127, TSigned Ti8)))
+        (init "shifted");
+      assert_bool "constness survives typing" (is_const "base");
+      assert_bool "let remains mutable" (not (is_const "copy"));
+      match init "count" with
+      | Util.Gpu.Initialized (Typed.Int (value, _)) -> assert_equal Z.zero value
       | _ ->
           assert_failure
             "an uninitialized integer global should default to zero")

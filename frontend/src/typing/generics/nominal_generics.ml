@@ -350,19 +350,12 @@ let prepare state (Prog (imports, declarations)) =
           | Prototype pn ->
               Some (Prototype (map_proto_types (normalize state) pn))
           | Global gn ->
+              let ty = normalize state in
               Some
                 (Global
                    {
                      gn with
-                     elt =
-                       {
-                         gn.elt with
-                         gtyp = Option.map (normalize state) gn.elt.gtyp;
-                         ginit =
-                           Option.map
-                             (map_exp_types (normalize state))
-                             gn.elt.ginit;
-                       };
+                     elt = map_variable_decl ty (map_exp_types ty) gn.elt;
                    })
           | Interface i when i.elt.iparams <> [] -> None
           | Interface i ->

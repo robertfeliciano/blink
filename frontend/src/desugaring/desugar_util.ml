@@ -61,7 +61,7 @@ let sequence_expressions operands =
           if later_setup then
             let name = gensym "operand" in
             let ty = expression_ty value in
-            (prefix @ [ D.Decl (name, ty, value, true) ], D.Id (name, ty))
+            (prefix @ [ D.local_decl (name, ty, value, true) ], D.Id (name, ty))
           else (prefix, value)
         in
         (later_setup || prefix <> [], prefix @ setup, value :: values))

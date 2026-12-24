@@ -64,6 +64,15 @@ static std::optional<uint32_t> convert_transfer_directions(value option) {
     }
 }
 
+VDecl convert_vdecl(value v) {
+    // vdecl = id * ty * exp storage * bool
+    value storage = Field(v, 2);
+    VDecl decl{String_val(Field(v, 0)), convert_ty(Field(v, 1)), BlockShared{}, Bool_val(Field(v, 3))};
+    if (Is_block(storage)) // Initialized of exp
+        decl.storage = std::make_unique<Exp>(convert_exp(Field(storage, 0)));
+    return decl;
+}
+
 Stmt convert_stmt(value v) {
     Stmt result;
 
@@ -76,13 +85,8 @@ Stmt convert_stmt(value v) {
                 result.val = Assn{std::move(lhs), std::move(rhs), std::move(ty)};
                 break;
             }
-            case Constants::STMT_Decl: { // Decl of vdecl (id * ty * exp * bool)
-                value       vdecl    = Field(v, 0);
-                std::string id       = String_val(Field(vdecl, 0));
-                Ty          ty       = convert_ty(Field(vdecl, 1));
-                auto        init     = std::make_unique<Exp>(convert_exp(Field(vdecl, 2)));
-                bool        is_const = Bool_val(Field(vdecl, 3));
-                result.val           = VDecl{id, std::move(ty), std::move(init), is_const};
+            case Constants::STMT_Decl: {
+                result.val = convert_vdecl(Field(v, 0));
                 break;
             }
             case Constants::STMT_Ret: { // Ret of exp option
@@ -130,10 +134,6 @@ Stmt convert_stmt(value v) {
                                            convert_transfer_directions(Field(arg, 2))});
                 }
                 result.val = std::move(launch);
-                break;
-            }
-            case Constants::STMT_SharedDecl: {
-                result.val = SharedDecl{String_val(Field(v, 0)), convert_ty(Field(v, 1)), String_val(Field(v, 2))};
                 break;
             }
             case Constants::STMT_If: { // If of exp * block * block

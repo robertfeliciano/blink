@@ -84,29 +84,32 @@ void DeclToLLVisitor::codegenFDecl(const FDecl& f) {
     llvm::verifyFunction(*llFun);
 }
 
-void DeclToLLVisitor::codegenGDecl(const GDecl& d) {
-    if (gen.globalEnv.find(d.gname) != gen.globalEnv.end()) {
+void DeclToLLVisitor::codegenGDecl(const VDecl& d) {
+    if (gen.globalEnv.find(d.id) != gen.globalEnv.end())
+        return;
+    if (std::holds_alternative<BlockShared>(d.storage)) {
+        gen.globalEnv.emplace(d.id, gen.allocateBlockShared(d.ty, d.id));
         return;
     }
-    if (!initializingGlobals.insert(d.gname).second) {
-        throw std::runtime_error("Cyclic global initializer: " + d.gname);
+    if (!initializingGlobals.insert(d.id).second) {
+        throw std::runtime_error("Cyclic global initializer: " + d.id);
     }
-    llvm::Type*     type        = gen.codegenType(d.gtyp);
-    llvm::Constant* initializer = gen.expVisitor.codegenConstant(*d.ginit);
+    llvm::Type*     type        = gen.codegenType(d.ty);
+    llvm::Constant* initializer = gen.expVisitor.codegenConstant(*std::get<std::unique_ptr<Exp>>(d.storage));
     if (initializer->getType() != type) {
-        throw std::runtime_error("Global initializer type mismatch: " + d.gname);
+        throw std::runtime_error("Global initializer type mismatch: " + d.id);
     }
     auto* global =
-        new llvm::GlobalVariable(*gen.mod, type, d.gconst, llvm::GlobalValue::InternalLinkage, initializer, d.gname);
-    gen.globalEnv.emplace(d.gname, global);
-    initializingGlobals.erase(d.gname);
+        new llvm::GlobalVariable(*gen.mod, type, d.is_const, llvm::GlobalValue::InternalLinkage, initializer, d.id);
+    gen.globalEnv.emplace(d.id, global);
+    initializingGlobals.erase(d.id);
 }
 
-void DeclToLLVisitor::codegenGlobals(const std::vector<GDecl>& globals) {
+void DeclToLLVisitor::codegenGlobals(const std::vector<VDecl>& globals) {
     globalDeclarations.clear();
     initializingGlobals.clear();
     for (const auto& decl : globals) {
-        globalDeclarations.emplace(decl.gname, &decl);
+        globalDeclarations.emplace(decl.id, &decl);
     }
     for (const auto& decl : globals) {
         codegenGDecl(decl);
@@ -119,8 +122,8 @@ llvm::Constant* DeclToLLVisitor::codegenGlobalInitializer(const std::string& id)
     if (decl == globalDeclarations.end()) {
         throw std::runtime_error("Unknown global in constant initializer: " + id);
     }
-    if (!decl->second->gconst) {
-        throw std::runtime_error("Mutable global in constant initializer: " + id);
+    if (!decl->second->is_const || std::holds_alternative<BlockShared>(decl->second->storage)) {
+        throw std::runtime_error("Expected an initialized constant global: " + id);
     }
     codegenGDecl(*decl->second);
     // Reuse the static value, including the exact backing pointer of string constants.

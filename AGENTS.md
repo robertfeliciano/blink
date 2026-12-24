@@ -90,8 +90,9 @@ They are ignored and should not be committed.
 - `frontend/src/ast/ast.ml` defines the parser-facing AST.
 - AST nodes carry `Util.Range.t` source locations.
 - This tree preserves source-level constructs and optional annotations.
-- Top-level global variables use `gdecl` nodes and the `Global` declaration
-  variant, with the same export wrapper as functions and classes.
+- Top-level variables use the `Global` declaration variant with the same
+  variable declaration payload as local `Decl` statements and the same export
+  wrapper as functions and classes.
 - `frontend/src/ast/dune` exposes the AST library.
 
 ### Parsing
@@ -167,9 +168,11 @@ and fixed-size arrays of supported types. CUDA launches from Blink host code req
 explicit transfer directions for arrays and classes. Use parameter names in
 `@global(in=[a, b], out=[result])`. Bare `@global` marks a kernel entry point
 for scalar launches and device-image generation. See `examples/cu/`.
-CUDA `@global` and `@device` functions can declare uninitialized block shared
-scalars and flat fixed-size arrays as `shared name: Type;`. The declaration
-is scoped like a local, and each block gets its own instance of the storage.
+Modules and CUDA `@global` and `@device` function bodies can declare block
+shared scalars and flat fixed-size arrays as `shared name: Type;`. A module
+can export these declarations for use in CUDA device code. Typing checks the
+CUDA target, the storage type, and the execution space of accesses. Each block
+gets its own uninitialized instance, with the scope of the declaration.
 CUDA device code can call `sync()` to synchronize a block and make earlier
 shared and global memory accesses visible within that block. The parser treats
 `sync` as an identifier. Call typing checks the execution space, CUDA target,
@@ -258,11 +261,13 @@ meaning: `((i32, i32)) -> i32` takes one tuple argument.
 Desugaring removes constructs the backend does not understand directly.
 For example, methods are extracted into functions and lambdas are lifted.
 The final program includes the selected optimization level and global
-declarations. Globals support scalar and string storage with constant
-initializers; typing resolves constant dependencies and rejects cycles before
-lowering. Runtime global initialization and aggregate/function globals remain
-unsupported. The desugared program's fifth field is its `gdecl` list and its
-sixth field is its interface `idecl` list. Each desugared class owns an `impls`
+declarations. Host globals support scalar and string storage with constant
+initializers. Typing resolves constant dependencies and rejects cycles before
+lowering. CUDA shared module declarations go into the device image. The
+desugared program's fifth field holds module variable declarations. Locals and
+module variables share the `vdecl` payload, which carries either an initializer
+or the block shared storage tag. The sixth field is the interface `idecl` list.
+Each desugared class owns an `impls`
 list of interface names and ordered method symbols. Classes without interfaces,
 including generated closure and environment structs, use `impls = []`.
 Interface `idecl` records carry their field requirements after the name and

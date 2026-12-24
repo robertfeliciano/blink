@@ -85,16 +85,25 @@ prints `Blink CUDA matrix multiplication passed` on success.
 ./new_output.o
 ```
 
-Inside an `@global` kernel or `@device` helper, declare CUDA block shared
-storage with `shared name: Type;`, for example `shared tile: [u32; 4];`
-or `shared first: u32;`. Each block gets its own uninitialized storage for
-each declaration. Shared scalars and array elements are writable. Use
-booleans, integers up to 64 bits, `f32`, `f64`, or flat fixed-size arrays of
-those types.
+Declare CUDA block shared storage with `shared name: Type;` at module scope or
+inside an `@global` kernel or `@device` helper. Each block gets its own
+uninitialized storage for each declaration. Shared scalars and array elements
+are writable. Use booleans, integers up to 64 bits, `f32`, `f64`, or flat
+fixed-size arrays of those types. Module declarations follow the usual import
+and export rules, with access limited to CUDA device code.
 
 The example launches two blocks of four threads. Each thread writes and reads
 its own shared array slot, which requires no block synchronization. The host
 checks all eight copied-back results and prints `Blink CUDA shared memory passed`.
+
+To share one declaration across a kernel and helper, run the module-scope
+example. The kernel writes the imported array, calls `sync()`, and then reads
+the last slot through a helper from the same module.
+
+```sh
+./compile --cuda examples/cu/module_shared.bl
+./new_output.o
+```
 
 ## Synchronize threads in a CUDA block
 

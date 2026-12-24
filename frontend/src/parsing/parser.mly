@@ -290,7 +290,7 @@ field_list:
   | hd=field tl=field_list { hd :: tl }
 
 field:
-  | v=vdecl SEMI
+  | v=ordinary_vdecl SEMI
     { (loc $startpos $endpos v )}
 
 (* -----------------------
@@ -507,10 +507,15 @@ lhs:
    ----------------------- *)
 gdecl:
   | v=vdecl SEMI
-      { let gname, gtyp, ginit, gconst = v in
-        loc $startpos $endpos { gname; gtyp; ginit; gconst } }
+      { loc $startpos $endpos v }
 
 vdecl:
+  | v=ordinary_vdecl { Ordinary v }
+  | SHARED id=IDENT COLON t=ty
+      { Block_shared (loc $startpos(id) $endpos(id) id,
+                      loc $startpos(t) $endpos(t) t) }
+
+ordinary_vdecl:
   | LET id=IDENT t=ty_spec? EQUAL init=exp
       { (id, t, Some init, false) }
   | LET id=IDENT t=ty_spec?
@@ -603,10 +608,6 @@ stmt:
       { loc $startpos $endpos (Destructure (p, t, init, true)) }
   | d=vdecl SEMI
       { loc $startpos $endpos @@ Decl(d) }
-  | SHARED id=IDENT COLON t=ty SEMI
-      { let name = loc $startpos(id) $endpos(id) id in
-        let annotation = loc $startpos(t) $endpos(t) t in
-        loc $startpos $endpos (SharedDecl (name, annotation)) }
   | p=lhs a=aop e=exp SEMI
       { loc $startpos $endpos @@ Assn(p,a,e) }
   | cs=call_stmt

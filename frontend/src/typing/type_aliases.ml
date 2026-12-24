@@ -23,7 +23,7 @@ let expand (Prog (imports, declarations)) =
         | Prototype pn -> Some pn.elt.fname
         | Class cn -> Some cn.elt.cname
         | Interface i -> Some i.elt.iname
-        | Global gn -> Some gn.elt.gname
+        | Global gn -> Some (variable_name gn.elt)
         | TypeAlias _ -> None
       in
       Option.iter
@@ -94,12 +94,7 @@ let expand (Prog (imports, declarations)) =
           Global
             {
               gn with
-              elt =
-                {
-                  gn.elt with
-                  gtyp = Option.map expand gn.elt.gtyp;
-                  ginit = Option.map (map_exp_types expand) gn.elt.ginit;
-                };
+              elt = map_variable_decl expand (map_exp_types expand) gn.elt;
             }
     in
     { item with elt = { item.elt with declaration } }

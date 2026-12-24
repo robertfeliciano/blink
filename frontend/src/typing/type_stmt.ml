@@ -93,6 +93,33 @@ let require_gpu_context tc node name =
     type_error node
       (name ^ " is only available in @device and @global functions.")
 
+let require_cuda_target (tc : Tctxt.t) node name =
+  if tc.gpu_backends <> Some Gpu.Cuda then
+    type_error node
+      (name ^ " requires a CUDA device target. Compile with --cuda alone.")
+
+let type_shared_storage tc (annotation : ty node) =
+  require_cuda_target tc annotation "Shared storage";
+  let ty = validate_and_convert_ty annotation tc annotation.elt in
+  let fixed_binding =
+    match ty with
+    | Typed_ast.TRef (RArray (element, _)) when is_gpu_storage_scalar element ->
+        true
+    | ty when is_gpu_storage_scalar ty -> false
+    | _ ->
+        type_error annotation
+          "Shared storage requires a supported scalar or a fixed-size array of \
+           supported scalars."
+  in
+  (ty, fixed_binding)
+
+let check_shared_global_access (tc : Tctxt.t) node name =
+  if
+    (not (in_device_code tc))
+    && List.mem name tc.shared_globals
+    && Option.is_none (Tctxt.lookup_local_option name tc)
+  then require_gpu_context tc node "Shared storage"
+
 let is_gpu_sync tc enclosing_class callee =
   match callee.elt with
   | Id name when name = Gpu.sync_name ->
@@ -183,7 +210,8 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         | PBind "_", _ -> (tc, [])
         | PBind name, _ ->
             var_exists pattern name tc;
-            (Tctxt.add_local tc name (ty, const), [ (name, ty, value, const) ])
+            ( Tctxt.add_local tc name (ty, const),
+              [ (name, ty, Gpu.Initialized value, const) ] )
         | PTuple patterns, Typed_ast.TTuple types ->
             Ast.validate_tuple_arity type_error pattern patterns;
             if List.length patterns <> List.length types then
@@ -204,30 +232,22 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         bind tc pattern (Typed_ast.Id (temporary, ty)) ty
       in
       ( tc',
-        Typed_ast.Destructure ((temporary, ty, te, true) :: declarations),
+        Typed_ast.Destructure
+          ((temporary, ty, Gpu.Initialized te, true) :: declarations),
         false )
-  | Decl (i, annotation, init, const) ->
+  | Decl (Ordinary (i, annotation, init, const)) ->
       var_exists stmt_n i tc;
       let te, ty =
         type_variable_initializer stmt_n tc annotation init enclosing_class
       in
       let tc' = Tctxt.add_local tc i (ty, const) in
-      (tc', Typed_ast.Decl (i, ty, te, const), false)
-  | SharedDecl (name, annotation) ->
+      (tc', Typed_ast.Decl (i, ty, Gpu.Initialized te, const), false)
+  | Decl (Block_shared (name, annotation)) ->
       require_gpu_context tc stmt_n "Shared storage";
       var_exists name name.elt tc;
-      let ty = validate_and_convert_ty annotation tc annotation.elt in
-      let fixed_binding =
-        match ty with
-        | TRef (RArray (element, _)) when is_gpu_storage_scalar element -> true
-        | ty when is_gpu_storage_scalar ty -> false
-        | _ ->
-            type_error annotation
-              "Shared storage requires a supported scalar or a fixed-size \
-               array of supported scalars."
-      in
+      let ty, fixed_binding = type_shared_storage tc annotation in
       let tc = Tctxt.add_local tc name.elt (ty, fixed_binding) in
-      (tc, Typed_ast.SharedDecl (name.elt, ty, stmt_n.loc), false)
+      (tc, Typed_ast.Decl (name.elt, ty, Gpu.Block_shared, fixed_binding), false)
   | Assn (lhs, op, rhs) ->
       let tlhs, lhsty = type_lvalue tc lhs enclosing_class in
       validate_assignment_operator stmt_n op lhsty;
@@ -348,6 +368,7 @@ and type_lvalue (tc : Tctxt.t) (lhs : Ast.exp node)
     (enclosing_class : id option) : Typed_ast.exp * Typed_ast.ty =
   match lhs.elt with
   | Id id -> (
+      check_shared_global_access tc lhs id;
       match (lookup_gpu_variable tc id, Tctxt.lookup_option id tc) with
       | Some _, _ ->
           require_gpu_context tc lhs id;
@@ -496,7 +517,8 @@ and type_exp ?(expected : Typed_ast.ty option) (tc : Tctxt.t) (e : Ast.exp node)
       | None -> (
           match Tctxt.lookup_global_option i tc with
           | Some (t, _) ->
-              if in_device_code tc then
+              check_shared_global_access tc e i;
+              if in_device_code tc && not (List.mem i tc.shared_globals) then
                 type_error e
                   "Host globals and functions are unavailable in GPU functions.";
               check_expected_ty expected t e;
@@ -1073,9 +1095,7 @@ and type_call ?expected tc node f args from_exp enclosing_class =
   match (gpu_function, f.elt) with
   | _ when is_gpu_sync tc enclosing_class f ->
       require_gpu_context tc node "sync()";
-      if tc.gpu_backends <> Some Gpu.Cuda then
-        type_error node
-          "sync() requires a CUDA device target. Compile with --cuda alone.";
+      require_cuda_target tc node "sync()";
       let ty = Typed_ast.TRef (RFun ([], RetVoid)) in
       apply (Typed_ast.Id ("llvm.nvvm.barrier0", ty)) ty
   | Some (Gpu.Global _), _ ->
@@ -1385,6 +1405,7 @@ and type_lambda_scope (tc : Tctxt.t) enclosing_class (scope : exp node list) =
         match v with
         | Id i -> (
             reject_gpu_function_value tc enclosing_class i en;
+            check_shared_global_access tc en i;
             match Tctxt.lookup_option i tc with
             | Some (t, _) ->
                 let tid = Typed_ast.Id (i, t) in

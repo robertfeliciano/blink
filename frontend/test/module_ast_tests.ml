@@ -73,21 +73,23 @@ let test_exported_global_location _ =
           };
           { elt = { declaration = Global counter; export_loc = None }; _ };
         ] ) ->
-      assert_equal "answer" answer.elt.gname;
+      assert_equal "answer" (variable_name answer.elt);
       assert_bool "export survives printing"
         (Core.String.is_substring (show_prog program) ~substring:"export ");
       assert_equal ("module.bl", (1, 1), (1, 7)) export_loc;
       let filename, (line, _), _ = answer.loc in
       assert_equal "module.bl" filename;
       assert_equal 1 line;
-      (match answer.elt.ginit with
-      | Some initial ->
+      (match answer.elt with
+      | Ordinary (_, _, Some initial, true) ->
           let file, (line, column), _ = initial.loc in
           assert_equal "module.bl" file;
           assert_equal 1 line;
           assert_equal 28 column
-      | None -> assert_failure "missing constant initializer range");
-      assert_equal None counter.elt.ginit
+      | _ -> assert_failure "missing constant initializer range");
+      assert_equal
+        (Ordinary ("counter", Some (TInt (TSigned Ti32)), None, false))
+        counter.elt
   | _ -> assert_failure "exported globals should preserve source ranges"
 
 let located line first last value =

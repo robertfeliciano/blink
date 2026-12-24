@@ -315,13 +315,7 @@ struct StmtToStringVisitor {
     std::string operator()(const Assn& s) const {
         return indent(indentLevel) + expToString(*s.lhs) + " = " + expToString(*s.rhs) + ";";
     }
-    std::string operator()(const VDecl& s) const {
-        return indent(indentLevel) + (s.is_const ? "const " : "let ") + s.id + ": " + tyToString(s.ty) + " = " +
-               expToString(*s.init) + ";";
-    }
-    std::string operator()(const SharedDecl& s) const {
-        return indent(indentLevel) + "shared " + s.id + ": " + tyToString(s.ty) + ";";
-    }
+    std::string operator()(const VDecl& s) const { return indent(indentLevel) + vdeclToString(s); }
     std::string operator()(const Ret& s) const {
         if (s.value.has_value())
             return indent(indentLevel) + "return " + expToString(*s.value.value()) + ";";
@@ -471,7 +465,7 @@ std::string cdeclToString(const CDecl& c) {
 std::string programToString(const Program& prog) {
     std::ostringstream oss;
     for (const auto& g : prog.globals) {
-        oss << gdeclToString(g) << "\n\n";
+        oss << vdeclToString(g) << "\n\n";
     }
     for (const auto& interface : prog.interfaces) {
         oss << "interface " << interface.iname << " {\n";
@@ -494,7 +488,10 @@ std::string programToString(const Program& prog) {
     return oss.str();
 }
 
-std::string gdeclToString(const GDecl& g) {
-    return std::string(g.gconst ? "const " : "let ") + g.gname + ": " + tyToString(g.gtyp) + " = " +
-           expToString(*g.ginit) + ";";
+std::string vdeclToString(const VDecl& declaration) {
+    const std::string binding = declaration.id + ": " + tyToString(declaration.ty);
+    if (std::holds_alternative<BlockShared>(declaration.storage))
+        return "shared " + binding + ";";
+    return (declaration.is_const ? "const " : "let ") + binding + " = " +
+           expToString(*std::get<std::unique_ptr<Exp>>(declaration.storage)) + ";";
 }

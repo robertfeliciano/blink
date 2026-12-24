@@ -70,11 +70,11 @@ let lower_interface_signature structs (p : proto) =
   let frtyp, ret_structs = transform_ret_ty p.frtyp structs in
   (add_cdecls ret_structs structs, { p with args; frtyp })
 
-let desugar_global (gn : Typed.gdecl) : gdecl =
-  let prelude, ginit = desugar_exp gn.ginit in
+let desugar_global declaration =
+  let prelude, declaration = desugar_vdecl declaration in
   if prelude <> [] then
     desugar_error "Global initializer requires runtime code.";
-  { gname = gn.gname; gtyp = convert_ty gn.gtyp; ginit; gconst = gn.gconst }
+  declaration
 
 (* Field defaults run when an object is constructed. Use the same declaration
    lowering as locals so tuple elements containing closures get their runtime
@@ -89,7 +89,8 @@ let lower_class_fields structs classes =
             let structs, lifted, prelude =
               lift_lambda_from_block structs []
                 (field.prelude
-                @ [ Decl (name, field.ftyp, Option.get field.init, true) ])
+                @ [ local_decl (name, field.ftyp, Option.get field.init, true) ]
+                )
             in
             let ty = fst (transform_ty field.ftyp structs) in
             ( (structs, functions @ lifted),
@@ -109,7 +110,12 @@ let gpu_annotation_location (Typed.Prog (_, fns, _, _, _, _)) =
       | Device loc | Global loc -> Some loc)
     fns
 
-let has_gpu_functions prog = Option.is_some (gpu_annotation_location prog)
+let is_shared_global (_, _, storage, _) =
+  match storage with Gpu.Block_shared -> true | Initialized _ -> false
+
+let has_gpu_declarations (Typed.Prog (_, _, _, _, globals, _) as prog) =
+  Option.is_some (gpu_annotation_location prog)
+  || List.exists is_shared_global globals
 
 let has_host_main (Typed.Prog (_, fns, _, _, _, _)) =
   List.exists
@@ -134,11 +140,12 @@ let desugar_program ?gpu_backends ?(host = false) (prog : Typed.program) :
     prog
   in
   let is_device (fn : Typed.fdecl) = Gpu.is_device_code fn.execution_space in
-  let device_image = (not host) && has_gpu_functions prog in
+  let device_image = (not host) && has_gpu_declarations prog in
+  let gds = List.filter (fun g -> is_shared_global g = device_image) gds in
   let fns, cns, pns, gds, interfaces =
     if host then
       (List.filter (fun fn -> not (is_device fn)) fns, cns, pns, gds, interfaces)
-    else if device_image then (List.filter is_device fns, cns, [], [], [])
+    else if device_image then (List.filter is_device fns, cns, [], gds, [])
     else (fns, cns, pns, gds, interfaces)
   in
   let desugared_fns = List.map desugar_fn fns in

@@ -58,7 +58,7 @@ let builtin_test (spelling, builtin, type_name) =
         [
           {
             execution_space = Gpu.Global _;
-            body = [ T.Decl (_, ty, read, _) ];
+            body = [ T.Decl (_, ty, Gpu.Initialized read, _) ];
             _;
           };
           {
@@ -115,20 +115,52 @@ let test_shared_lowering _ =
 }|}
   in
   match
-    Desugaring.Desugar.desugar_prog ~gpu_backends:Gpu.Cuda (type_ok source)
+    Desugaring.Desugar.desugar_prog ~gpu_backends:Gpu.Cuda
+      (type_ok ~gpu_backends:Gpu.Cuda source)
   with
   | Ok (D.Prog (_, [ _; { body = first :: second :: _; _ } ], [], [], [], []))
     -> (
       match (first, second) with
-      | ( D.SharedDecl ("tile", TRef (RArray (TInt (TSigned Ti32), 4)), tile_loc),
-          D.SharedDecl ("count", TInt (TUnsigned Tu32), count_loc) ) ->
-          assert_bool tile_loc
-            (Core.String.is_prefix tile_loc ~prefix:"gpu.bl[4.");
-          assert_bool count_loc
-            (Core.String.is_prefix count_loc ~prefix:"gpu.bl[5.")
+      | ( D.Decl
+            ( "tile",
+              TRef (RArray (TInt (TSigned Ti32), 4)),
+              Gpu.Block_shared,
+              true ),
+          D.Decl ("count", TInt (TUnsigned Tu32), Gpu.Block_shared, false) ) ->
+          ()
       | _ -> assert_failure "Expected shared declarations without initializers")
   | Ok _ -> assert_failure "Expected lowered device definitions"
   | Error error -> assert_failure (Core.Error.to_string_hum error)
+
+let test_module_shared_lowering _ =
+  let source =
+    {|let count: i32 = 2;
+shared tile: [u32; 4];
+shared base: u32;
+@global fun kernel() { base = 1; tile[threadIdx.x] = base; }
+fun main() => i32 { return count; }|}
+  in
+  let typed = type_ok ~gpu_backends:Gpu.Cuda source in
+  let globals ~host =
+    match
+      Desugaring.Desugar.desugar_prog ~gpu_backends:Gpu.Cuda ~host typed
+    with
+    | Ok (D.Prog (_, _, _, _, globals, _)) -> globals
+    | Error error -> assert_failure (Core.Error.to_string_hum error)
+  in
+  (match globals ~host:false with
+  | [
+   ("tile", D.TRef (RArray (TInt (TUnsigned Tu32), 4)), Gpu.Block_shared, true);
+   ("base", D.TInt (TUnsigned Tu32), Gpu.Block_shared, false);
+  ] ->
+      ()
+  | _ -> assert_failure "Expected only shared declarations in the device image");
+  match globals ~host:true with
+  | [
+   ("count", D.TInt (TSigned Ti32), Gpu.Initialized (D.Int ("2", _)), false);
+  ] ->
+      ()
+  | _ -> assert_failure "Expected only ordinary globals in the host image"
 
 let test_sync_lowering _ =
   let source =
@@ -202,9 +234,9 @@ fun main() {
               ( Id (block_input, _),
                 [ Fixed_axis "8"; Default_axis; Default_axis ] ),
               [ (Id (argument_input, TBool), TBool, None) ] )
-          :: Decl (argument, TBool, Bool true, true)
-          :: Decl (block, _, Int ("8", _), true)
-          :: Decl (grid, _, Tuple _, true)
+          :: Decl (argument, TBool, Gpu.Initialized (Bool true), true)
+          :: Decl (block, _, Gpu.Initialized (Int ("8", _)), true)
+          :: Decl (grid, _, Gpu.Initialized (Tuple _), true)
           :: _) ->
           assert_equal [ grid; block; argument ]
             [ grid_input; block_input; argument_input ];
@@ -404,7 +436,10 @@ let suite =
          "device lowering preserves built-ins and roles"
          >:: test_device_lowering;
          "host lowering materializes launch operands" >:: test_host_lowering;
-         "shared storage keeps its type and range" >:: test_shared_lowering;
+         "shared storage lowers as an uninitialized variable"
+         >:: test_shared_lowering;
+         "shared module declarations belong to the device image"
+         >:: test_module_shared_lowering;
          "sync lowers to an ordinary call in kernels and helpers"
          >:: test_sync_lowering;
          ( "a user-defined sync remains an ordinary function" >:: fun _ ->
@@ -548,6 +583,16 @@ fun main() {
                   ( "shared declaration on host",
                     "fun main() { shared value: i32; }",
                     "Shared storage is only available in @device and @global" );
+                  ( "host assignment to module shared storage",
+                    "shared value: i32; fun main() { value = 1; }",
+                    "Shared storage is only available in @device and @global" );
+                  ( "host lambda capture of module shared storage",
+                    "shared value: i32; fun main() { let read = fn[value]() -> \
+                     i32 { return value; }; }",
+                    "Shared storage is only available in @device and @global" );
+                  ( "host initializer reads a shared variable",
+                    "shared value: i32; const copy = value;",
+                    "Global initializer cannot read shared variable value" );
                   ( "sync on host",
                     "fun main() { sync(); }",
                     "sync() is only available in @device and @global functions"

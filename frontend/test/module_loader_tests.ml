@@ -305,14 +305,16 @@ let test_qualified_uses _ =
        {
          elt =
            Decl
-             ( _,
-               _,
-               Some
-                 {
-                   elt = Proj ({ elt = Cast (_, TRef (RClass q)); _ }, "radius");
-                   _;
-                 },
-               _ );
+             (Ordinary
+                ( _,
+                  _,
+                  Some
+                    {
+                      elt =
+                        Proj ({ elt = Cast (_, TRef (RClass q)); _ }, "radius");
+                      _;
+                    },
+                  _ ));
          _;
        };
       ] ->

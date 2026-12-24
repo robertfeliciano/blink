@@ -98,14 +98,13 @@ type exp =
   | Tuple of exp list * ty
   | TupleProj of exp * int * ty
 
-and vdecl = id * ty * exp * bool
+and vdecl = id * ty * exp Util.Gpu.storage * bool
 (* and ldecl = id * ref_ty * exp *)
 
 and stmt =
   | Assn of exp * aop * exp * ty
   | Destructure of vdecl list
   | Decl of vdecl (* includes whether it was declared as constant or not *)
-  | SharedDecl of id * ty * Util.Range.t
   | Ret of exp option
   | SCall of
       exp
@@ -181,7 +180,6 @@ type proto = {
   args : ty list;
 }
 
-type gdecl = { gname : id; gtyp : ty; ginit : exp; gconst : bool }
 type ifield = { fieldName : id; ftyp : ty; fconst : bool }
 type idecl = { iname : id; protos : proto list; fields : ifield list }
 
@@ -191,5 +189,5 @@ type program =
       * fdecl list
       * cdecl list
       * proto list
-      * gdecl list
+      * vdecl list
       * idecl list
