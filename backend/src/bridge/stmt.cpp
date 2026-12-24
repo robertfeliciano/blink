@@ -3,6 +3,7 @@
 #include <bridge/types.h>
 #include <caml/custom.h>
 #include <caml/mlvalues.h>
+#include <cuda_launch_abi.h>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -45,6 +46,22 @@ static GpuLaunchDimensions convert_launch_dimensions(value v) {
     if (axes != Val_emptylist)
         throw std::runtime_error("GPU launch dimensions require three axes");
     return dimensions;
+}
+
+static std::optional<uint32_t> convert_transfer_directions(value option) {
+    if (option == Val_none)
+        return std::nullopt;
+    // Util.Gpu.buffer_transfer has three nullary constructors in this order.
+    switch (Int_val(Field(option, 0))) {
+        case 0:
+            return BLINK_CUDA_UPLOAD;
+        case 1:
+            return BLINK_CUDA_DOWNLOAD;
+        case 2:
+            return BLINK_CUDA_UPLOAD | BLINK_CUDA_DOWNLOAD;
+        default:
+            throw std::runtime_error("Unknown GPU array transfer direction");
+    }
 }
 
 Stmt convert_stmt(value v) {
@@ -109,10 +126,14 @@ Stmt convert_stmt(value v) {
                                  {}};
                 for (value args = Field(v, 4); args != Val_emptylist; args = Field(args, 1)) {
                     value arg = Field(args, 0);
-                    launch.args.emplace_back(std::make_unique<Exp>(convert_exp(Field(arg, 0))),
-                                             convert_ty(Field(arg, 1)));
+                    launch.args.push_back({std::make_unique<Exp>(convert_exp(Field(arg, 0))), convert_ty(Field(arg, 1)),
+                                           convert_transfer_directions(Field(arg, 2))});
                 }
                 result.val = std::move(launch);
+                break;
+            }
+            case Constants::STMT_SharedDecl: {
+                result.val = SharedDecl{String_val(Field(v, 0)), convert_ty(Field(v, 1)), String_val(Field(v, 2))};
                 break;
             }
             case Constants::STMT_If: { // If of exp * block * block

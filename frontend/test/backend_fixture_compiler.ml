@@ -151,7 +151,7 @@ let array_callback () =
 
 let object_field () =
   let field name =
-    DA.{ prelude = []; fieldName = name; ftyp = i32; init = int 0 }
+    DA.{ prelude = []; fieldName = name; ftyp = i32; init = Some (int 0) }
   in
   let box =
     DA.
@@ -225,7 +225,8 @@ let interface_dispatch () =
         cname = "Box";
         annotations = [];
         impls = [ { iname = "Value"; methods = [ "box_get"; "box_set" ] } ];
-        fields = [ { prelude = []; fieldName = "n"; ftyp = i32; init = int 0 } ];
+        fields =
+          [ { prelude = []; fieldName = "n"; ftyp = i32; init = Some (int 0) } ];
       }
   in
   let receiver = DA.Id ("this", box_ty) in
@@ -297,7 +298,9 @@ let interface_dispatch () =
 
 let interface_fields () =
   let interface_ty = DA.TRef (DA.RInterface "Fields") in
-  let field fieldName ftyp init = DA.{ prelude = []; fieldName; ftyp; init } in
+  let field fieldName ftyp init =
+    DA.{ prelude = []; fieldName; ftyp; init = Some init }
+  in
   let enabled = field "enabled" DA.TBool (DA.Bool true) in
   let count = field "count" i32 (int 0) in
   let first =

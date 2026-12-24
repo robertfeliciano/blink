@@ -1,0 +1,41 @@
+type Tile = [u32; 4];
+type Output = [u32; 8];
+
+@C fun puts(message: string) => i32;
+
+@device fun load(tile: Tile, lane: u32) => u32 {
+    return tile[lane];
+}
+
+@device fun stage(value: u32, lane: u32) => u32 {
+    shared tile: Tile;
+    // Each thread writes and reads its own slot.
+    tile[lane] = value;
+    return load(tile, lane);
+}
+
+@global(out=[out])
+fun fill(out: Output) {
+    let lane = threadIdx.x;
+    let index = blockIdx.x * blockDim.x + lane;
+    const offset: u32 = 10;
+    if lane == 0 {
+        shared first: u32;
+        first = index + offset;
+        out[index] = stage(first, lane);
+    } else {
+        out[index] = stage(index + offset, lane);
+    }
+}
+
+fun main() => i32 {
+    let out: Output;
+    fill<<<2, 4>>>(out);
+
+    for i in 0..8 {
+        if out[i] != (i + 10) as u32 {
+            return 1;
+        }
+    }
+    return puts("Blink CUDA shared memory passed") < 0 ? 1 : 0;
+}

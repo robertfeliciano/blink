@@ -48,7 +48,10 @@ let rec desugar_stmt (stmt : Typed.stmt) : D.stmt list =
         List.map desugar_launch_operand launch.arguments |> flatten
       in
       let arguments =
-        List.combine arguments (List.map convert_ty launch.argument_types)
+        List.map2
+          (fun exp (ty, transfer) -> (exp, convert_ty ty, transfer))
+          arguments
+          (List.combine launch.argument_types launch.buffer_transfers)
       in
       let location = Util.Range.string_of_range launch.location in
       grid_setup @ block_setup @ arg_setup
@@ -203,6 +206,10 @@ let rec desugar_stmt (stmt : Typed.stmt) : D.stmt list =
   | Decl v ->
       let estmts, v' = desugar_vdecl v in
       estmts @ [ Decl v' ]
+  | SharedDecl (name, ty, location) ->
+      [
+        D.SharedDecl (name, convert_ty ty, Util.Range.string_of_range location);
+      ]
   | Ret eo -> (
       match eo with
       | None -> [ Ret None ]

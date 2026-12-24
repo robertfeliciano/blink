@@ -5,7 +5,8 @@ type Product = [f32; 8];
 @C fun puts(text: string) => i32;
 
 // Multiply a row-major 2-by-3 matrix by a row-major 3-by-4 matrix.
-@global fun matmul(a: Left, b: Right, out: Product) {
+@global(in=[a, b], out=[out])
+fun matmul(a: Left, b: Right, out: Product) {
     let col = blockIdx.x * blockDim.x + threadIdx.x;
     let row = blockIdx.y * blockDim.y + threadIdx.y;
     if row >= 2 or col >= 4 {

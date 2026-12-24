@@ -70,9 +70,9 @@ void DeclToLLVisitor::codegenFDecl(const FDecl& f) {
 
         std::string argName = f.args[argNum].second;
         llvm::Type* argType = llFun->getFunctionType()->getParamType(argNum);
-        gen.varEnv[argName] = gen.builder->CreateAlloca(argType, nullptr, llvm::Twine(argName));
-
-        gen.builder->CreateStore(&arg, gen.varEnv[argName]);
+        auto*       slot    = gen.builder->CreateAlloca(argType, nullptr, llvm::Twine(argName));
+        gen.varEnv[argName] = {slot, argType};
+        gen.builder->CreateStore(&arg, slot);
     }
 
     for (auto& stmtNode : f.body) {

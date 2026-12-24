@@ -408,9 +408,9 @@ fun main() => i32 {
            [
              ([ "state" ], "export let count = 40; export const limit: i32 = 2;");
              ( [ "main" ],
-               "import state as shared; const increment = shared.limit; fun \
-                main() => i32 { shared.count += increment; return \
-                shared.count; }" );
+               "import state as storage; const increment = storage.limit; fun \
+                main() => i32 { storage.count += increment; return \
+                storage.count; }" );
            ];
          types "global same spellings and local shadowing"
            [

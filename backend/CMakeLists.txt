@@ -63,6 +63,7 @@ llvm_map_components_to_libnames(llvm_libs
 )
 
 add_library(backend STATIC ${SOURCES})
+target_include_directories(backend PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../runtime")
 target_compile_definitions(backend PRIVATE CAML_NAME_SPACE)
 set_target_properties(backend PROPERTIES
     OUTPUT_NAME "backend"

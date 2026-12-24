@@ -6,7 +6,8 @@ type Vec4 = [f32; 4];
     return a[i] + b[i];
 }
 
-@global fun add(a: Vec4, b: Vec4, count: u32, out: Vec4) {
+@global(in=[a, b], out=[out])
+fun add(a: Vec4, b: Vec4, count: u32, out: Vec4) {
     let i = blockIdx.x * blockDim.x + threadIdx.x;
     if i < count {
         out[i] = sum(a, b, i);

@@ -86,7 +86,12 @@ and stmt =
   | Continue
   | InterfaceSCall of exp * int * exp list * ret_ty
   | GpuLaunch of
-      id * string * launch_dimensions * launch_dimensions * (exp * ty) list
+      id
+      * string
+      * launch_dimensions
+      * launch_dimensions
+      * (exp * ty * Util.Gpu.buffer_transfer option) list
+  | SharedDecl of id * ty * string
 
 and launch_dimensions = exp * launch_axis list
 
@@ -116,7 +121,13 @@ type proto = {
 type ifield = { fieldName : id; ftyp : ty; fconst : bool }
 type idecl = { iname : id; protos : proto list; fields : ifield list }
 type impl = { iname : id; methods : id list }
-type field = { prelude : stmt list; fieldName : id; ftyp : ty; init : exp }
+
+type field = {
+  prelude : stmt list;
+  fieldName : id;
+  ftyp : ty;
+  init : exp option;
+}
 
 type cdecl = {
   cname : id;

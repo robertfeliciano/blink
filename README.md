@@ -180,3 +180,39 @@ and stops on formatter failures or any remaining unstaged changes under
 `frontend/` or `backend/`, including changes that existed before formatting.
 Review and stage the desired changes, then retry the commit. The hook never
 stages files automatically.
+
+## CUDA interface arguments (proposed)
+
+The proposal would let a CUDA kernel accept an interface value selected at run
+time. It uses the existing launch syntax and transfer lists:
+
+```blink
+interface Counter {
+    let value: i32;
+}
+
+@global(in=[counter], out=[counter])
+fun increment(counter: Counter) {
+    counter.value += 1;
+}
+```
+
+The host value already contains an object pointer and a table pointer unique
+to the concrete class and interface pair. At launch, look up that table pointer
+to obtain the concrete class's buffer layout and an implementation ID. Pass the
+device object pointer and ID to the kernel. Reuse the current graph transfer
+path so a concrete argument and an interface argument that refer to the same
+object share one device allocation and combine their transfer directions.
+
+1. **Fields.** Use the implementation ID to select the field's byte offset
+   in the concrete device layout. Apply copy-back to the original host object.
+   Report an unsupported concrete layout at the launch site. Test two
+   implementations with different field offsets, choose between them at run
+   time, and verify both field updates and aliasing.
+2. **Methods.** Let implementations opt into device compilation and type-check
+   their bodies under GPU rules. Lower each interface call to a switch on the
+   implementation ID that calls the selected device method directly. Test
+   dispatch to each implementation and diagnostics for unavailable methods.
+
+Interface-typed CUDA arguments are pending. The current compiler accepts
+supported instances passed as concrete classes.

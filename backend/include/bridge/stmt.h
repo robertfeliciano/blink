@@ -27,6 +27,12 @@ struct VDecl {
     bool                 is_const;
 };
 
+struct SharedDecl {
+    std::string id;
+    Ty          ty;
+    std::string location;
+};
+
 struct Ret {
     std::optional<std::shared_ptr<Exp>> value;
 };
@@ -73,15 +79,22 @@ struct GpuLaunchDimensions {
     std::array<GpuLaunchAxis, 3> axes;
 };
 
-struct GpuLaunch {
-    std::string                                      kernel;
-    std::string                                      location;
-    GpuLaunchDimensions                              grid;
-    GpuLaunchDimensions                              block;
-    std::vector<std::pair<std::unique_ptr<Exp>, Ty>> args;
+struct GpuLaunchArgument {
+    std::unique_ptr<Exp>    expression;
+    Ty                      type;
+    std::optional<uint32_t> directions;
 };
 
-using StmtVariant = std::variant<Assn, VDecl, Ret, SCall, If, While, Free, Break, Continue, InterfaceSCall, GpuLaunch>;
+struct GpuLaunch {
+    std::string                    kernel;
+    std::string                    location;
+    GpuLaunchDimensions            grid;
+    GpuLaunchDimensions            block;
+    std::vector<GpuLaunchArgument> args;
+};
+
+using StmtVariant =
+    std::variant<Assn, VDecl, Ret, SCall, If, While, Free, Break, Continue, InterfaceSCall, GpuLaunch, SharedDecl>;
 
 struct Stmt {
     StmtVariant val;

@@ -153,7 +153,7 @@ let rec lift_lambda ?captured_values (cs : cdecl list) (vname_opt : id option)
             prelude = [];
             fieldName = name;
             ftyp = field_ty;
-            init = create_default_init field_ty;
+            init = Some (create_default_init field_ty);
           } ))
       cs scope
   in
@@ -666,7 +666,7 @@ and lift_lambdas_from_stmt (cs : cdecl list) (fs : fdecl list)
       let cs' = add_cdecls tc_opt cs' in
 
       (cs', lfs @ rfs @ fs, lctxt, lss @ rss @ [ Assn (l', r', ty') ])
-  | (Break | Continue) as s -> (cs, fs, lctxt, [ s ])
+  | (Break | Continue | SharedDecl _) as s -> (cs, fs, lctxt, [ s ])
   | GpuLaunch _ as launch ->
       (* The preceding operand declarations contain all launch expressions. *)
       (cs, fs, lctxt, [ launch ])

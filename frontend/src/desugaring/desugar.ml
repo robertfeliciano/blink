@@ -88,11 +88,12 @@ let lower_class_fields structs classes =
             let name = gensym "field_default" in
             let structs, lifted, prelude =
               lift_lambda_from_block structs []
-                (field.prelude @ [ Decl (name, field.ftyp, field.init, true) ])
+                (field.prelude
+                @ [ Decl (name, field.ftyp, Option.get field.init, true) ])
             in
             let ty = fst (transform_ty field.ftyp structs) in
             ( (structs, functions @ lifted),
-              { field with ftyp = ty; prelude; init = Id (name, ty) } ))
+              { field with ftyp = ty; prelude; init = Some (Id (name, ty)) } ))
           (structs, functions) c.fields
       in
       let c = { c with fields } in
@@ -133,22 +134,49 @@ let desugar_program ?gpu_backends ?(host = false) (prog : Typed.program) :
     prog
   in
   let is_device (fn : Typed.fdecl) = Gpu.is_device_code fn.execution_space in
+  let device_image = (not host) && has_gpu_functions prog in
   let fns, cns, pns, gds, interfaces =
     if host then
       (List.filter (fun fn -> not (is_device fn)) fns, cns, pns, gds, interfaces)
-    else if has_gpu_functions prog then
-      (List.filter is_device fns, [], [], [], [])
+    else if device_image then (List.filter is_device fns, cns, [], [], [])
     else (fns, cns, pns, gds, interfaces)
   in
   let desugared_fns = List.map desugar_fn fns in
   let desugared_protos = List.map desugar_proto pns in
   let interfaces = List.map lower_interface interfaces in
-  let lower_class (c : Typed.cdecl) =
-    desugar_class ~impls:(impls_for_class interfaces c) c
+  let structs, field_functions, initial_fn_list =
+    if device_image then (
+      let class_defs = Hashtbl.create (List.length cns) in
+      List.iter (fun (c : Typed.cdecl) -> Hashtbl.add class_defs c.cname c) cns;
+      let layouts = Hashtbl.create 8 in
+      let rec include_type = function
+        | Typed.TRef (RClass name) when not (Hashtbl.mem layouts name) ->
+            let c = Hashtbl.find class_defs name in
+            Hashtbl.add layouts name (desugar_class_layout c);
+            List.iter
+              (fun (field : Typed.field) -> include_type field.ftyp)
+              c.fields
+        | Typed.TRef (RArray (element, _)) -> include_type element
+        | _ -> ()
+      in
+      List.iter
+        (fun (fn : Typed.fdecl) ->
+          List.iter (fun (ty, _) -> include_type ty) fn.args)
+        fns;
+      let layouts =
+        List.filter_map
+          (fun (c : Typed.cdecl) -> Hashtbl.find_opt layouts c.cname)
+          cns
+      in
+      (layouts, [], desugared_fns))
+    else
+      let lower_class (c : Typed.cdecl) =
+        desugar_class ~impls:(impls_for_class interfaces c) c
+      in
+      let extracted_methods, structs = List.split (List.map lower_class cns) in
+      let structs, field_functions = lower_class_fields structs structs in
+      (structs, field_functions, List.flatten extracted_methods @ desugared_fns)
   in
-  let extracted_methods, structs = List.split (List.map lower_class cns) in
-  let structs, field_functions = lower_class_fields structs structs in
-  let initial_fn_list = List.flatten extracted_methods @ desugared_fns in
   (* thread struct list and accumalte lifted functions while updating 
     fdecl body
     *)

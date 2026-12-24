@@ -25,8 +25,8 @@ Value* StmtToLLVisitor::operator()(const VDecl& s) {
     llvm::Type*       llTy   = init->getType();
     llvm::Function*   parent = gen.builder->GetInsertBlock()->getParent();
     llvm::IRBuilder<> tmp(&(parent->getEntryBlock()), parent->getEntryBlock().begin());
-    llvm::AllocaInst* var = tmp.CreateAlloca(init->getType(), nullptr, llvm::Twine(s.id));
-    gen.varEnv[s.id]      = var;
+    llvm::AllocaInst* var = tmp.CreateAlloca(llTy, nullptr, llvm::Twine(s.id));
+    gen.varEnv[s.id]      = {var, llTy};
     gen.builder->CreateStore(init, var);
     return init;
 }
@@ -57,7 +57,8 @@ Value* StmtToLLVisitor::operator()(const SCall& s) {
 
     auto it = gen.varEnv.find(s.callee);
     if (it != gen.varEnv.end()) {
-        llvm::Value* calleePtr = gen.builder->CreateLoad(gen.builder->getPtrTy(), it->second, s.callee + "_load");
+        llvm::Value* calleePtr =
+            gen.builder->CreateLoad(gen.builder->getPtrTy(), it->second.address, s.callee + "_load");
 
         std::vector<llvm::Type*> argTypes;
         argTypes.reserve(args.size());

@@ -25,6 +25,9 @@ let valid_programs =
     ( "GPU annotations and coordinate projection",
       "@device fun index() => u32 { return threadIdx.x; }\n\
        export @global fun kernel() { let x = index(); }" );
+    ( "kernel transfer lists",
+      "@global(out=[result], in=[a, b]) fun kernel(a: [u32; 4], b: [u32; 4], \
+       result: [u32; 4]) {}" );
     ( "prototype",
       "@C fun puts(s: string) => i32;\nfun main() => i32 { return 0; }" );
     ( "class and method",
@@ -61,12 +64,42 @@ let invalid_programs =
     ("missing semicolon", "fun main() => i32 { return 1 }");
     ("unclosed block", "fun main() => i32 { return 1;");
     ("invalid declaration", "fun main() => i32 { let = 1; return 0; }");
+    ("shared is reserved", "fun main() { let shared = 1; }");
+    ("shared declarations need a type", "@global fun kernel() { shared tile; }");
+    ( "shared declarations have no initializer",
+      "@global fun kernel() { shared tile: i32 = 1; }" );
+    ( "transfer lists take parameter names",
+      "@global(in=[data[0]]) fun kernel(data: [u32; 4]) {}" );
     ( "bracketed function type",
       "fun apply(f: [i32] -> i32) => i32 { return f(1); }" );
   ]
 
 let test_valid_program source _ = ignore (parse_exn source)
 let test_invalid_program source _ = assert_parse_error source
+
+let test_shared_declaration _ =
+  let program =
+    parse_exn "@global fun kernel() {\n  shared tile: [f32; 4];\n}"
+  in
+  match partition_declarations program with
+  | ( [
+        {
+          elt = { body = [ { elt = SharedDecl (name, annotation); loc } ]; _ };
+          _;
+        };
+      ],
+      [],
+      [],
+      [] ) ->
+      assert_equal "tile" name.elt;
+      assert_equal (TRef (RArray (TFloat Tf32, Z.of_int 4))) annotation.elt;
+      let _, (statement_line, statement_column), _ = loc in
+      let _, (name_line, name_column), _ = name.loc in
+      let _, (type_line, type_column), _ = annotation.loc in
+      assert_equal (2, 2, 2) (statement_line, name_line, type_line);
+      assert_bool "declaration, name, and type have distinct source ranges"
+        (statement_column < name_column && name_column < type_column)
+  | _ -> assert_failure "Expected a shared array declaration"
 
 let test_top_level_declarations _ =
   let source =
@@ -410,6 +443,7 @@ let suite =
   >::: [
          "valid programs" >::: valid_tests;
          "invalid programs" >::: invalid_tests;
+         "shared declaration and source ranges" >:: test_shared_declaration;
          "generic declarations" >:: test_generic_declarations;
          "generic parser boundaries" >:: test_generic_parser_boundaries;
          "kernel launch forms and source ranges" >:: test_kernel_launch_forms;

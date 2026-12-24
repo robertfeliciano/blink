@@ -160,9 +160,16 @@ The portable GPU frontend records execution space for `@device` helpers and
 Typing checks the target, geometry, and kernel arguments. GPU programs stop at
 the typed AST in `-check-only` mode. GPU code generation lowers device
 definitions and built-in reads for the selected targets. A CUDA program with a
-host `main` also lowers launch statements into the native program. Flat
-fixed-size arrays of supported scalars can be passed to CUDA kernels and
-indexed in device code. See `examples/cu/` for supported types.
+host `main` also lowers launch statements into the native program. CUDA kernels
+can index fixed-size arrays and read and write scalar fields of concrete class
+instances. Supported class fields include scalars, concrete class references,
+and fixed-size arrays of supported types. CUDA launches from Blink host code require
+explicit transfer directions for arrays and classes. Use parameter names in
+`@global(in=[a, b], out=[result])`. Bare `@global` marks a kernel entry point
+for scalar launches and device-image generation. See `examples/cu/`.
+CUDA `@global` and `@device` functions can declare uninitialized block shared
+scalars and flat fixed-size arrays as `shared name: Type;`. The declaration
+is scoped like a local, and each block gets its own instance of the storage.
 Classes track fields and method headers in a separate class context.
 Generic top-level functions use `fun identity<T>(value: T) => T` syntax. The source
 AST binds located `TParam` types before module resolution. Calls and function
@@ -258,6 +265,8 @@ method prototypes. Field slots and method slots are independent. Interface
 projections lower to a receiver, field slot, and value type, with receiver
 evaluation preserved through assignments and lambda lifting.
 The external `convert_caml_ast` declaration is the OCaml side of the FFI.
+Desugared class fields carry an optional initializer. CUDA device class
+layouts carry field types and names without host initializers or methods.
 Array expressions carry an `on_heap` boolean: `new [...]` sets it, while ordinary
 literals and default initializers clear it. The desugared `Array` fields are
 elements, array type, and `on_heap`, in that order; the bridge preserves the flag
@@ -304,8 +313,14 @@ Exercise every changed constructor through a backend or end-to-end test.
   host runtime, and runs the native module pipeline.
 - `backend/src/codegen/gpu.cpp` registers the selected GPU targets, lowers
   GPU built-in reads, and emits PTX or a linked AMD code object.
+- `backend/src/codegen/shared.cpp` lowers CUDA block shared declarations.
+- `backend/src/codegen/class_transfer.cpp` checks host and CUDA layouts and
+  emits buffer descriptors with the offsets and types of reference fields.
 - `runtime/cuda_launch.c` loads embedded PTX, executes synchronous launches,
-  and copies array arguments through temporary device buffers.
+  and copies array and class arguments through temporary device buffers.
+  It follows the reference descriptors from `runtime/cuda_launch_abi.h`,
+  combines transfer directions for aliases and cycles, and patches references
+  in device copies while preserving the host graph.
 - `backend/include/util/` and `backend/src/util/` provide debug and print tools.
 - `backend/CMakeLists.txt` discovers OCaml and LLVM and builds `libbackend.a`.
 
@@ -313,14 +328,15 @@ Exercise every changed constructor through a backend or end-to-end test.
 The pipeline registers the requested LLVM target before constructing the
 module and can configure its triple, CPU, features, and relocation model.
 `Generator` borrows the configured module and owns its lowering visitors.
-It also tracks local allocas, class/struct metadata, and loop branch targets.
+It also tracks local variable storage, class/struct metadata, and loop branch
+targets.
 Program codegen declares classes and function prototypes, then emits function
 bodies. The native pipeline declares its runtime functions before lowering
 and runs the requested LLVM optimization pipeline after lowering.
 Global storage is declared before function bodies and kept separately from local
-allocas. Reads and assignments share local-first address lookup. Exported globals
-have one module-owned identity and storage location across every import; source
-exports do not require LLVM external linkage.
+variable storage. Reads and assignments share local-first address lookup.
+Exported globals have one module-owned identity and storage location across
+every import; source exports do not require LLVM external linkage.
 The native module targets the build host and uses position-independent code.
 
 ### Tests

@@ -162,14 +162,19 @@ let create_lambda_struct (cname : string) (arg_tys : D.ty list) (rty : D.ret_ty)
   (* using generic i8* for env -> LLVM GEP uses opaque ptr anyway *)
   let fptr_ty = create_ptr_to (TRef (RFun (arg_tys, rty))) in
   let env_field : D.field =
-    { prelude = []; fieldName = "envptr"; ftyp = env_ty; init = Null env_ty }
+    {
+      prelude = [];
+      fieldName = "envptr";
+      ftyp = env_ty;
+      init = Some (Null env_ty);
+    }
   in
   let fptr_field : D.field =
     {
       prelude = [];
       fieldName = "lambdaptr";
       ftyp = fptr_ty;
-      init = Null fptr_ty;
+      init = Some (Null fptr_ty);
     }
   in
   { cname; fields = [ env_field; fptr_field ]; annotations = []; impls = [] }

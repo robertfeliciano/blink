@@ -432,7 +432,7 @@ let test_dfs_order context =
     write (Filename.concat project (name ^ ".bl")) source
   in
   save "main"
-    "import left; import right; import common as shared; fun main() => i32 { \
+    "import left; import right; import common as storage; fun main() => i32 { \
      return 0; }";
   save "left" "import common; export fun left() {}";
   save "right" "import common; export class Right {}";

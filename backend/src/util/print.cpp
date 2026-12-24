@@ -319,6 +319,9 @@ struct StmtToStringVisitor {
         return indent(indentLevel) + (s.is_const ? "const " : "let ") + s.id + ": " + tyToString(s.ty) + " = " +
                expToString(*s.init) + ";";
     }
+    std::string operator()(const SharedDecl& s) const {
+        return indent(indentLevel) + "shared " + s.id + ": " + tyToString(s.ty) + ";";
+    }
     std::string operator()(const Ret& s) const {
         if (s.value.has_value())
             return indent(indentLevel) + "return " + expToString(*s.value.value()) + ";";
@@ -350,7 +353,7 @@ struct StmtToStringVisitor {
         for (size_t i = 0; i < s.args.size(); ++i) {
             if (i)
                 out += ", ";
-            out += expToString(*s.args[i].first);
+            out += expToString(*s.args[i].expression);
         }
         return out + ");";
     }
@@ -455,7 +458,10 @@ std::string cdeclToString(const CDecl& c) {
         for (auto& pre : fld.prelude) {
             oss << indent(1) << stmtToString(*pre, 1) << "\n";
         }
-        oss << indent(1) << fld.fieldName << ": " << tyToString(fld.ftyp) << " = " << expToString(*fld.init) << ";\n";
+        oss << indent(1) << fld.fieldName << ": " << tyToString(fld.ftyp);
+        if (fld.init)
+            oss << " = " << expToString(*fld.init);
+        oss << ";\n";
     }
 
     oss << "};";

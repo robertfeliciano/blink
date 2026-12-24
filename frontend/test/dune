@@ -104,12 +104,17 @@
   fixtures/cuda_launch_stub.c
   fixtures/cuda_array_driver/cuda.h
   fixtures/cuda_array_driver/driver.c
+  fixtures/cuda_array_driver/transfers.bl
   ../../compile
   ../../runtime/cuda_launch.c
+  ../../runtime/cuda_launch_abi.h
   ../../runtime/stdlib/io.bl
   ../../runtime/stdlib/math.bl
   ../../runtime/stdlib/math_native.bl
+  ../../examples/cu/class_buffer.bl
+  ../../examples/cu/class_graph.bl
   ../../examples/cu/kernels.bl
+  ../../examples/cu/shared_memory.bl
   ../../examples/cu/vector_add.bl
   ../../examples/modules/main.bl
   ../../examples/modules/helper.bl

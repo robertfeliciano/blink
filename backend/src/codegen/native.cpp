@@ -27,13 +27,14 @@ namespace {
 
 } // namespace
 
-void emitNativeIR(const Program& program, llvm::StringRef filename, llvm::StringRef cudaPTX) {
+void emitNativeIR(const Program& program, llvm::StringRef filename, llvm::StringRef cudaPTX,
+                  const llvm::DataLayout* cudaDataLayout) {
     initializeNativeTarget();
     CompilationModule host("Module", {llvm::sys::getDefaultTargetTriple(), "generic", "", llvm::Reloc::PIC_});
     declareHostRuntime(host.ir());
     llvm::IRBuilder<> builder(host.ir().getContext());
     auto* cudaImage = cudaPTX.empty() ? nullptr : builder.CreateGlobalString(cudaPTX, "blink_cuda_ptx", 0, &host.ir());
-    Generator(host.ir(), cudaImage).codegenProgram(program);
+    Generator(host.ir(), cudaImage, cudaDataLayout).codegenProgram(program);
     if (cudaImage) {
         std::string              diagnostics;
         llvm::raw_string_ostream errors(diagnostics);

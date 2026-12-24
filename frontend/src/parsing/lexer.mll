@@ -93,6 +93,7 @@ rule read = parse
   | "let" { LET }
   | "new" { NEW }
   | "const" { CONST }
+  | "shared" { SHARED }
   | "type" { TYPE }
   | "void" { TVOID }
   | "i8"   { Ti8 }

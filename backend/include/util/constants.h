@@ -74,7 +74,8 @@ namespace Constants {
         STMT_While          = 5,
         STMT_Free           = 6,
         STMT_InterfaceSCall = 7,
-        STMT_GpuLaunch      = 8
+        STMT_GpuLaunch      = 8,
+        STMT_SharedDecl     = 9
     };
 
     enum CtrlTag { CTRL_Break = 0, CTRL_Continue = 1 };

@@ -31,11 +31,13 @@ struct Generator {
     std::unique_ptr<llvm::IRBuilder<>> builder;
     llvm::Module* const                mod;
     llvm::Constant* const              cudaImage;
+    const llvm::DataLayout* const      cudaDataLayout;
 
-    std::unordered_map<std::string, llvm::AllocaInst*>     varEnv;
+    std::unordered_map<std::string, VariableStorage>       varEnv;
     std::unordered_map<std::string, llvm::GlobalVariable*> globalEnv;
     std::unordered_map<std::string, llvm::StructType*>     structTypes;
     std::unordered_map<std::string, const CDecl*>          classEnv;
+    std::unordered_map<std::string, llvm::GlobalVariable*> cudaBufferLayouts;
 
     std::unordered_map<std::string, const InterfaceDecl*>                interfaceEnv;
     std::map<std::pair<std::string, std::string>, llvm::GlobalVariable*> interfaceTables;
@@ -59,11 +61,13 @@ struct Generator {
                                               const std::vector<std::unique_ptr<Exp>>& args);
     llvm::Value*         interfaceObject(llvm::Value* value);
 
-    explicit Generator(llvm::Module& module, llvm::Constant* cudaImage = nullptr);
+    explicit Generator(llvm::Module& module, llvm::Constant* cudaImage = nullptr,
+                       const llvm::DataLayout* cudaDataLayout = nullptr);
     Generator(const Generator&)            = delete;
     Generator& operator=(const Generator&) = delete;
 
     std::optional<VariableStorage> findVariableStorage(const std::string& id) const;
+    llvm::GlobalVariable*          cudaBufferLayout(const Ty& type, llvm::StringRef location);
 
     llvm::Value* codegenExp(const Exp& e) { return std::visit(expVisitor, e.val); }
 

@@ -20,6 +20,7 @@ type t = {
   generics : Generics.t option;
   execution_space : Util.Gpu.execution_space;
   gpu_functions : (id * Util.Gpu.execution_space) list;
+  kernel_transfers : (id * Util.Gpu.buffer_transfer option list) list;
   locals : ctxt;
   globals : ctxt;
   classes : class_ctxt;
@@ -33,6 +34,7 @@ let empty =
     generics = None;
     execution_space = Util.Gpu.Host;
     gpu_functions = [];
+    kernel_transfers = [];
     locals = [];
     globals = [];
     classes = [];

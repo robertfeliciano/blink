@@ -127,8 +127,9 @@ namespace {
         }
     }
 
-    void writeDeviceImage(const Program& program, const TargetConfig& config, llvm::CallingConv::ID convention,
-                          llvm::CodeGenFileType type, const GPUOutput& file) {
+    llvm::DataLayout writeDeviceImage(const Program& program, const TargetConfig& config,
+                                      llvm::CallingConv::ID convention, llvm::CodeGenFileType type,
+                                      const GPUOutput& file) {
         CompilationModule device("Blink GPU", config);
         Generator(device.ir()).codegenProgram(program);
         prepareKernels(device.ir(), program, convention);
@@ -147,6 +148,7 @@ namespace {
             output.clear_error();
             throw std::runtime_error("Could not write " + file.path().str() + ": " + error.message());
         }
+        return device.ir().getDataLayout();
     }
 
     void linkHIPImage(const GPUOutput& object, const GPUOutput& image) {
@@ -215,12 +217,13 @@ namespace {
 } // namespace
 
 void emitGPUImages(const Program& program, llvm::StringRef cudaCPU, llvm::StringRef hipCPU, const Program* host) {
-    std::optional<GPUOutput> ptx;
+    std::optional<GPUOutput>        ptx;
+    std::optional<llvm::DataLayout> cudaDataLayout;
     if (!cudaCPU.empty()) {
         initializeCUDA();
         auto config = gpuTargetConfig(cudaTriple, cudaCPU);
         ptx.emplace("new_output.ptx-%%%%%%");
-        writeDeviceImage(program, config, llvm::CallingConv::PTX_Kernel, assemblyFile, *ptx);
+        cudaDataLayout = writeDeviceImage(program, config, llvm::CallingConv::PTX_Kernel, assemblyFile, *ptx);
     }
 
     std::optional<GPUOutput> hsaco;
@@ -239,7 +242,7 @@ void emitGPUImages(const Program& program, llvm::StringRef cudaCPU, llvm::String
         auto image = llvm::MemoryBuffer::getFile(ptx->path());
         if (!image)
             throw std::runtime_error("Could not read the generated CUDA image: " + image.getError().message());
-        emitNativeIR(*host, "new_output.ll", (*image)->getBuffer());
+        emitNativeIR(*host, "new_output.ll", (*image)->getBuffer(), &*cudaDataLayout);
     }
 
     if (ptx)

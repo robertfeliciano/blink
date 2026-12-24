@@ -190,6 +190,8 @@ and show_stmt ?(lvl = 0) = function
         (indent (lvl + 1))
         (show_ty t)
   | Decl v -> show_vdecl ~lvl v
+  | SharedDecl (name, ty, _) ->
+      Printf.sprintf "%sSharedDecl(%s: %s)" (indent lvl) name (show_ty ty)
   | Ret eo ->
       let e_s =
         match eo with None -> "None" | Some e -> show_exp ~lvl:(lvl + 1) e
@@ -214,8 +216,15 @@ and show_stmt ?(lvl = 0) = function
         Printf.sprintf "%s [%s]" (show_exp input)
           (String.concat ", " (List.map show_axis axes))
       in
-      let show_argument (value, ty) =
-        Printf.sprintf "%s : %s" (show_exp value) (show_ty ty)
+      let show_argument (value, ty, transfer) =
+        let suffix =
+          match transfer with
+          | None -> ""
+          | Some Util.Gpu.Upload -> " [in]"
+          | Some Download -> " [out]"
+          | Some Upload_and_download -> " [in, out]"
+        in
+        Printf.sprintf "%s : %s%s" (show_exp value) (show_ty ty) suffix
       in
       Printf.sprintf "%sGpuLaunch(%s, %s, grid=%s, block=%s, [%s])" (indent lvl)
         kernel location (show_dimensions grid) (show_dimensions block)
@@ -280,9 +289,13 @@ let show_fdecl ?(lvl = 0) { frtyp; fname; args; body; annotations; inline } =
     (indent lvl)
 
 let show_field ?(lvl = 0) { prelude; fieldName; ftyp; init } =
-  Printf.sprintf "%s\n%s%s: %s = %s" (indent lvl) (show_block ~lvl prelude)
-    fieldName (show_ty ftyp)
-    (show_exp ~lvl:(lvl + 1) init)
+  let initial_value =
+    match init with
+    | Some value -> " = " ^ show_exp ~lvl:(lvl + 1) value
+    | None -> ""
+  in
+  Printf.sprintf "%s\n%s%s: %s%s" (indent lvl) (show_block ~lvl prelude)
+    fieldName (show_ty ftyp) initial_value
 
 let show_impl ?(lvl = 0) { iname; methods } =
   indent lvl ^ iname ^ " [" ^ String.concat ", " methods ^ "]"

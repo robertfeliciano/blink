@@ -79,6 +79,8 @@ Value* ExpToLLVisitor::operator()(const EBool& e) {
 
 Value* ExpToLLVisitor::operator()(const EId& e) {
     if (auto storage = gen.findVariableStorage(e.id)) {
+        if (storage->type->isArrayTy())
+            return gen.builder->CreatePointerCast(storage->address, gen.builder->getPtrTy(), e.id);
         return gen.builder->CreateLoad(storage->type, storage->address, e.id.c_str());
     }
 
@@ -324,7 +326,7 @@ Value* ExpToLLVisitor::operator()(const ECall& e) {
     // indirect call of a lambda (function pointer)
     auto it = gen.varEnv.find(calleeId);
     if (it != gen.varEnv.end()) {
-        llvm::AllocaInst* calleeSlot = it->second;
+        llvm::Value* calleeSlot = it->second.address;
 
         // load function pointer
         Value* calleePtr = gen.builder->CreateLoad(gen.builder->getPtrTy(), calleeSlot, calleeId + "_load");

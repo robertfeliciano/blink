@@ -350,7 +350,7 @@ and stmt_contains_lambda (stmt : DA.stmt) =
       exp_contains_lambda receiver || List.exists exp_contains_lambda args
   | DA.GpuLaunch (_, _, (grid, _), (block, _), arguments) ->
       exp_contains_lambda grid || exp_contains_lambda block
-      || List.exists (fun (exp, _) -> exp_contains_lambda exp) arguments
+      || List.exists (fun (exp, _, _) -> exp_contains_lambda exp) arguments
   | DA.SCall (_, args) | DA.Free args -> List.exists exp_contains_lambda args
   | DA.If (cond, then_block, else_block) ->
       exp_contains_lambda cond
@@ -358,7 +358,7 @@ and stmt_contains_lambda (stmt : DA.stmt) =
       || List.exists stmt_contains_lambda else_block
   | DA.While (cond, body) ->
       exp_contains_lambda cond || List.exists stmt_contains_lambda body
-  | DA.Break | DA.Continue -> false
+  | DA.Break | DA.Continue | DA.SharedDecl _ -> false
 
 let test_nested_lambda_lifting _ =
   let source =

@@ -91,6 +91,22 @@ let gpu_launch_tests =
            "@global fun kernel(limit: u32) {}\n\
             fun main() { kernel<<<1, 1>>>(true); }"
            "Expected u32";
+         invalid_launch "bare kernel cannot take a host array"
+           "@global fun kernel(data: [u32; 4]) {}\n\
+            fun main() { let data: [u32; 4]; kernel<<<1, 1>>>(data); }"
+           "Host array arguments require explicit in or out transfer lists";
+         ( "bare array kernel emits a device entry point" >:: fun context ->
+           in_temp_dir ~prefix:"blink-gpu-image" context (fun () ->
+               write_sources (Sys.getcwd ())
+                 [
+                   ( "main.bl",
+                     "@global fun kernel(data: [u32; 4]) { data[0] = 42; }" );
+                 ];
+               assert_success_silently "compile bare array kernel"
+                 (command ~options:[ "--cuda" ] "main.bl");
+               assert_contains ~substring:".visible .entry"
+                 (Core.In_channel.read_all "new_output.ptx");
+               assert_missing_outputs [ "new_output.ll" ]) );
        ]
 
 let gpu_backend_flag_tests =
@@ -316,43 +332,95 @@ fun main() => i32 {
                 ])
          [ "-O0"; "-O2" ]
 
-let cuda_array_launch_tests =
+let cuda_buffer_launch_tests =
   let example = executable_path "../../../../examples/cu/vector_add.bl" in
+  let selective = executable_path "fixtures/cuda_array_driver/transfers.bl" in
+  let class_example =
+    executable_path "../../../../examples/cu/class_buffer.bl"
+  in
+  let graph_example =
+    executable_path "../../../../examples/cu/class_graph.bl"
+  in
   let runtime = executable_path "../../../../runtime/cuda_launch.c" in
   let driver = executable_path "fixtures/cuda_array_driver/driver.c" in
-  "CUDA array transfers"
-  >::: List.map
+  let compile ?(store = "st.global.f32") optimization source =
+    let name = Filename.basename source in
+    write_sources (Sys.getcwd ()) [ (name, Core.In_channel.read_all source) ];
+    assert_success_silently "compile CUDA buffer kernel"
+      (command ~options:[ "--cuda"; optimization ] name);
+    assert_contains ~substring:store (Core.In_channel.read_all "new_output.ptx");
+    link_native ~inputs:[ "-I" ^ Filename.dirname driver; runtime; driver ] ()
+  in
+  "CUDA buffer transfers"
+  >::: List.concat_map
          (fun optimization ->
-           optimization >:: fun context ->
-           in_temp_dir ~prefix:"blink-cuda-arrays" context (fun () ->
-               write_sources (Sys.getcwd ())
-                 [ ("vector_add.bl", Core.In_channel.read_all example) ];
-               assert_success_silently "compile CUDA array kernel"
-                 (command ~options:[ "--cuda"; optimization ] "vector_add.bl");
-               assert_contains ~substring:"st.global.f32"
-                 (Core.In_channel.read_all "new_output.ptx");
-               link_native
-                 ~inputs:[ "-I" ^ Filename.dirname driver; runtime; driver ]
-                 ();
-               assert_exit_code 0 "timeout 10 ./program > program.stdout";
-               assert_equal "Blink CUDA vector addition passed\n"
-                 (Core.In_channel.read_all "program.stdout");
-               List.iter
-                 (fun (stage, operation) ->
-                   assert_exit_code 1
-                     ("BLINK_CUDA_FAIL=" ^ stage
-                    ^ " timeout 10 ./program > program.stdout 2> program.stderr"
-                     );
-                   assert_equal "" (Core.In_channel.read_all "program.stdout");
-                   let diagnostic = Core.In_channel.read_all "program.stderr" in
-                   assert_contains ~substring:"vector_add.bl[" diagnostic;
-                   assert_contains ~substring:(operation ^ " failed") diagnostic)
-                 [
-                   ("upload", "cuMemcpyHtoD");
-                   ("synchronize", "cuCtxSynchronize");
-                   ("download", "cuMemcpyDtoH");
-                 ]))
+           [
+             ( "class graph " ^ optimization >:: fun context ->
+               in_temp_dir ~prefix:"blink-cuda-graph" context (fun () ->
+                   compile ~store:"st.global" optimization graph_example;
+                   assert_exit_code 0 "timeout 10 ./program") );
+             ( "classes " ^ optimization >:: fun context ->
+               in_temp_dir ~prefix:"blink-cuda-classes" context (fun () ->
+                   compile ~store:"st.global" optimization class_example;
+                   assert_bool "host initializers stay out of the device image"
+                     (not
+                        (Core.String.is_substring
+                           (Core.In_channel.read_all "new_output.ptx")
+                           ~substring:"default_value"));
+                   assert_exit_code 0 "timeout 10 ./program") );
+             ( "annotated " ^ optimization >:: fun context ->
+               in_temp_dir ~prefix:"blink-cuda-transfers" context (fun () ->
+                   compile optimization selective;
+                   assert_exit_code 0 "timeout 10 ./program") );
+             ( "vector addition " ^ optimization >:: fun context ->
+               in_temp_dir ~prefix:"blink-cuda-arrays" context (fun () ->
+                   compile optimization example;
+                   assert_exit_code 0 "timeout 10 ./program > program.stdout";
+                   assert_equal "Blink CUDA vector addition passed\n"
+                     (Core.In_channel.read_all "program.stdout");
+                   List.iter
+                     (fun (stage, operation) ->
+                       assert_exit_code 1
+                         ("BLINK_CUDA_FAIL=" ^ stage
+                        ^ " timeout 10 ./program > program.stdout 2> \
+                           program.stderr");
+                       assert_equal ""
+                         (Core.In_channel.read_all "program.stdout");
+                       let diagnostic =
+                         Core.In_channel.read_all "program.stderr"
+                       in
+                       assert_contains ~substring:"vector_add.bl[" diagnostic;
+                       assert_contains ~substring:(operation ^ " failed")
+                         diagnostic)
+                     [
+                       ("upload", "cuMemcpyHtoD");
+                       ("synchronize", "cuCtxSynchronize");
+                       ("download", "cuMemcpyDtoH");
+                     ]) );
+           ])
          [ "-O0"; "-O2" ]
+
+let cuda_shared_memory_test =
+  let example = executable_path "../../../../examples/cu/shared_memory.bl" in
+  "CUDA scalar and array shared storage" >:: fun context ->
+  in_temp_dir ~prefix:"blink-cuda-shared" context (fun () ->
+      write_sources (Sys.getcwd ())
+        [ ("shared_memory.bl", Core.In_channel.read_all example) ];
+      assert_success_silently "compile CUDA shared storage"
+        (command ~options:[ "--cuda"; "-O0" ] "shared_memory.bl");
+      let ptx = Core.In_channel.read_all "new_output.ptx" in
+      List.iter
+        (fun substring -> assert_contains ~substring ptx)
+        [
+          ".shared .align 4 .b8";
+          "_$_tile[16];";
+          ".shared .align 4 .u32";
+          "_$_first;";
+          "st.shared.u32";
+          "cvta.shared.u64";
+        ];
+      assert_contains ~substring:"call void @blink_cuda_launch_buffers"
+        (Core.In_channel.read_all "new_output.ll"))
 
 let suite =
   "module native integration"
@@ -363,7 +431,8 @@ let suite =
              gpu_backend_flag_tests;
              gpu_image_tests;
              cuda_host_launch_tests;
-             cuda_array_launch_tests;
+             cuda_buffer_launch_tests;
+             cuda_shared_memory_test;
              ( "CUDA array transfer size preserves the full array length"
              >:: fun context ->
                skip_if (Sys.word_size < 64)
@@ -374,7 +443,7 @@ let suite =
                        ( "main.bl",
                          {|type Buffer = [u8; 4294967297];
 @C fun buffer() => Buffer;
-@global fun use(data: Buffer) {}
+@global(in=[data]) fun use(data: Buffer) {}
 fun main() { use<<<1, 1>>>(buffer()); }|}
                        );
                      ];
@@ -587,14 +656,14 @@ export fun bump() { count += step; }|}
                );
                ( "main.bl",
                  {|import count, step, read, from state;
-import state as shared;
+import state as storage;
 import bump from other;
 const increment = step;
 fun main() => i32 {
   bump();
-  if count != shared.count { return 1; }
+  if count != storage.count { return 1; }
   count -= increment;
-  shared.count += increment;
+  storage.count += increment;
   let getter: () -> i32 = read;
   let closure: () -> i32 = fn[]() { return count; };
   if getter() != closure() { return 2; }
@@ -911,9 +980,9 @@ fun main() => i32 {
                  "import state; export fun read() => i32 { return state.count; \
                   }" );
                ( "main.bl",
-                 "import left; import right; import state as shared; fun \
-                  main() => i32 { left.update(); shared.count += \
-                  shared.increment; return right.read(); }" );
+                 "import left; import right; import state as storage; fun \
+                  main() => i32 { left.update(); storage.count += \
+                  storage.increment; return right.read(); }" );
              ];
            native "global module isolation and constant imports"
              [
@@ -1106,8 +1175,8 @@ fun main() => i32 {
                  "import common; export fun read() => i32 { return \
                   common.answer(); }" );
                ( "app/right.bl",
-                 "import common as shared; export fun read() => i32 { return \
-                  shared.answer(); }" );
+                 "import common as storage; export fun read() => i32 { return \
+                  storage.answer(); }" );
                ( "main.bl",
                  "import app.left as a; import app.right as b; fun main() => \
                   i32 { return a.read() + b.read(); }" );

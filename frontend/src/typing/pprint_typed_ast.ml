@@ -211,6 +211,8 @@ and show_stmt ?(lvl = 0) = function
         (show_ty t)
   | Destructure vs -> String.concat "; " (List.map (show_vdecl ~lvl) vs)
   | Decl v -> show_vdecl ~lvl v
+  | SharedDecl (name, ty, _) ->
+      Printf.sprintf "%sSharedDecl(%s: %s)" (indent lvl) name (show_ty ty)
   | Ret eo ->
       let e_s =
         match eo with None -> "None" | Some e -> show_exp ~lvl:(lvl + 1) e

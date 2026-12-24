@@ -105,6 +105,7 @@ and stmt =
   | Assn of exp * aop * exp * ty
   | Destructure of vdecl list
   | Decl of vdecl (* includes whether it was declared as constant or not *)
+  | SharedDecl of id * ty * Util.Range.t
   | Ret of exp option
   | SCall of
       exp
@@ -136,6 +137,7 @@ and launch = {
   block : launch_dimensions;
   arguments : exp list;
   argument_types : ty list;
+  buffer_transfers : Util.Gpu.buffer_transfer option list;
 }
 
 and launch_dimensions = {

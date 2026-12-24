@@ -142,6 +142,7 @@ and stmt =
   | Destructure of pattern node * ty option * exp node * bool
   | Assn of exp node * aop * exp node
   | Decl of vdecl (* includes whether it was declared as constant or not *)
+  | SharedDecl of id node * ty node
   | Ret of exp node option
   | SCall of exp node * exp node list
   | SLaunch of launch
@@ -174,7 +175,18 @@ type gdecl = {
   gconst : bool;
 }
 
-type annotation = id node * exp node list option
+type annotation_args =
+  | Positional_args of exp node list
+  | Transfer_args of (id node * id node list) list
+
+type annotation = id node * annotation_args option
+
+let map_annotation_exps exp (name, args) =
+  let map = function
+    | Positional_args values -> Positional_args (List.map exp values)
+    | Transfer_args _ as transfers -> transfers
+  in
+  (name, Option.map map args)
 
 let has_annotation name annotations =
   List.exists (fun (id, _) -> id.elt = name) annotations
@@ -302,6 +314,7 @@ let type_mappers ty =
           Destructure (p, Option.map ty t, exp e, const)
       | Decl (i, t, e, const) ->
           Decl (i, Option.map ty t, Option.map exp e, const)
+      | SharedDecl (name, t) -> SharedDecl (name, { t with elt = ty t.elt })
       | Assn (e1, op, e2) -> Assn (exp e1, op, exp e2)
       | Ret e -> Ret (Option.map exp e)
       | SCall (f, es) -> SCall (exp f, List.map exp es)
@@ -334,10 +347,7 @@ let map_fdecl_types ty (fn : fdecl node) =
         type_params = map_type_params ty fn.elt.type_params;
         args = List.map (fun (t, i) -> (ty t, i)) fn.elt.args;
         frtyp = ret_ty fn.elt.frtyp;
-        annotations =
-          List.map
-            (fun (i, es) -> (i, Option.map (List.map exp) es))
-            fn.elt.annotations;
+        annotations = List.map (map_annotation_exps exp) fn.elt.annotations;
         body = block fn.elt.body;
       };
   }
@@ -356,10 +366,7 @@ let map_cdecl_types ty (cn : cdecl node) =
             cn.elt.fields;
         methods = List.map (map_fdecl_types ty) cn.elt.methods;
         annotations =
-          List.map
-            (fun (name, args) ->
-              (name, Option.map (List.map (map_exp_types ty)) args))
-            cn.elt.annotations;
+          List.map (map_annotation_exps (map_exp_types ty)) cn.elt.annotations;
       };
   }
 
@@ -427,10 +434,7 @@ let map_proto_types ty (pn : proto node) =
           | RetVoid -> RetVoid
           | RetVal t -> RetVal (ty t));
         annotations =
-          List.map
-            (fun (name, args) ->
-              (name, Option.map (List.map (map_exp_types ty)) args))
-            pn.elt.annotations;
+          List.map (map_annotation_exps (map_exp_types ty)) pn.elt.annotations;
       };
   }
 
@@ -659,6 +663,9 @@ and show_stmt ?(lvl = 0) = function
       in
       show_vdecl ~lvl (pattern p, t, Some e, const)
   | Decl v -> show_vdecl ~lvl v
+  | SharedDecl (name, t) ->
+      Printf.sprintf "%sSharedDecl(%s: %s)" (indent lvl) name.elt
+        (show_ty t.elt)
   | Ret exp_opt ->
       let e_s =
         match exp_opt with Some e -> show_node show_exp e | None -> "None"
@@ -727,7 +734,14 @@ let show_annotations annos =
          ^ "\n"
          ^
          match e with
-         | Some l -> String.concat "\n" (List.map (show_node show_exp) l)
+         | Some (Positional_args l) ->
+             String.concat "\n" (List.map (show_node show_exp) l)
+         | Some (Transfer_args lists) ->
+             let show_list (name, parameters) =
+               Printf.sprintf "%s=[%s]" name.elt
+                 (String.concat ", " (List.map (fun p -> p.elt) parameters))
+             in
+             "(" ^ String.concat ", " (List.map show_list lists) ^ ")"
          | None -> "")
        annos)
   ^ "\n"

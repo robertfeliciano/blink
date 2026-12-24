@@ -21,13 +21,47 @@ the NVIDIA driver. Use `--cuda-arch sm_86` for a GeForce RTX 3070 Ti.
 ./new_output.o
 ```
 
-Pass ordinary fixed-size arrays of scalar elements to `@global` kernels and
-index them in GPU code. The launch copies each distinct array to temporary
-device storage, waits for the kernel, then copies the contents back to the
-original host array. Stack arrays and arrays allocated with `new` use the same
-launch syntax. Arguments that refer to the same array share its device buffer.
-The runtime rejects null arrays and partially overlapping ranges. The example
-checks both a separate output array and an in-place addition.
+Passing fixed-size arrays from Blink host code requires explicit transfer
+lists. Use `@global(in=[a, b], out=[result])` to upload `a` and `b` and copy
+back `result`. List each array parameter at least once. Put a parameter in
+both lists when the kernel needs its original contents and the host needs the
+result. Output-only device storage starts uninitialized.
+
+Stack arrays and arrays allocated with `new` use the same launch syntax.
+When two arguments share a host array, they use one device buffer with the
+combined transfer directions. The runtime rejects null arrays and partially
+overlapping ranges. The vector addition example checks both a separate output
+array and an in-place addition.
+
+## Pass host class instances to a CUDA kernel
+
+```sh
+./compile --cuda examples/cu/class_buffer.bl
+./new_output.o
+```
+
+A class with boolean, integer fields up to 64 bits, `f32`, `f64`, concrete
+class references, or fixed-size arrays of supported types can use the same
+`in` and `out` transfer lists as arrays. CUDA code can pass instances to
+`@device` helpers, read reference fields, and update scalar fields and array
+elements. Reference fields and array slots that hold references keep their
+host links. Constructors, methods, and interface values are host-only.
+
+The example passes one input, one output, and one input/output object. Its
+second launch passes the same host instance as both input and output, so
+both parameters use one device allocation.
+
+```sh
+./compile --cuda examples/cu/class_graph.bl
+./new_output.o
+```
+
+The graph example transfers linked objects, a fixed array of class references,
+and nested scalar arrays. The runtime follows existing host links and copies
+each reachable allocation according to the combined directions of its roots.
+Aliases, cycles, and null links are preserved. Output-only objects receive the
+device addresses of their children while their scalar contents start
+uninitialized.
 
 ## Naive matrix multiplication
 
@@ -38,8 +72,27 @@ checks both a separate output array and an in-place addition.
 
 `matmul.bl` multiplies a row-major 2-by-3 matrix by a 3-by-4 matrix. Each
 in-bounds GPU thread computes one output element by taking a row-column dot
-product. The host checks all eight values after the automatic copy-back and
+product. The launch uploads the two inputs and copies back the product.
+The host checks all eight values after the automatic copy-back and
 prints `Blink CUDA matrix multiplication passed` on success.
+
+## Block shared memory
+
+```sh
+./compile --cuda examples/cu/shared_memory.bl
+./new_output.o
+```
+
+Inside an `@global` kernel or `@device` helper, declare CUDA block shared
+storage with `shared name: Type;`, for example `shared tile: [u32; 4];`
+or `shared first: u32;`. Each block gets its own uninitialized storage for
+each declaration. Shared scalars and array elements are writable. Use
+booleans, integers up to 64 bits, `f32`, `f64`, or flat fixed-size arrays of
+those types.
+
+The example launches two blocks of four threads. Each thread writes and reads
+its own shared array slot, which requires no block synchronization. The host
+checks all eight copied-back results and prints `Blink CUDA shared memory passed`.
 
 ## Compile Blink GPU kernels
 
@@ -64,8 +117,9 @@ from GPU code. Both can use the read-only `u32` components `.x`, `.y`, and `.z`
 of `threadIdx`, `blockIdx`, `blockDim`, and `gridDim`. `warpSize` is an `i32`
 whose value depends on the target. Device-image code generation supports
 booleans, integers up to 64 bits, `f32`, `f64`, scalar control flow, and direct
-calls to `@device` helpers. CUDA kernels and helpers can index flat arrays of
-these scalar types. Floating-point exponentiation requires device math
+calls to `@device` helpers. CUDA kernels and helpers can use fixed-size arrays,
+including nested arrays and arrays of concrete class references.
+Floating-point exponentiation requires device math
 libraries and `i128` and `u128` require wider integer lowering. Both are pending.
 
 The source shows a host launch with `inspect_threads<<<blocks, threads>>>(4096)`.

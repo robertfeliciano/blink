@@ -339,6 +339,9 @@ let resolve graph : (program, diagnostic) result =
               | Decl ((name, _, _, _) as declaration) ->
                   ( Decl (vdecl implicit locals declaration),
                     bind node locals name )
+              | SharedDecl (name, t) ->
+                  ( SharedDecl (name, { t with elt = ty t.elt }),
+                    bind name locals name.elt )
               | Assn (left, op, right) ->
                   (Assn (recurse left, op, recurse right), locals)
               | Ret value -> (Ret (Option.map recurse value), locals)
@@ -374,9 +377,9 @@ let resolve graph : (program, diagnostic) result =
       in
       let annotations values =
         List.map
-          (fun ((name, args) as annotation) ->
+          (fun ((name, _) as annotation) ->
             if Option.is_some (Util.Gpu.annotation name.elt) then annotation
-            else (name, Option.map (List.map (exp Names.empty Names.empty)) args))
+            else map_annotation_exps (exp Names.empty Names.empty) annotation)
           values
       in
       let args values =

@@ -22,8 +22,9 @@ let validate_gpu_annotations (Prog (_, declarations)) =
         | Some annotation -> (
             if space <> Gpu.Host then
               type_error name "Duplicate or conflicting GPU annotation.";
-            if Option.is_some args then
-              type_error name "GPU annotations do not take arguments.";
+            (match (annotation, args) with
+            | _, None | Gpu.Global_annotation, Some (Transfer_args _) -> ()
+            | _ -> type_error name "GPU annotations do not take arguments.");
             if has_annotation "C" fn.elt.annotations then
               type_error name "GPU annotations cannot be combined with @C.";
             if fn.elt.fname = "main" then
@@ -76,7 +77,7 @@ let type_annotations (tc : Tctxt.t) =
   List.map (fun (i, ens_opt) ->
       let e' =
         match ens_opt with
-        | Some ens ->
+        | Some (Positional_args ens) ->
             Some
               (List.map
                  (fun en ->
@@ -86,6 +87,8 @@ let type_annotations (tc : Tctxt.t) =
                        "Expected compile-constant or fully-typed lambda for \
                         annotation argument")
                  ens)
+        | Some (Transfer_args _) ->
+            type_error i "Transfer lists require a @global kernel."
         | None -> None
       in
       (i.elt, e'))
@@ -124,7 +127,7 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
         Option.value (List.assoc_opt fname tc.gpu_functions) ~default:Gpu.Host
   in
   if Gpu.is_device_code execution_space then (
-    List.iter (fun (ty, _) -> check_gpu_value fn ty) args';
+    List.iter (fun (ty, _) -> check_gpu_value tc fn ty) args';
     match frtyp' with RetVoid -> () | RetVal ty -> check_gpu_scalar fn ty);
   let body_context =
     List.fold_left
@@ -259,6 +262,63 @@ let create_proto_ctxt (tc : Tctxt.t) (pns : proto node list) : Tctxt.t =
   in
   aux tc pns
 
+let kernel_transfers (fn : fdecl node) args =
+  let annotation =
+    List.find_map
+      (function
+        | name, Some (Transfer_args lists) when name.elt = "global" ->
+            Some (name, lists)
+        | _ -> None)
+      fn.elt.annotations
+  in
+  match annotation with
+  | None -> None
+  | Some (annotation, lists) ->
+      let parameter_kinds =
+        List.map (fun (ty, name) -> (name, gpu_buffer_kind ty)) args
+      in
+      let add_list seen (key, parameters) =
+        if key.elt <> "in" && key.elt <> "out" then
+          type_error key "Expected an in or out transfer list.";
+        if List.mem_assoc key.elt seen then
+          type_error key ("Duplicate " ^ key.elt ^ " transfer list.");
+        let add_parameter names parameter =
+          (match List.assoc_opt parameter.elt parameter_kinds with
+          | None ->
+              type_error parameter
+                ("Unknown kernel parameter " ^ parameter.elt ^ ".")
+          | Some None ->
+              type_error parameter
+                "Transfer lists require array or class parameters."
+          | Some (Some _) -> ());
+          if List.mem parameter.elt names then
+            type_error parameter
+              ("Duplicate parameter " ^ parameter.elt ^ " in " ^ key.elt
+             ^ " transfer list.");
+          parameter.elt :: names
+        in
+        (key.elt, List.fold_left add_parameter [] parameters) :: seen
+      in
+      let lists = List.fold_left add_list [] lists in
+      let includes key name =
+        List.mem name (Option.value (List.assoc_opt key lists) ~default:[])
+      in
+      Some
+        (List.map
+           (function
+             | _, None -> None
+             | name, Some kind -> (
+                 match (includes "in" name, includes "out" name) with
+                 | true, true -> Some Gpu.Upload_and_download
+                 | true, false -> Some Gpu.Upload
+                 | false, true -> Some Gpu.Download
+                 | false, false ->
+                     type_error annotation
+                       (String.capitalize_ascii kind
+                       ^ " parameter " ^ name
+                       ^ " must be in an in or out transfer list.")))
+           parameter_kinds)
+
 let create_fn_ctxt (tc : Tctxt.t) (fns : fdecl node list) : Tctxt.t =
   let reconcile_proto tc (fn : fdecl node) func_type =
     let fname = fn.elt.fname in
@@ -277,8 +337,19 @@ let create_fn_ctxt (tc : Tctxt.t) (fns : fdecl node list) : Tctxt.t =
               (Printf.sprintf "Function with name %s already defined."
                  fn.elt.fname)
         | None ->
-            let func_type =
-              validate_and_convert_function_ty fn tc fn.elt.args fn.elt.frtyp
+            let args, ret =
+              validate_and_convert_signature fn tc fn.elt.args fn.elt.frtyp
+            in
+            let func_type = Typed_ast.TRef (RFun (List.map fst args, ret)) in
+            let tc =
+              match kernel_transfers fn args with
+              | Some transfers ->
+                  {
+                    tc with
+                    kernel_transfers =
+                      (fn.elt.fname, transfers) :: tc.kernel_transfers;
+                  }
+              | None -> tc
             in
             let new_tc = Tctxt.add_global tc fn.elt.fname (func_type, false) in
             let new_tc' = reconcile_proto new_tc fn func_type in

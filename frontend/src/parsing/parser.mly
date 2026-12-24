@@ -71,6 +71,7 @@ let loc (startpos:Lexing.position) (endpos:Lexing.position) (elt:'a) : 'a node =
 %token LET       /* let */
 %token NEW       /* new */
 %token CONST     /* const */
+%token SHARED    /* shared */
 %token TYPE      /* type */
 %token TVOID     /* void */
 /* integer tokens */
@@ -226,7 +227,19 @@ annotation:
       }
 
 annotation_args:
-  | LPAREN l=separated_list(COMMA, exp) RPAREN { l }
+  | LPAREN l=separated_list(COMMA, exp) RPAREN { Positional_args l }
+  | LPAREN l=separated_nonempty_list(COMMA, transfer_list) RPAREN { Transfer_args l }
+
+transfer_list:
+  | name=transfer_key EQUAL LBRACKET params=separated_list(COMMA, transfer_parameter) RBRACKET
+      { (name, params) }
+
+transfer_key:
+  | IN { loc $startpos $endpos "in" }
+  | name=IDENT { loc $startpos $endpos name }
+
+transfer_parameter:
+  | name=IDENT { loc $startpos $endpos name }
 
 fdecl_list:
   | /* empty */ { [] }
@@ -590,6 +603,10 @@ stmt:
       { loc $startpos $endpos (Destructure (p, t, init, true)) }
   | d=vdecl SEMI
       { loc $startpos $endpos @@ Decl(d) }
+  | SHARED id=IDENT COLON t=ty SEMI
+      { let name = loc $startpos(id) $endpos(id) id in
+        let annotation = loc $startpos(t) $endpos(t) t in
+        loc $startpos $endpos (SharedDecl (name, annotation)) }
   | p=lhs a=aop e=exp SEMI
       { loc $startpos $endpos @@ Assn(p,a,e) }
   | cs=call_stmt

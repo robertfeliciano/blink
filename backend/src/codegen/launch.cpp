@@ -55,24 +55,19 @@ namespace {
             return llvm::ConstantPointerNull::get(builder.getPtrTy());
 
         // Keep storage in the entry block for launches in loops. Scalars use
-        // parameter slots. The runtime replaces array bases with device slots.
+        // parameter slots. The runtime replaces host buffer addresses with device slots.
         auto&             entry = builder.GetInsertBlock()->getParent()->getEntryBlock();
         llvm::IRBuilder<> allocas(&entry, entry.begin());
         auto*             arrayType = llvm::ArrayType::get(builder.getPtrTy(), launch.args.size());
         auto*             addresses = allocas.CreateAlloca(arrayType, nullptr, "kernel_args");
         auto*             sizeType  = llvm::cast<llvm::IntegerType>(transferType->getElementType(0));
         for (unsigned idx = 0; idx < launch.args.size(); ++idx) {
-            const auto& [expression, type] = launch.args[idx];
-            auto* parameter                = gen.codegenExp(*expression);
-            if (type.tag == TyTag::TRef && type.ref_ty->tag == RefTyTag::RArray) {
-                auto* array       = llvm::cast<llvm::ArrayType>(gen.codegenType(type));
-                auto  elementSize = gen.mod->getDataLayout().getTypeAllocSize(array->getElementType()).getFixedValue();
-                auto  maxSize     = llvm::APInt::getAllOnes(sizeType->getBitWidth()).getLimitedValue();
-                if (array->getNumElements() > maxSize / elementSize)
-                    throw std::runtime_error(launch.location + ": CUDA array argument is too large to transfer");
-                auto bytes = array->getNumElements() * elementSize;
+            const auto& [expression, type, directions] = launch.args[idx];
+            auto* parameter                            = gen.codegenExp(*expression);
+            if (directions) {
+                auto* layout = gen.cudaBufferLayout(type, launch.location);
                 transfers.push_back(llvm::ConstantStruct::get(
-                    transferType, {llvm::ConstantInt::get(sizeType, idx), llvm::ConstantInt::get(sizeType, bytes)}));
+                    transferType, {llvm::ConstantInt::get(sizeType, idx), layout, builder.getInt32(*directions)}));
             } else {
                 // NVPTX represents kernel boolean parameters as bytes.
                 if (type.tag == TyTag::TBool)
@@ -102,8 +97,8 @@ Value* StmtToLLVisitor::operator()(const GpuLaunch& launch) {
     auto* grid     = gen.codegenExp(*launch.grid.input);
     auto* block    = gen.codegenExp(*launch.block.input);
     auto* sizeType = gen.mod->getDataLayout().getIntPtrType(*gen.ctxt);
-    // Match the CUDA runtime descriptor with the argument index and byte size.
-    auto*                                 transferType = llvm::StructType::get(*gen.ctxt, {sizeType, sizeType});
+    // Match BlinkCudaBufferArgument in the CUDA runtime ABI.
+    auto* transferType = llvm::StructType::get(*gen.ctxt, {sizeType, builder.getPtrTy(), builder.getInt32Ty()});
     llvm::SmallVector<llvm::Constant*, 4> transfers;
     auto*                                 arguments = packArguments(gen, launch, transferType, transfers);
 
@@ -119,7 +114,7 @@ Value* StmtToLLVisitor::operator()(const GpuLaunch& launch) {
         auto* table     = new llvm::GlobalVariable(*gen.mod, tableType, true, llvm::GlobalValue::PrivateLinkage,
                                                    llvm::ConstantArray::get(tableType, transfers), "kernel_transfers");
         launchArgs.append({table, llvm::ConstantInt::get(sizeType, transfers.size())});
-        runtimeFunction = "blink_cuda_launch_arrays";
+        runtimeFunction = "blink_cuda_launch_buffers";
     }
 
     llvm::SmallVector<llvm::Type*, 10> types;
