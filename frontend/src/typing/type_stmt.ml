@@ -3,6 +3,7 @@ open Type_util
 open Conversions
 module Printer = Pprint_typed_ast
 module Methods = Util.Constants.Methods
+module Gpu = Util.Gpu
 
 type typed_projection = {
   exp : Typed_ast.exp;
@@ -21,6 +22,118 @@ let var_exists stmt_n i tc =
   | Some _ -> type_error stmt_n ("Variable " ^ i ^ " already exists.")
   | None -> ()
 
+let check_gpu_scalar node = function
+  | Typed_ast.(TBool | TInt _ | TFloat _) -> ()
+  | _ -> type_error node "GPU functions support only scalar values."
+
+let is_gpu_storage_scalar = function
+  | Typed_ast.(TInt (TSigned Ti128 | TUnsigned Tu128) | TRef _ | TTuple _) ->
+      false
+  | TBool | TInt _ | TFloat _ -> true
+
+let gpu_buffer_kind = function
+  | Typed_ast.TRef (RArray _) -> Some "array"
+  | Typed_ast.TRef (RClass _) -> Some "class"
+  | _ -> None
+
+let check_gpu_value tc node ty =
+  let seen = Hashtbl.create 8 in
+  let rec check description = function
+    | Typed_ast.TRef (RArray (element, _)) ->
+        check (description ^ " array element") element
+    | Typed_ast.TRef (RClass name) ->
+        if not (Hashtbl.mem seen name) then (
+          Hashtbl.add seen name ();
+          let fields, _ = Option.get (Tctxt.lookup_class_option name tc) in
+          List.iter
+            (fun (field, ty, _, _) -> check ("GPU class field " ^ field) ty)
+            fields)
+    | ty ->
+        if not (is_gpu_storage_scalar ty) then
+          type_error node
+            (description
+           ^ " must be a boolean, an integer up to 64 bits, a float, a \
+              fixed-size array, or a concrete class.")
+  in
+  match ty with
+  | Typed_ast.TRef (RInterface _) ->
+      type_error node
+        "GPU parameters require concrete classes. Interface values are \
+         host-only."
+  | Typed_ast.TRef (RArray (element, _)) -> check "GPU array element" element
+  | Typed_ast.TRef (RClass _) -> check "GPU class" ty
+  | ty -> check_gpu_scalar node ty
+
+let in_device_code (tc : Tctxt.t) = Gpu.is_device_code tc.execution_space
+
+let lookup_gpu_variable tc name =
+  match Gpu.variable name with
+  | Some _ as builtin
+    when Option.is_none (Tctxt.lookup_option name tc)
+         && Option.is_none (Tctxt.lookup_generic_option name tc) ->
+      builtin
+  | _ -> None
+
+let lookup_gpu_function (tc : Tctxt.t) enclosing_class name =
+  match List.assoc_opt name tc.gpu_functions with
+  | Some _ as space
+    when Option.is_none (Tctxt.lookup_local_option name tc)
+         && Option.is_none
+              (Option.bind enclosing_class (fun cls ->
+                   Tctxt.lookup_field_option cls name tc)) ->
+      space
+  | _ -> None
+
+let reject_gpu_function_value tc enclosing_class name node =
+  if Option.is_some (lookup_gpu_function tc enclosing_class name) then
+    type_error node "GPU functions cannot be used as first-class values."
+
+let require_gpu_context tc node name =
+  if not (in_device_code tc) then
+    type_error node
+      (name ^ " is only available in @device and @global functions.")
+
+let require_cuda_target (tc : Tctxt.t) node name =
+  if not tc.cuda_enabled then
+    type_error node (name ^ " requires 'enable cuda;'.")
+
+let type_shared_storage tc (annotation : ty node) =
+  require_cuda_target tc annotation "Shared storage";
+  let ty = validate_and_convert_ty annotation tc annotation.elt in
+  let fixed_binding =
+    match ty with
+    | Typed_ast.TRef (RArray (element, _)) when is_gpu_storage_scalar element ->
+        true
+    | ty when is_gpu_storage_scalar ty -> false
+    | _ ->
+        type_error annotation
+          "Shared storage requires a supported scalar or a fixed-size array of \
+           supported scalars."
+  in
+  (ty, fixed_binding)
+
+let check_shared_global_access (tc : Tctxt.t) node name =
+  if
+    (not (in_device_code tc))
+    && List.mem name tc.shared_globals
+    && Option.is_none (Tctxt.lookup_local_option name tc)
+  then require_gpu_context tc node "Shared storage"
+
+let is_gpu_sync tc enclosing_class callee =
+  match callee.elt with
+  | Id name when name = Gpu.sync_name ->
+      Option.is_none (Tctxt.lookup_option name tc)
+      && Option.is_none (Tctxt.lookup_generic_option name tc)
+      && Option.is_none
+           (Option.bind enclosing_class (fun cls ->
+                Tctxt.lookup_field_option cls name tc))
+  | _ -> false
+
+let type_gpu_builtin expected node builtin =
+  let ty = Typed_ast.gpu_builtin_type builtin in
+  check_expected_ty expected ty node;
+  (Typed_ast.Gpu_builtin builtin, ty)
+
 let type_integer_constant ?(description = "Constant expression result") node
     value int_ty =
   let ty = Typed_ast.TInt int_ty in
@@ -29,6 +142,17 @@ let type_integer_constant ?(description = "Constant expression result") node
     type_error node
       (description ^ " " ^ Z.to_string value ^ " does not fit in "
      ^ Printer.show_ty ty ^ ".")
+
+let rec launch_integer_constant = function
+  | Typed_ast.Int (value, _) -> Some value
+  | Typed_ast.Cast (value, TInt int_ty) ->
+      Option.map
+        (fun n ->
+          match int_ty with
+          | Typed_ast.TSigned ty -> Z.signed_extract n 0 (sint_width ty)
+          | Typed_ast.TUnsigned ty -> Z.extract n 0 (uint_width ty))
+        (launch_integer_constant value)
+  | _ -> None
 
 let validate_assignment_operator stmt_n op lhs_ty =
   let require_number () =
@@ -67,6 +191,13 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
     Tctxt.t * Typed_ast.stmt * bool =
   let { elt = stmt; loc = _ } = stmt_n in
   match stmt with
+  | SLaunch launch ->
+      let launch =
+        type_launch tc { stmt_n with elt = () } launch enclosing_class
+      in
+      (tc, Typed_ast.SLaunch launch, false)
+  | (Destructure _ | ForEach _ | Free _) when in_device_code tc ->
+      type_error stmt_n "This statement is not supported in GPU functions."
   | Destructure (pattern, annotation, init, const) ->
       let te, ty =
         type_variable_initializer stmt_n tc annotation (Some init)
@@ -78,7 +209,8 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         | PBind "_", _ -> (tc, [])
         | PBind name, _ ->
             var_exists pattern name tc;
-            (Tctxt.add_local tc name (ty, const), [ (name, ty, value, const) ])
+            ( Tctxt.add_local tc name (ty, const),
+              [ (name, ty, Gpu.Initialized value, const) ] )
         | PTuple patterns, Typed_ast.TTuple types ->
             Ast.validate_tuple_arity type_error pattern patterns;
             if List.length patterns <> List.length types then
@@ -99,15 +231,22 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         bind tc pattern (Typed_ast.Id (temporary, ty)) ty
       in
       ( tc',
-        Typed_ast.Destructure ((temporary, ty, te, true) :: declarations),
+        Typed_ast.Destructure
+          ((temporary, ty, Gpu.Initialized te, true) :: declarations),
         false )
-  | Decl (i, annotation, init, const) ->
+  | Decl (Ordinary (i, annotation, init, const)) ->
       var_exists stmt_n i tc;
       let te, ty =
         type_variable_initializer stmt_n tc annotation init enclosing_class
       in
       let tc' = Tctxt.add_local tc i (ty, const) in
-      (tc', Typed_ast.Decl (i, ty, te, const), false)
+      (tc', Typed_ast.Decl (i, ty, Gpu.Initialized te, const), false)
+  | Decl (Block_shared (name, annotation)) ->
+      require_gpu_context tc stmt_n "Shared storage";
+      var_exists name name.elt tc;
+      let ty, fixed_binding = type_shared_storage tc annotation in
+      let tc = Tctxt.add_local tc name.elt (ty, fixed_binding) in
+      (tc, Typed_ast.Decl (name.elt, ty, Gpu.Block_shared, fixed_binding), false)
   | Assn (lhs, op, rhs) ->
       let tlhs, lhsty = type_lvalue tc lhs enclosing_class in
       validate_assignment_operator stmt_n op lhsty;
@@ -228,21 +367,37 @@ and type_lvalue (tc : Tctxt.t) (lhs : Ast.exp node)
     (enclosing_class : id option) : Typed_ast.exp * Typed_ast.ty =
   match lhs.elt with
   | Id id -> (
-      match Tctxt.lookup_option id tc with
-      | Some (_, true) ->
+      check_shared_global_access tc lhs id;
+      match (lookup_gpu_variable tc id, Tctxt.lookup_option id tc) with
+      | Some _, _ ->
+          require_gpu_context tc lhs id;
+          type_error lhs (id ^ " is read-only.")
+      | None, Some (_, true) ->
           type_error lhs "Attempting to assign to a constant binding."
-      | Some _ -> type_exp tc lhs enclosing_class
-      | None -> type_error lhs ("variable " ^ id ^ " is not defined"))
-  | Proj (obj, field) ->
+      | None, Some _ -> type_exp tc lhs enclosing_class
+      | None, None -> type_error lhs ("variable " ^ id ^ " is not defined"))
+  | Proj (obj, field) -> (
       let projection = type_projection None tc lhs obj field enclosing_class in
-      if projection.is_const then
-        type_error lhs ("Attempting to assign to constant field " ^ field ^ ".")
-      else (projection.exp, projection.ty)
+      match projection.exp with
+      | Typed_ast.Gpu_builtin builtin ->
+          type_error lhs (Gpu.builtin_name builtin ^ " is read-only.")
+      | _ when projection.is_const ->
+          type_error lhs
+            ("Attempting to assign to constant field " ^ field ^ ".")
+      | _
+        when in_device_code tc && Option.is_some (gpu_buffer_kind projection.ty)
+        ->
+          type_error lhs "GPU code cannot reassign a reference field."
+      | _ -> (projection.exp, projection.ty))
   | Index _ ->
       let value, ty = type_exp tc lhs enclosing_class in
       (match value with
       | Typed_ast.TupleProj _ -> type_error lhs "Tuple elements are read-only."
       | _ -> ());
+      if in_device_code tc && Option.is_some (gpu_buffer_kind ty) then
+        type_error lhs
+          "GPU code cannot replace an array's reference or nested array \
+           element.";
       (value, ty)
   | _ -> type_error lhs "cannot assign to this expression"
 
@@ -250,6 +405,12 @@ and type_exp ?(expected : Typed_ast.ty option) (tc : Tctxt.t) (e : Ast.exp node)
     (enclosing_class : id option) : Typed_ast.exp * Typed_ast.ty =
   let { elt = e'; loc = _ } = e in
   match e' with
+  | Launch launch ->
+      ignore (type_launch tc { e with elt = () } launch enclosing_class);
+      type_error e "A void kernel launch cannot be used as a value."
+  | (Tuple _ | Str _ | Array _ | Lambda _ | TypedLambda _ | ObjInit _)
+    when in_device_code tc ->
+      type_error e "GPU functions support only scalar values."
   | Tuple elements ->
       Ast.validate_tuple_arity type_error e elements;
       let values, types =
@@ -295,6 +456,11 @@ and type_exp ?(expected : Typed_ast.ty option) (tc : Tctxt.t) (e : Ast.exp node)
           ("Float literal " ^ Float.to_string f ^ " does not fit in type "
           ^ Printer.show_ty (TFloat target_ty))
   | Null ->
+      if
+        in_device_code tc
+        && Option.is_none (Option.bind expected gpu_buffer_kind)
+      then
+        type_error e "GPU null values require a concrete class or array type.";
       let t =
         match expected with
         | Some (TRef ty) -> ty
@@ -307,6 +473,8 @@ and type_exp ?(expected : Typed_ast.ty option) (tc : Tctxt.t) (e : Ast.exp node)
       check_expected_ty expected (TRef RString) e;
       Typed_ast.(Str s, TRef RString)
   | Id i when Option.is_some (Tctxt.lookup_generic_option i tc) ->
+      if in_device_code tc then
+        type_error e "Host functions are unavailable in GPU functions.";
       let fn = Option.get (Tctxt.lookup_generic_option i tc) in
       let bindings = ref [] in
       (match expected with
@@ -322,6 +490,7 @@ and type_exp ?(expected : Typed_ast.ty option) (tc : Tctxt.t) (e : Ast.exp node)
       check_expected_ty expected instance.ty e;
       (Typed_ast.Id (instance.fn.elt.fname, instance.ty), instance.ty)
   | Id i -> (
+      reject_gpu_function_value tc enclosing_class i e;
       let handle_global_or_field i t tc e enclosing_class =
         match enclosing_class with
         | Some cn ->
@@ -347,14 +516,32 @@ and type_exp ?(expected : Typed_ast.ty option) (tc : Tctxt.t) (e : Ast.exp node)
       | None -> (
           match Tctxt.lookup_global_option i tc with
           | Some (t, _) ->
+              check_shared_global_access tc e i;
+              if in_device_code tc && not (List.mem i tc.shared_globals) then
+                type_error e
+                  "Host globals and functions are unavailable in GPU functions.";
               check_expected_ty expected t e;
               handle_global_or_field i t tc e enclosing_class
           | None -> (
               match Tctxt.lookup_proto_option i tc with
               | Some (t, _) ->
+                  if in_device_code tc then
+                    type_error e
+                      "Host functions are unavailable in GPU functions.";
                   check_expected_ty expected t e;
                   (Id (i, t), t)
-              | None -> type_error e ("variable " ^ i ^ " is not defined"))))
+              | None -> (
+                  match Gpu.variable i with
+                  | Some variable -> (
+                      require_gpu_context tc e i;
+                      match variable with
+                      | Gpu.Subgroup_width ->
+                          type_gpu_builtin expected e Gpu.Warp_size
+                      | Gpu.Coordinates _ ->
+                          type_error e
+                            (i ^ " requires a .x, .y, or .z component."))
+                  | None -> type_error e ("variable " ^ i ^ " is not defined")))
+          ))
   | Call (f, args) -> (
       let typed_callee, arg_types, typed_args, ret =
         type_call ?expected tc { e with elt = () } f args true enclosing_class
@@ -551,6 +738,8 @@ and type_exp ?(expected : Typed_ast.ty option) (tc : Tctxt.t) (e : Ast.exp node)
            Erase it here so field projection retains its ordinary lvalue. *)
         match tty with
         | TTuple _ | TRef (RClass _) -> (te, tty)
+        | TRef (RInterface _) when in_device_code tc ->
+            type_error e "GPU functions cannot use interface values."
         | TRef (RInterface iname) -> (
             match e_ty with
             | TRef (RClass cname) ->
@@ -566,7 +755,7 @@ and type_exp ?(expected : Typed_ast.ty option) (tc : Tctxt.t) (e : Ast.exp node)
       (projection.exp, projection.ty)
   | Lambda (scope, arg_ids, body) -> (
       (* TODO get better node for errors from parser *)
-      let local_tc, t_scope = type_lambda_scope tc scope in
+      let local_tc, t_scope = type_lambda_scope tc enclosing_class scope in
       let tc' = { tc with locals = local_tc } in
       match expected with
       | Some t ->
@@ -584,7 +773,7 @@ and type_exp ?(expected : Typed_ast.ty option) (tc : Tctxt.t) (e : Ast.exp node)
           create_typed_lambda e tc' new_args ret body enclosing_class t_scope
       | None -> type_error e "Must specify variable type for untyped lambda.")
   | TypedLambda (scope, args, rhs_ret, body) -> (
-      let local_tc, t_scope = type_lambda_scope tc scope in
+      let local_tc, t_scope = type_lambda_scope tc enclosing_class scope in
       let tc' = { tc with locals = local_tc } in
       let rhs_args =
         List.map (fun (i, t) -> (i, validate_and_convert_ty e tc t)) args
@@ -666,6 +855,32 @@ and type_exp ?(expected : Typed_ast.ty option) (tc : Tctxt.t) (e : Ast.exp node)
 and type_projection (expected : Typed_ast.ty option) (tc : Tctxt.t)
     (projection : Ast.exp node) (obj : Ast.exp node) (field : id)
     (enclosing_class : id option) : typed_projection =
+  let coordinates =
+    match obj.elt with
+    | Id name -> (
+        match lookup_gpu_variable tc name with
+        | Some (Gpu.Coordinates coordinate) -> Some (name, coordinate)
+        | _ -> None)
+    | _ -> None
+  in
+  match coordinates with
+  | Some (name, coordinate) ->
+      require_gpu_context tc projection name;
+      let axis =
+        match Gpu.axis field with
+        | Some axis -> axis
+        | None ->
+            type_error projection
+              (name ^ " has no component " ^ field ^ ". Use .x, .y, or .z.")
+      in
+      let exp, ty =
+        type_gpu_builtin expected projection (Gpu.Component (coordinate, axis))
+      in
+      { exp; ty; is_const = true }
+  | None ->
+      type_object_projection expected tc projection obj field enclosing_class
+
+and type_object_projection expected tc projection obj field enclosing_class =
   let typed_obj, obj_ty = type_exp tc obj enclosing_class in
   match obj_ty with
   | Typed_ast.TRef (RClass class_id) -> (
@@ -772,23 +987,137 @@ and request_generic tc node fn bindings : Generics.instance =
   with Generics.CannotInfer (_, message) ->
     raise (Generics.CannotInfer (node.loc, message))
 
+and type_launch tc node { callee; configuration; arguments } enclosing_class :
+    Typed_ast.launch =
+  if in_device_code tc then
+    type_error node "GPU kernels can only be launched from host code.";
+  let invalid_target () =
+    type_error callee "GPU launch target must be a named @global kernel."
+  in
+  let kernel =
+    match callee.elt with
+    | Id name -> (
+        match lookup_gpu_function tc enclosing_class name with
+        | Some (Gpu.Global _) -> name
+        | _ -> invalid_target ())
+    | _ -> invalid_target ()
+  in
+  let grid, block =
+    match configuration with
+    | [ grid; block ] ->
+        let grid = type_launch_dimensions tc "grid" grid enclosing_class in
+        let block = type_launch_dimensions tc "block" block enclosing_class in
+        (grid, block)
+    | _ ->
+        type_error node
+          "GPU launch requires exactly two configuration fields (grid and \
+           block)."
+  in
+  let kernel_ty, _ = Option.get (Tctxt.lookup_global_option kernel tc) in
+  match type_func_app arguments kernel_ty false tc enclosing_class with
+  | Ok (argument_types, typed_arguments, _) ->
+      let buffer_transfers =
+        match List.assoc_opt kernel tc.kernel_transfers with
+        | Some transfers -> transfers
+        | None ->
+            List.map2
+              (fun argument ty ->
+                match gpu_buffer_kind ty with
+                | Some kind ->
+                    type_error argument
+                      ("Host " ^ kind
+                     ^ " arguments require explicit in or out transfer lists \
+                        on @global.")
+                | None -> None)
+              arguments argument_types
+      in
+      {
+        kernel;
+        location = node.loc;
+        grid;
+        block;
+        arguments = typed_arguments;
+        argument_types;
+        buffer_transfers;
+      }
+  | Error message -> type_error node message
+
+and type_launch_dimensions tc kind node enclosing_class :
+    Typed_ast.launch_dimensions =
+  let dimension = "GPU launch " ^ kind ^ " dimension" in
+  let input, input_ty = type_exp tc node enclosing_class in
+  let axis source ty value =
+    match ty with
+    | Typed_ast.TInt int_ty -> (
+        match Option.bind value launch_integer_constant with
+        | Some size ->
+            if Z.sign size <= 0 || not (fits_in_int_ty size (TUnsigned Tu32))
+            then type_error source (dimension ^ " must be a positive u32.");
+            Typed_ast.Fixed_axis size
+        | None -> Typed_ast.Checked_axis (int_ty, source.loc))
+    | _ -> type_error source (dimension ^ " must be an integer.")
+  in
+  let axes =
+    match input_ty with
+    | Typed_ast.TTuple types -> (
+        match (node.elt, input) with
+        | Tuple elements, Typed_ast.Tuple (values, _) ->
+            List.map2
+              (fun source (ty, value) -> axis source ty (Some value))
+              elements
+              (List.combine types values)
+        | _ -> List.map (fun ty -> axis node ty None) types)
+    | _ -> [ axis node input_ty (Some input) ]
+  in
+  let axes =
+    match axes with
+    | [ x ] -> (x, Typed_ast.Default_axis, Typed_ast.Default_axis)
+    | [ x; y ] -> (x, y, Typed_ast.Default_axis)
+    | [ x; y; z ] -> (x, y, z)
+    | _ ->
+        type_error node (dimension ^ " must have two or three tuple elements.")
+  in
+  { input; axes }
+
 and type_call ?expected tc node f args from_exp enclosing_class =
-  match f.elt with
-  | Proj (obj, mth) -> (
+  let gpu_function =
+    match f.elt with
+    | Id name -> lookup_gpu_function tc enclosing_class name
+    | _ -> None
+  in
+  let apply typed_callee ty =
+    match type_func_app args ty from_exp tc enclosing_class with
+    | Ok (arg_types, typed_args, ret) ->
+        (typed_callee, arg_types, typed_args, ret)
+    | Error message -> type_error node message
+  in
+  match (gpu_function, f.elt) with
+  | _ when is_gpu_sync tc enclosing_class f ->
+      require_gpu_context tc node "sync()";
+      require_cuda_target tc node "sync()";
+      let ty = Typed_ast.TRef (RFun ([], RetVoid)) in
+      apply (Typed_ast.Id ("llvm.nvvm.barrier0", ty)) ty
+  | Some (Gpu.Global _), _ ->
+      type_error node "@global kernels require a GPU launch."
+  | Some (Gpu.Device _), Id name ->
+      if not (in_device_code tc) then
+        type_error node "Host code cannot call @device functions.";
+      let ty, _ = Option.get (Tctxt.lookup_global_option name tc) in
+      apply (Typed_ast.Id (name, ty)) ty
+  | _ when in_device_code tc ->
+      type_error node "GPU code can only call @device functions directly."
+  | _, Proj (obj, mth) -> (
       match
         type_method_app (Proj (obj, mth)) args from_exp tc enclosing_class
       with
       | Ok result -> result
       | Error message -> type_error node message)
-  | Id i when Option.is_some (Tctxt.lookup_generic_option i tc) ->
+  | _, Id i when Option.is_some (Tctxt.lookup_generic_option i tc) ->
       let fn = Option.get (Tctxt.lookup_generic_option i tc) in
       type_generic_app expected tc node fn args from_exp enclosing_class
-  | _ -> (
+  | _ ->
       let typed_callee, ty = type_exp tc f enclosing_class in
-      match type_func_app args ty from_exp tc enclosing_class with
-      | Ok (arg_types, typed_args, ret) ->
-          (typed_callee, arg_types, typed_args, ret)
-      | Error message -> type_error node message)
+      apply typed_callee ty
 
 and type_generic_app expected tc node (fn : Ast.fdecl Ast.node) args from_exp
     enclosing_class =
@@ -1067,13 +1396,15 @@ and create_typed_lambda (lambda_node : exp node) (tc : Tctxt.t)
   let t_lambda = Typed_ast.Lambda (scope, args, ret, t_body) in
   (t_lambda, lambda_typ)
 
-and type_lambda_scope (tc : Tctxt.t) (scope : exp node list) =
+and type_lambda_scope (tc : Tctxt.t) enclosing_class (scope : exp node list) =
   let locals', scope' =
     List.fold_left
       (fun (locals, scope_acc) en ->
         let { elt = v; loc = _ } = en in
         match v with
         | Id i -> (
+            reject_gpu_function_value tc enclosing_class i en;
+            check_shared_global_access tc en i;
             match Tctxt.lookup_option i tc with
             | Some (t, _) ->
                 let tid = Typed_ast.Id (i, t) in
@@ -1086,13 +1417,18 @@ and type_lambda_scope (tc : Tctxt.t) (scope : exp node list) =
   (locals', scope')
 
 and type_variable_initializer stmt_n tc annotation init enclosing_class =
+  let annotated_type check_gpu_ty ty =
+    let ty = validate_and_convert_ty stmt_n tc ty in
+    if in_device_code tc then check_gpu_ty stmt_n ty;
+    ty
+  in
   match (annotation, init) with
   | None, None -> type_error stmt_n "Must provide type or initial value."
   | Some ty, None ->
-      let ty = validate_and_convert_ty stmt_n tc ty in
+      let ty = annotated_type check_gpu_scalar ty in
       (create_default_init stmt_n tc ty, ty)
   | None, Some en -> type_exp tc en enclosing_class
   | Some ty, Some en ->
-      let ty = validate_and_convert_ty stmt_n tc ty in
+      let ty = annotated_type (check_gpu_value tc) ty in
       let te, _ = type_exp_as ty tc en enclosing_class in
       (te, ty)

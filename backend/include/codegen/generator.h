@@ -3,16 +3,8 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
-#include "llvm/IR/PassManager.h"
 #include "llvm/IR/Type.h"
 #include "llvm/IR/Value.h"
-#include "llvm/MC/TargetRegistry.h"
-#include "llvm/Passes/OptimizationLevel.h"
-#include "llvm/Passes/PassBuilder.h"
-#include "llvm/Support/Host.h"
-#include "llvm/Support/TargetSelect.h"
-#include "llvm/Target/TargetMachine.h"
-#include "llvm/Target/TargetOptions.h"
 
 #include <bridge/decl.h>
 #include <bridge/exp.h>
@@ -24,8 +16,10 @@
 #include <codegen/stmt.h>
 #include <codegen/types.h>
 #include <map>
+#include <memory>
 #include <optional>
-#include <stdlib.h>
+#include <unordered_map>
+#include <vector>
 
 struct VariableStorage {
     llvm::Value* address;
@@ -33,15 +27,17 @@ struct VariableStorage {
 };
 
 struct Generator {
-    std::unique_ptr<llvm::LLVMContext>   ctxt;
-    std::unique_ptr<llvm::IRBuilder<>>   builder;
-    std::unique_ptr<llvm::Module>        mod;
-    std::unique_ptr<llvm::TargetMachine> targetMachine;
+    llvm::LLVMContext* const           ctxt;
+    std::unique_ptr<llvm::IRBuilder<>> builder;
+    llvm::Module* const                mod;
+    llvm::Constant* const              cudaImage;
+    const llvm::DataLayout* const      cudaDataLayout;
 
-    std::unordered_map<std::string, llvm::AllocaInst*>     varEnv;
+    std::unordered_map<std::string, VariableStorage>       varEnv;
     std::unordered_map<std::string, llvm::GlobalVariable*> globalEnv;
     std::unordered_map<std::string, llvm::StructType*>     structTypes;
     std::unordered_map<std::string, const CDecl*>          classEnv;
+    std::unordered_map<std::string, llvm::GlobalVariable*> cudaBufferLayouts;
 
     std::unordered_map<std::string, const InterfaceDecl*>                interfaceEnv;
     std::map<std::pair<std::string, std::string>, llvm::GlobalVariable*> interfaceTables;
@@ -65,12 +61,13 @@ struct Generator {
                                               const std::vector<std::unique_ptr<Exp>>& args);
     llvm::Value*         interfaceObject(llvm::Value* value);
 
-    void codegenStdlib();
-    void configureTarget();
-    void optimize(BlinkOptimizationLevel optimizationLevel);
-    Generator();
+    explicit Generator(llvm::Module& module, llvm::Constant* cudaImage = nullptr,
+                       const llvm::DataLayout* cudaDataLayout = nullptr);
+    Generator(const Generator&)            = delete;
+    Generator& operator=(const Generator&) = delete;
 
     std::optional<VariableStorage> findVariableStorage(const std::string& id) const;
+    llvm::GlobalVariable*          cudaBufferLayout(const Ty& type, llvm::StringRef location);
 
     llvm::Value* codegenExp(const Exp& e) { return std::visit(expVisitor, e.val); }
 
@@ -90,10 +87,9 @@ struct Generator {
 
     void codegenCDecl(const CDecl& d) { return declVisitor.codegenCDecl(d); }
 
-    void codegenGDecl(const GDecl& d) { return declVisitor.codegenGDecl(d); }
+    llvm::GlobalVariable* allocateBlockShared(const Ty& ty, const llvm::Twine& name);
 
     const Ty& getExpTy(const Exp& e) { return expVisitor.getExpTy(e); }
 
     void codegenProgram(const Program& p);
-    void dumpLL(const std::string& filename);
 };

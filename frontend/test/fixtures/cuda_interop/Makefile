@@ -1,4 +1,4 @@
-ROOT := $(abspath ../..)
+ROOT := $(abspath ../../../..)
 NVCC ?= nvcc
 LLC ?= llc
 CLANG ?= clang
@@ -33,7 +33,7 @@ build/gemm: build/ir/gemm/main.o build/gemm.o
 	$(NVCC) $^ -o $@ -lcublas -lm
 
 build/gemm-test: gemm_test.cpp build/gemm.o
-	$(NVCC) -std=c++14 $^ -o $@ -lcublas
+	$(NVCC) -std=c++14 -I"$(ROOT)/runtime/stdlib/cu" $^ -o $@ -lcublas
 
 test: build/gemm-test
 	./build/gemm-test

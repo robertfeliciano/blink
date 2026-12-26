@@ -1,6 +1,7 @@
 #pragma once
 
 #include <caml/mlvalues.h>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -41,7 +42,7 @@ struct RefTy {
 
     // for RArray
     std::unique_ptr<Ty> inner;
-    int                 size = 0;
+    int64_t             size = 0;
 
     // for RClass or RInterface
     std::string cname;

@@ -17,16 +17,18 @@ Value* StmtToLLVisitor::operator()(const Assn& s) {
 }
 
 Value* StmtToLLVisitor::operator()(const VDecl& s) {
-    if (s.init == nullptr) {
-        throw std::runtime_error("Null initialization for VDecl... How?");
+    auto* parent = gen.builder->GetInsertBlock()->getParent();
+    if (std::holds_alternative<BlockShared>(s.storage)) {
+        auto* storage    = gen.allocateBlockShared(s.ty, parent->getName() + ".shared." + s.id);
+        gen.varEnv[s.id] = {storage, storage->getValueType()};
+        return storage;
     }
-    Value* init = gen.codegenExp(*s.init);
+    Value* init = gen.codegenExp(*std::get<std::unique_ptr<Exp>>(s.storage));
 
-    llvm::Type*       llTy   = init->getType();
-    llvm::Function*   parent = gen.builder->GetInsertBlock()->getParent();
+    llvm::Type*       llTy = init->getType();
     llvm::IRBuilder<> tmp(&(parent->getEntryBlock()), parent->getEntryBlock().begin());
-    llvm::AllocaInst* var = tmp.CreateAlloca(init->getType(), nullptr, llvm::Twine(s.id));
-    gen.varEnv[s.id]      = var;
+    llvm::AllocaInst* var = tmp.CreateAlloca(llTy, nullptr, llvm::Twine(s.id));
+    gen.varEnv[s.id]      = {var, llTy};
     gen.builder->CreateStore(init, var);
     return init;
 }
@@ -58,7 +60,7 @@ Value* StmtToLLVisitor::operator()(const SCall& s) {
     auto it = gen.varEnv.find(s.callee);
     if (it != gen.varEnv.end()) {
         llvm::Value* calleePtr =
-            gen.builder->CreateLoad(llvm::Type::getInt8PtrTy(*gen.ctxt), it->second, s.callee + "_load");
+            gen.builder->CreateLoad(gen.builder->getPtrTy(), it->second.address, s.callee + "_load");
 
         std::vector<llvm::Type*> argTypes;
         argTypes.reserve(args.size());

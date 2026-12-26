@@ -342,6 +342,23 @@ Exp convert_exp(value v) {
             result.val     = ETupleProj{std::move(tuple), index, convert_ty(Field(v, 2))};
             break;
         }
+        case Constants::EXP_Gpu_builtin: { // Gpu_builtin of Util.Gpu.builtin * ty
+            value builtin = Field(v, 0);
+            if (builtin == Val_int(0)) { // Warp_size
+                result.val = EGpuBuiltin{GpuBuiltin::WarpSize, 0, convert_ty(Field(v, 1))};
+                break;
+            }
+            if (!Is_block(builtin) || Tag_val(builtin) != 0)
+                throw std::runtime_error("Unknown GPU built-in in bridge conversion");
+            // Component contains the immediate coordinate and axis constructors.
+            auto kind = Long_val(Field(builtin, 0));
+            auto axis = Long_val(Field(builtin, 1));
+            if (kind < 0 || kind >= static_cast<int>(GpuBuiltin::WarpSize) || axis < 0 || axis > 2)
+                throw std::runtime_error("Unknown GPU coordinate or axis in bridge conversion");
+            result.val =
+                EGpuBuiltin{static_cast<GpuBuiltin>(kind), static_cast<unsigned>(axis), convert_ty(Field(v, 1))};
+            break;
+        }
         default: {
             throw std::runtime_error("Unsupported exp variant in bridge conversion");
         }

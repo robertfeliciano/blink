@@ -60,6 +60,7 @@ rule read = parse
   | "@" { AT }
   | "%" { MOD }
   | "**" { POW }
+  | "<<<" { LAUNCH_OPEN }
   | "<<" { LTLT }
   | ">>" { GTGT }
   | ">>>" { GTGTGT }
@@ -92,6 +93,7 @@ rule read = parse
   | "let" { LET }
   | "new" { NEW }
   | "const" { CONST }
+  | "shared" { SHARED }
   | "type" { TYPE }
   | "void" { TVOID }
   | "i8"   { Ti8 }
@@ -111,6 +113,7 @@ rule read = parse
   | "null" { NULL }
   | "inline" { INLINE }
   | "import" { IMPORT }
+  | "enable" { ENABLE }
   | "from" { FROM }
   | "export" { EXPORT }
   | "fun" { FUN }

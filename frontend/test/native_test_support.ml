@@ -51,15 +51,20 @@ let assert_nonempty_file filename =
   | _ -> ()
   | exception Sys_error message -> assert_failure message
 
-let compile_and_run ~expected_exit =
+let link_native ?(inputs = []) () =
   assert_nonempty_file "new_output.ll";
   (* llc verifies the input module while generating the object, so native tests
      do not need a separate --filetype=null invocation. *)
   assert_success "LLVM verification and object generation"
     "llc --filetype=obj --relocation-model=pic new_output.ll -o program.o";
   assert_nonempty_file "program.o";
-  assert_success "native linking" "clang program.o -o program -lm";
-  assert_nonempty_file "program";
+  let flags = String.concat " " (List.map Filename.quote inputs) in
+  assert_success "native linking"
+    (String.concat " " [ "clang program.o"; flags; "-o program -lm" ]);
+  assert_nonempty_file "program"
+
+let compile_and_run ~expected_exit =
+  link_native ();
   assert_exit_code expected_exit "timeout 10 ./program"
 
 let in_temp_dir ~prefix test_context callback =

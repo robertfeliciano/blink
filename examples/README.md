@@ -14,8 +14,8 @@
 | [classes/arrays.bl](classes/arrays.bl) | Array fields and arrays of objects | 7 |
 | [classes/nested.bl](classes/nested.bl) | Nested objects and default field initializers | 44 |
 
-- [cu/](cu/README.md): CUDA array addition and cuBLAS GEMM with heap arrays;
-  requires the CUDA toolkit, cuBLAS, and an NVIDIA GPU.
+- [cu/](cu/README.md): CUDA matrix multiplication, vector addition, and block
+  synchronization with shared memory.
 - [generics/](generics/README.md): generic functions, classes, interfaces, and
   interface constraints.
 - [lambdas/](lambdas/README.md): basic calls, unnamed arguments, captures,

@@ -37,6 +37,7 @@ let loc (startpos:Lexing.position) (endpos:Lexing.position) (elt:'a) : 'a node =
 %token AT        /* @ */
 %token MOD       /* % */
 %token POW       /* ** */
+%token LAUNCH_OPEN /* <<< */
 %token LTLT      /* << */
 %token GTGT      /* >> */
 %token GTGTGT    /* >>> */
@@ -70,6 +71,7 @@ let loc (startpos:Lexing.position) (endpos:Lexing.position) (elt:'a) : 'a node =
 %token LET       /* let */
 %token NEW       /* new */
 %token CONST     /* const */
+%token SHARED    /* shared */
 %token TYPE      /* type */
 %token TVOID     /* void */
 /* integer tokens */
@@ -103,8 +105,7 @@ let loc (startpos:Lexing.position) (endpos:Lexing.position) (elt:'a) : 'a node =
 %token TRUE      /* true */
 %token FALSE     /* false */
 // %token WHERE     /* where */
-%token IMPORT EXPORT FROM
-// %token ENABLE    /* enable */
+%token IMPORT EXPORT FROM ENABLE
 %token INTERFACE
 %token CLASS     /* class */
 %token FREE       /* free */
@@ -205,11 +206,16 @@ import_names:
   | name=IDENT COMMA rest=import_names
       { (loc $startpos(name) $endpos(name) name) :: rest }
 
+directive:
+  | import=import_decl { { elt = Import import.elt; loc = import.loc } }
+  | ENABLE target=IDENT SEMI
+      { match target with
+        | "cuda" -> loc $startpos $endpos Enable_cuda
+        | _ -> raise (Unknown_enable_target (loc $startpos(target) $endpos(target) target)) }
+
 program:
-  | imports=list(import_decl) decls=list(tdecl) EOF
-      {
-        Prog (imports, decls)
-      }
+  | directives=list(directive) decls=list(tdecl) EOF
+      { Prog (directives, decls) }
 
 (* -----------------------
    Function, Prototype, & Class decls
@@ -225,7 +231,19 @@ annotation:
       }
 
 annotation_args:
-  | LPAREN l=separated_list(COMMA, exp) RPAREN { l }
+  | LPAREN l=separated_list(COMMA, exp) RPAREN { Positional_args l }
+  | LPAREN l=separated_nonempty_list(COMMA, transfer_list) RPAREN { Transfer_args l }
+
+transfer_list:
+  | name=transfer_key EQUAL LBRACKET params=separated_list(COMMA, transfer_parameter) RBRACKET
+      { (name, params) }
+
+transfer_key:
+  | IN { loc $startpos $endpos "in" }
+  | name=IDENT { loc $startpos $endpos name }
+
+transfer_parameter:
+  | name=IDENT { loc $startpos $endpos name }
 
 fdecl_list:
   | /* empty */ { [] }
@@ -276,7 +294,7 @@ field_list:
   | hd=field tl=field_list { hd :: tl }
 
 field:
-  | v=vdecl SEMI
+  | v=ordinary_vdecl SEMI
     { (loc $startpos $endpos v )}
 
 (* -----------------------
@@ -341,6 +359,12 @@ ref_ty:
     { RGeneric (gname, params) }
 
 %inline bop:
+  | op=launch_config_bop { op }
+  | GTGTGT { Ashr }
+
+/* The outer launch configuration reserves >>> as a delimiter. Parenthesized
+   expressions use the full operator set, including >>>. */
+%inline launch_config_bop:
   | PLUS  { Add }
   | MINUS { Sub }
   | MULT  { Mul }
@@ -352,7 +376,6 @@ ref_ty:
   | LTE   { Lte }
   | LTLT  { Shl }
   | GTGT  { Lshr }
-  | GTGTGT { Ashr }
   | GT    { Gt }
   | GTE   { Gte }
   | NEQ   { Neq }
@@ -398,9 +421,12 @@ ref_ty:
    ----------------------- *)
 
 exp:
-  | cond=exp QMARK when_true=exp COLON when_false=exp
+  | e=expression(bop) { e }
+
+expression(op):
+  | cond=expression(op) QMARK when_true=expression(op) COLON when_false=expression(op)
       { loc $startpos $endpos @@ Conditional (cond, when_true, when_false) }
-  | e1=exp b=bop e2=exp
+  | e1=expression(op) b=op e2=expression(op)
       { loc $startpos $endpos @@ Bop (b, e1, e2) }
   | u=unary
       { u }
@@ -451,6 +477,8 @@ postfix:
       { loc $startpos $endpos @@ Index (p, i) }
   | p=postfix LPAREN args=separated_list(COMMA, exp) RPAREN
       { loc $startpos $endpos @@ Call (p, args) }
+  | launch=kernel_launch
+      { loc $startpos $endpos (Launch launch) }
   // | cid=IDENT COLCOL fname=IDENT LPAREN args=separated_list(COMMA, exp) RPAREN
   //     { 
   //       let cid_node = { elt = cid; loc = Range.mk_lex_range $startpos(cid) $endpos(cid) } in
@@ -462,6 +490,11 @@ postfix:
   | p=postfix DOT i=IDENT
       { loc $startpos $endpos @@ Proj (p, i) }
   | l=lambda { l }
+
+kernel_launch:
+  | callee=postfix LAUNCH_OPEN configuration=separated_list(COMMA, expression(launch_config_bop)) GTGTGT
+    LPAREN arguments=separated_list(COMMA, exp) RPAREN
+      { { callee; configuration; arguments } }
 
 (* -----------------------
    LHS (for assignments)
@@ -478,10 +511,15 @@ lhs:
    ----------------------- *)
 gdecl:
   | v=vdecl SEMI
-      { let gname, gtyp, ginit, gconst = v in
-        loc $startpos $endpos { gname; gtyp; ginit; gconst } }
+      { loc $startpos $endpos v }
 
 vdecl:
+  | v=ordinary_vdecl { Ordinary v }
+  | SHARED id=IDENT COLON t=ty
+      { Block_shared (loc $startpos(id) $endpos(id) id,
+                      loc $startpos(t) $endpos(t) t) }
+
+ordinary_vdecl:
   | LET id=IDENT t=ty_spec? EQUAL init=exp
       { (id, t, Some init, false) }
   | LET id=IDENT t=ty_spec?
@@ -578,6 +616,8 @@ stmt:
       { loc $startpos $endpos @@ Assn(p,a,e) }
   | cs=call_stmt
       { cs }
+  | launch=kernel_launch SEMI
+      { loc $startpos $endpos (SLaunch launch) }
   | ifs=if_stmt
       { ifs }
   | RETURN e=exp? SEMI

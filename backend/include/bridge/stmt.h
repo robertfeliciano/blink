@@ -1,11 +1,14 @@
 #pragma once
 
+#include <array>
 #include <bridge/exp.h>
 #include <bridge/types.h>
 #include <caml/mlvalues.h>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -17,11 +20,13 @@ struct Assn {
     Ty                   ty;
 };
 
+struct BlockShared {};
+
 struct VDecl {
-    std::string          id;
-    Ty                   ty;
-    std::unique_ptr<Exp> init;
-    bool                 is_const;
+    std::string                                     id;
+    Ty                                              ty;
+    std::variant<std::unique_ptr<Exp>, BlockShared> storage;
+    bool                                            is_const;
 };
 
 struct Ret {
@@ -58,10 +63,38 @@ struct Free {
 struct Break {};
 struct Continue {};
 
-using StmtVariant = std::variant<Assn, VDecl, Ret, SCall, If, While, Free, Break, Continue, InterfaceSCall>;
+struct CheckedGpuLaunchAxis {
+    IntTy       type;
+    std::string location;
+};
+
+using GpuLaunchAxis = std::variant<uint32_t, CheckedGpuLaunchAxis>;
+
+struct GpuLaunchDimensions {
+    std::unique_ptr<Exp>         input;
+    std::array<GpuLaunchAxis, 3> axes;
+};
+
+struct GpuLaunchArgument {
+    std::unique_ptr<Exp>    expression;
+    Ty                      type;
+    std::optional<uint32_t> directions;
+};
+
+struct GpuLaunch {
+    std::string                    kernel;
+    std::string                    location;
+    GpuLaunchDimensions            grid;
+    GpuLaunchDimensions            block;
+    std::vector<GpuLaunchArgument> args;
+};
+
+using StmtVariant = std::variant<Assn, VDecl, Ret, SCall, If, While, Free, Break, Continue, InterfaceSCall, GpuLaunch>;
 
 struct Stmt {
     StmtVariant val;
 };
+
+VDecl convert_vdecl(value v);
 
 Stmt convert_stmt(value v);

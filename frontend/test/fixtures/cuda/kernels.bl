@@ -1,0 +1,24 @@
+enable cuda;
+
+@C fun puts(text: string) => i32;
+
+@device fun linear_thread_id() => u32 {
+    return blockIdx.x * blockDim.x + threadIdx.x;
+}
+
+export @global fun inspect_threads(limit: u32) => void {
+    let tid = linear_thread_id();
+    if tid >= limit {
+        return;
+    }
+}
+
+fun main() => i32 {
+    let blocks = 16;
+    let threads = 256;
+    inspect_threads<<<blocks, threads>>>(4096);
+    if puts("CUDA kernel inspect_threads completed") < 0 {
+        return 1;
+    }
+    return 0;
+}

@@ -107,6 +107,10 @@ let rec show_exp ?(lvl = 0) = function
   | Null t -> Printf.sprintf "Null(%s)" (show_ref_ty t)
   | Str s -> Printf.sprintf "Str(%S)" s
   | Id (id, t) -> Printf.sprintf "Id(%s, %s)" id (show_ty t)
+  | Gpu_builtin builtin ->
+      Printf.sprintf "Gpu_builtin(%s, %s)"
+        (Util.Gpu.builtin_name builtin)
+        (show_ty (gpu_builtin_type builtin))
   | Call (fn, args, arg_types, ty) ->
       let args_s =
         String.concat ";\n" (show_call_args ~lvl:(lvl + 2) args arg_types)
@@ -187,11 +191,16 @@ let rec show_exp ?(lvl = 0) = function
         (show_ty ty)
 
 (* Declarations *)
-and show_vdecl ?(lvl = 0) (id, ty, e, is_const) =
+and show_vdecl ?(lvl = 0) (id, ty, storage, is_const) =
+  let init =
+    match storage with
+    | Util.Gpu.Initialized e -> show_exp ~lvl:(lvl + 1) e
+    | Block_shared -> "<block shared>"
+  in
   Printf.sprintf "%sDecl{id=%s; ty=%s; const=%b;\n%sinit=%s}" (indent lvl) id
     (show_ty ty) is_const
     (indent (lvl + 1))
-    (show_exp ~lvl:(lvl + 1) e)
+    init
 
 (* Statements *)
 and show_stmt ?(lvl = 0) = function
@@ -219,6 +228,16 @@ and show_stmt ?(lvl = 0) = function
       Printf.sprintf "%sSCall(%s, [\n%s\n%s])->%s" (indent lvl)
         (show_exp ~lvl:(lvl + 1) fn)
         args_s (indent lvl) (show_ret_ty t)
+  | SLaunch { kernel; grid; block; arguments; argument_types; _ } ->
+      let args =
+        String.concat ";\n"
+          (show_call_args ~lvl:(lvl + 2) arguments argument_types)
+      in
+      Printf.sprintf "%sSLaunch(%s, grid=%s, block=%s, [\n%s\n%s])" (indent lvl)
+        kernel
+        (show_launch_dimensions grid)
+        (show_launch_dimensions block)
+        args (indent lvl)
   | If (cond, tblock, eblock) ->
       Printf.sprintf "%sIf(\n%scond=%s,\n%sthen=[\n%s\n%s],\n%selse=[\n%s\n%s])"
         (indent lvl)
@@ -265,6 +284,15 @@ and show_stmt ?(lvl = 0) = function
 and show_block ?(lvl = 0) b =
   String.concat ";\n" (List.map (fun s -> show_stmt ~lvl s) b)
 
+and show_launch_dimensions { input; axes = x, y, z } =
+  let show_axis = function
+    | Default_axis -> "1"
+    | Fixed_axis size -> Z.to_string size
+    | Checked_axis (ty, _) -> "checked " ^ show_int_ty ty
+  in
+  Printf.sprintf "%s -> (%s, %s, %s)" (show_exp input) (show_axis x)
+    (show_axis y) (show_axis z)
+
 and show_call_args ~lvl args arg_types =
   match (args, arg_types) with
   | [], [] -> []
@@ -300,12 +328,19 @@ let show_proto ?(lvl = 0) { annotations; frtyp; fname; args } =
   Printf.sprintf "%s[\n%s\n%s]proto{name=%s; ret=%s; args=[%s]}" (indent lvl)
     anno_s (indent lvl) fname (show_ret_ty frtyp) args_s
 
-let show_fdecl ?(lvl = 0) { annotations; frtyp; fname; args; body; inline } =
+let show_fdecl ?(lvl = 0)
+    { annotations; execution_space; frtyp; fname; args; body; inline } =
   let args_s =
     String.concat "; "
       (List.map
          (fun (ty, id) -> Printf.sprintf "(%s, %s)" (show_ty ty) id)
          args)
+  in
+  let annotations =
+    match execution_space with
+    | Util.Gpu.Host -> annotations
+    | Util.Gpu.Device _ -> ("device", None) :: annotations
+    | Util.Gpu.Global _ -> ("global", None) :: annotations
   in
   let anno_s =
     String.concat "\n" (List.map (show_annotation ~lvl:(lvl + 1)) annotations)
@@ -353,9 +388,12 @@ let show_typed_program
   let globals_s =
     String.concat "\n"
       (List.map
-         (fun { gname; gtyp; ginit; gconst } ->
-           Printf.sprintf "global %s: %s = %s (const=%b)" gname (show_ty gtyp)
-             (show_exp ginit) gconst)
+         (function
+           | name, ty, Util.Gpu.Initialized init, const ->
+               Printf.sprintf "global %s: %s = %s (const=%b)" name (show_ty ty)
+                 (show_exp init) const
+           | name, ty, Block_shared, _ ->
+               Printf.sprintf "global shared %s: %s" name (show_ty ty))
          gds)
   in
   let cns_s = String.concat "\n" (List.map (show_cdecl ~lvl:1) cns) in

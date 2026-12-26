@@ -33,8 +33,23 @@ let desugar_fields fs : D.field list =
   List.map
     (fun { fieldName; ftyp; init } ->
       let stmts, init' = desugar_exp init in
-      D.{ prelude = stmts; fieldName; ftyp = convert_ty ftyp; init = init' })
+      D.
+        {
+          prelude = stmts;
+          fieldName;
+          ftyp = convert_ty ftyp;
+          init = Some init';
+        })
     fs
+
+let desugar_class_layout (c : cdecl) : D.cdecl =
+  let fields =
+    List.map
+      (fun ({ fieldName; ftyp; _ } : field) ->
+        D.{ prelude = []; fieldName; ftyp = convert_ty ftyp; init = None })
+      c.fields
+  in
+  D.{ cname = c.cname; fields; annotations = []; impls = [] }
 
 let desugar_class ~impls (c : cdecl) : D.fdecl list * D.cdecl =
   let desugared_methods =

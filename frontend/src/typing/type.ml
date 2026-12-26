@@ -3,12 +3,81 @@ open Tctxt
 open Type_stmt
 open Type_util
 module Printer = Pprint_typed_ast
+module Gpu = Util.Gpu
+
+let validate_gpu_annotations (Prog (_, declarations)) =
+  let reject_placement annotations =
+    List.iter
+      (fun (name, _) ->
+        if Option.is_some (Gpu.annotation name.elt) then
+          type_error name
+            "GPU annotations require a top-level function definition.")
+      annotations
+  in
+  let classify (fn : fdecl node) =
+    List.fold_left
+      (fun space (name, args) ->
+        match Gpu.annotation name.elt with
+        | None -> space
+        | Some annotation -> (
+            if space <> Gpu.Host then
+              type_error name "Duplicate or conflicting GPU annotation.";
+            (match (annotation, args) with
+            | _, None | Gpu.Global_annotation, Some (Transfer_args _) -> ()
+            | _ -> type_error name "GPU annotations do not take arguments.");
+            if has_annotation "C" fn.elt.annotations then
+              type_error name "GPU annotations cannot be combined with @C.";
+            if fn.elt.fname = "main" then
+              type_error name "main must run on the host.";
+            if fn.elt.type_params <> [] then
+              type_error name "Generic GPU functions are not supported.";
+            match annotation with
+            | Gpu.Device_annotation -> Gpu.Device name.loc
+            | Gpu.Global_annotation ->
+                if fn.elt.frtyp <> RetVoid then
+                  type_error name "@global kernels must return void.";
+                Gpu.Global name.loc))
+      Gpu.Host fn.elt.annotations
+  in
+  let gpu_functions =
+    List.filter_map
+      (fun declaration ->
+        match declaration.elt.declaration with
+        | Function fn -> (
+            match classify fn with
+            | Gpu.Host -> None
+            | space -> Some (fn.elt.fname, space))
+        | Prototype pn ->
+            reject_placement pn.elt.annotations;
+            None
+        | Class cn ->
+            reject_placement cn.elt.annotations;
+            List.iter
+              (fun (fn : fdecl node) -> reject_placement fn.elt.annotations)
+              cn.elt.methods;
+            None
+        | Interface interface ->
+            List.iter
+              (fun (pn : proto node) -> reject_placement pn.elt.annotations)
+              interface.elt.protos;
+            None
+        | Global _ | TypeAlias _ -> None)
+      declarations
+  in
+  List.iter
+    (fun declaration ->
+      match declaration.elt.declaration with
+      | Prototype pn when List.mem_assoc pn.elt.fname gpu_functions ->
+          type_error pn "GPU functions cannot have a separate prototype."
+      | _ -> ())
+    declarations;
+  gpu_functions
 
 let type_annotations (tc : Tctxt.t) =
   List.map (fun (i, ens_opt) ->
       let e' =
         match ens_opt with
-        | Some ens ->
+        | Some (Positional_args ens) ->
             Some
               (List.map
                  (fun en ->
@@ -18,6 +87,8 @@ let type_annotations (tc : Tctxt.t) =
                        "Expected compile-constant or fully-typed lambda for \
                         annotation argument")
                  ens)
+        | Some (Transfer_args _) ->
+            type_error i "Transfer lists require a @global kernel."
         | None -> None
       in
       (i.elt, e'))
@@ -49,17 +120,35 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
   in
   let args', frtyp' = validate_and_convert_signature fn tc args frtyp in
   validate_c_signature fn annotations args' frtyp';
-  let tc' =
-    List.fold_left (fun acc (ty, id) -> add_local acc id (ty, false)) tc args'
+  let execution_space =
+    match enclosing_class with
+    | Some _ -> Gpu.Host
+    | None ->
+        Option.value (List.assoc_opt fname tc.gpu_functions) ~default:Gpu.Host
+  in
+  if Gpu.is_device_code execution_space then (
+    List.iter (fun (ty, _) -> check_gpu_value tc fn ty) args';
+    match frtyp' with RetVoid -> () | RetVal ty -> check_gpu_scalar fn ty);
+  let body_context =
+    List.fold_left
+      (fun acc (ty, id) -> add_local acc id (ty, false))
+      { tc with execution_space }
+      args'
   in
   let _tc_final, typed_body, does_ret =
-    type_block tc' frtyp' body false enclosing_class
+    type_block body_context frtyp' body false enclosing_class
   in
-  let annotations' = type_annotations tc annotations in
+  let annotations' =
+    List.filter
+      (fun (name, _) -> Option.is_none (Gpu.annotation name.elt))
+      annotations
+    |> type_annotations tc
+  in
   check_body_return_completeness fn frtyp' ~does_ret
     ~body_kind:("function " ^ fname);
   {
     annotations = annotations';
+    execution_space;
     frtyp = frtyp';
     fname;
     args = args';
@@ -77,10 +166,11 @@ let type_proto (tc : Tctxt.t) (pn : proto node) : Typed_ast.proto =
   let annotations' = type_annotations tc annotations in
   { annotations = annotations'; frtyp = frtyp'; fname; args = args' }
 
-let type_field (tc : Tctxt.t) (cname : id) (fn : vdecl node) : Typed_ast.field =
+let type_field (tc : Tctxt.t) (cname : id) (fn : ordinary_vdecl node) :
+    Typed_ast.field =
   let { elt = vd; loc } = fn in
   let fieldName, fty_opt, en_opt, _const = vd in
-  let stmt_n = { elt = Decl vd; loc } in
+  let stmt_n = { elt = Decl (Ordinary vd); loc } in
   match (fty_opt, en_opt) with
   | Some (TRef (RFun _)), _ ->
       type_error stmt_n
@@ -173,6 +263,63 @@ let create_proto_ctxt (tc : Tctxt.t) (pns : proto node list) : Tctxt.t =
   in
   aux tc pns
 
+let kernel_transfers (fn : fdecl node) args =
+  let annotation =
+    List.find_map
+      (function
+        | name, Some (Transfer_args lists) when name.elt = "global" ->
+            Some (name, lists)
+        | _ -> None)
+      fn.elt.annotations
+  in
+  match annotation with
+  | None -> None
+  | Some (annotation, lists) ->
+      let parameter_kinds =
+        List.map (fun (ty, name) -> (name, gpu_buffer_kind ty)) args
+      in
+      let add_list seen (key, parameters) =
+        if key.elt <> "in" && key.elt <> "out" then
+          type_error key "Expected an in or out transfer list.";
+        if List.mem_assoc key.elt seen then
+          type_error key ("Duplicate " ^ key.elt ^ " transfer list.");
+        let add_parameter names parameter =
+          (match List.assoc_opt parameter.elt parameter_kinds with
+          | None ->
+              type_error parameter
+                ("Unknown kernel parameter " ^ parameter.elt ^ ".")
+          | Some None ->
+              type_error parameter
+                "Transfer lists require array or class parameters."
+          | Some (Some _) -> ());
+          if List.mem parameter.elt names then
+            type_error parameter
+              ("Duplicate parameter " ^ parameter.elt ^ " in " ^ key.elt
+             ^ " transfer list.");
+          parameter.elt :: names
+        in
+        (key.elt, List.fold_left add_parameter [] parameters) :: seen
+      in
+      let lists = List.fold_left add_list [] lists in
+      let includes key name =
+        List.mem name (Option.value (List.assoc_opt key lists) ~default:[])
+      in
+      Some
+        (List.map
+           (function
+             | _, None -> None
+             | name, Some kind -> (
+                 match (includes "in" name, includes "out" name) with
+                 | true, true -> Some Gpu.Upload_and_download
+                 | true, false -> Some Gpu.Upload
+                 | false, true -> Some Gpu.Download
+                 | false, false ->
+                     type_error annotation
+                       (String.capitalize_ascii kind
+                       ^ " parameter " ^ name
+                       ^ " must be in an in or out transfer list.")))
+           parameter_kinds)
+
 let create_fn_ctxt (tc : Tctxt.t) (fns : fdecl node list) : Tctxt.t =
   let reconcile_proto tc (fn : fdecl node) func_type =
     let fname = fn.elt.fname in
@@ -191,8 +338,19 @@ let create_fn_ctxt (tc : Tctxt.t) (fns : fdecl node list) : Tctxt.t =
               (Printf.sprintf "Function with name %s already defined."
                  fn.elt.fname)
         | None ->
-            let func_type =
-              validate_and_convert_function_ty fn tc fn.elt.args fn.elt.frtyp
+            let args, ret =
+              validate_and_convert_signature fn tc fn.elt.args fn.elt.frtyp
+            in
+            let func_type = Typed_ast.TRef (RFun (List.map fst args, ret)) in
+            let tc =
+              match kernel_transfers fn args with
+              | Some transfers ->
+                  {
+                    tc with
+                    kernel_transfers =
+                      (fn.elt.fname, transfers) :: tc.kernel_transfers;
+                  }
+              | None -> tc
             in
             let new_tc = Tctxt.add_global tc fn.elt.fname (func_type, false) in
             let new_tc' = reconcile_proto new_tc fn func_type in
@@ -221,7 +379,7 @@ let get_method_header (tc : Tctxt.t) (method_node : fdecl node) : method_header
   (fname, typed_ret, typed_args)
 
 let create_class_header_ctxt (tc : Tctxt.t) (cns : cdecl node list) : Tctxt.t =
-  let get_field_header (field : vdecl node) =
+  let get_field_header (field : ordinary_vdecl node) =
     let { elt = field_name, ty, init, const; loc = _ } = field in
     match ty with
     | Some ty ->
@@ -366,7 +524,7 @@ let validate_implementations tc classes =
       let method_names = Hashtbl.create 8 in
       let field_names = Hashtbl.create 8 in
       List.iter
-        (fun (f : vdecl node) ->
+        (fun (f : ordinary_vdecl node) ->
           let name, _, _, _ = f.elt in
           if Hashtbl.mem field_names name then
             type_error f ("Duplicate class field " ^ name ^ ".");
@@ -454,7 +612,7 @@ let validate_impl_fields tc classes =
               | Some (actual, is_const) ->
                   let field =
                     List.find
-                      (fun (f : vdecl node) ->
+                      (fun (f : ordinary_vdecl node) ->
                         let n, _, _, _ = f.elt in
                         n = required.fieldName)
                       c.elt.fields
@@ -485,8 +643,8 @@ let type_globals tc declarations =
            types."
   in
   List.iter
-    (fun (node : gdecl node) ->
-      let name = node.elt.gname in
+    (fun (node : vdecl node) ->
+      let name = variable_name node.elt in
       if name = "main" then
         type_error node
           "Only the entry module may declare the Blink function main.";
@@ -497,9 +655,12 @@ let type_globals tc declarations =
         || Option.is_some (lookup_interface_option name tc)
         || Option.is_some (lookup_generic_option name tc)
       then type_error node ("Duplicate declaration " ^ name ^ ".");
-      Option.iter
-        (fun ty -> supported node (validate_and_convert_ty node tc ty))
-        node.elt.gtyp;
+      (match node.elt with
+      | Ordinary (_, annotation, _, _) ->
+          Option.iter
+            (fun ty -> supported node (validate_and_convert_ty node tc ty))
+            annotation
+      | Block_shared _ -> ());
       Hashtbl.add pending name node)
     declarations;
   let invalid node =
@@ -507,11 +668,17 @@ let type_globals tc declarations =
       "Global initializer must be a literal, integer constant expression, or \
        constant global reference."
   in
-  let rec resolve stack (node : gdecl node) =
-    let { gname; gtyp; ginit; gconst } = node.elt in
-    match Hashtbl.find_opt complete gname with
-    | Some typed -> typed
-    | None ->
+  let rec resolve stack (node : vdecl node) =
+    let gname = variable_name node.elt in
+    match (Hashtbl.find_opt complete gname, node.elt) with
+    | Some typed, _ -> typed
+    | None, Block_shared (_, annotation) ->
+        let ty, fixed_binding = type_shared_storage !context annotation in
+        let typed = (gname, ty, Gpu.Block_shared, fixed_binding) in
+        Hashtbl.add complete gname typed;
+        context := add_shared_global !context gname (ty, fixed_binding);
+        typed
+    | None, Ordinary (_, gtyp, ginit, gconst) ->
         if List.mem gname stack then
           type_error node
             ("Cyclic global initializer dependency: "
@@ -523,8 +690,12 @@ let type_globals tc declarations =
           | Bool _ | Int _ | Float _ | Str _ -> ()
           | Id name -> (
               match Hashtbl.find_opt pending name with
-              | Some dependency when dependency.elt.gconst ->
+              | Some ({ elt = Ordinary (_, _, _, true); _ } as dependency) ->
                   ignore (resolve stack dependency)
+              | Some { elt = Block_shared _; _ } ->
+                  type_error expression
+                    ("Global initializer cannot read shared variable " ^ name
+                   ^ ".")
               | Some _ ->
                   type_error expression
                     ("Global initializer cannot read mutable global " ^ name
@@ -543,9 +714,7 @@ let type_globals tc declarations =
         Option.iter dependencies ginit;
         if gconst && Option.is_none ginit then
           type_error node "Constant globals require an initializer.";
-        let stmt =
-          { elt = Decl (gname, gtyp, ginit, gconst); loc = node.loc }
-        in
+        let stmt = { elt = Decl node.elt; loc = node.loc } in
         let initial, ty =
           type_variable_initializer stmt !context gtyp ginit None
         in
@@ -567,10 +736,12 @@ let type_globals tc declarations =
           | Typed_ast.Float (value, float_ty) -> float_constant value float_ty
           | Typed_ast.Id (_, Typed_ast.TRef Typed_ast.RString) as reference ->
               (* Strings use pointer identity. Keep the reference so its static
-                 initializer shares the defining global's backing storage. *)
+             initializer shares the defining global's backing storage. *)
               reference
-          | Typed_ast.Id (name, _) ->
-              (Hashtbl.find complete name).Typed_ast.ginit
+          | Typed_ast.Id (name, _) -> (
+              match Hashtbl.find complete name with
+              | _, _, Gpu.Initialized init, _ -> init
+              | _ -> invalid source)
           | Typed_ast.Cast (value, target) -> (
               match (fold source value, target) with
               | Typed_ast.Int (value, _), Typed_ast.TInt int_ty ->
@@ -635,8 +806,8 @@ let type_globals tc declarations =
           | Some value -> fst (type_integer_constant node value int_ty)
           | None -> invalid node
         in
-        let typed : Typed_ast.gdecl =
-          { gname; gtyp = ty; ginit = fold init_node initial; gconst }
+        let typed =
+          (gname, ty, Gpu.Initialized (fold init_node initial), gconst)
         in
         Hashtbl.add complete gname typed;
         context := add_global !context gname (ty, gconst);
@@ -740,18 +911,19 @@ let type_generic_instances tc =
   in
   aux []
 
-let type_concrete_program (nominals : Nominal_generics.t)
-    ?(optimization_level = Util.Optimization_level.default) (prog : Ast.program)
-    : Typed_ast.program =
+let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
+    ~cuda_enabled ?(optimization_level = Util.Optimization_level.default)
+    (prog : Ast.program) : Typed_ast.program =
   (* create global var ctxt *)
-  let (Prog (imports, _)) = prog in
-  (match imports with
+  (match Ast.program_imports prog with
   | import :: _ -> type_error import "Imports must be resolved before typing."
   | [] -> ());
   let fns, cns, pns, gds = Ast.partition_declarations prog in
   let fns = List.map Ast.bind_fdecl_params fns in
   let pns = List.map Ast.bind_proto_params pns in
-  let class_names = create_class_name_ctxt Tctxt.empty cns in
+  let class_names =
+    create_class_name_ctxt { Tctxt.empty with gpu_functions; cuda_enabled } cns
+  in
   let interfaces = Ast.interface_declarations prog in
   let interface_ctxt = create_interface_ctxt class_names interfaces in
   (* Validate alias targets even when unused, using the same rules as every
@@ -824,7 +996,10 @@ let type_concrete_program (nominals : Nominal_generics.t)
             })
         interfaces )
 
-let type_program ?(optimization_level = Util.Optimization_level.default) prog =
+let type_program ?(cuda_enabled = false)
+    ?(optimization_level = Util.Optimization_level.default) prog =
+  let cuda_enabled = cuda_enabled || Ast.cuda_enabled prog in
+  let gpu_functions = validate_gpu_annotations prog in
   let prog = Type_aliases.expand prog in
   let functions, classes, prototypes, _ = Ast.partition_declarations prog in
   let nominals =
@@ -842,7 +1017,9 @@ let type_program ?(optimization_level = Util.Optimization_level.default) prog =
   in
   let rec specialize () =
     let concrete = Nominal_generics.prepare nominals prog in
-    try type_concrete_program nominals ~optimization_level concrete
+    try
+      type_concrete_program nominals ~gpu_functions ~cuda_enabled
+        ~optimization_level concrete
     with Nominal_generics.New_instances -> specialize ()
   in
   try
@@ -859,9 +1036,10 @@ let type_program ?(optimization_level = Util.Optimization_level.default) prog =
            (Nominal_generics.display_names nominals
               (generic_error_message loc message)))
 
-let type_prog ?(optimization_level = Util.Optimization_level.default)
-    (prog : Ast.program) : (Typed_ast.program, Core.Error.t) result =
-  try Ok (type_program ~optimization_level prog) with
+let type_prog ?cuda_enabled
+    ?(optimization_level = Util.Optimization_level.default) (prog : Ast.program)
+    : (Typed_ast.program, Core.Error.t) result =
+  try Ok (type_program ?cuda_enabled ~optimization_level prog) with
   | Nominal_generics.Error (loc, msg)
   | Generics.GenericError (loc, msg)
   | Generics.CannotInfer (loc, msg) ->

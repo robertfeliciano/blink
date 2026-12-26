@@ -22,6 +22,12 @@ let valid_programs =
   [
     ("minimal function", "fun main() => i32 { return 1; }");
     ("comments", "// before\nfun main() => i32 { /* inside */ return 0; }");
+    ( "GPU annotations and coordinate projection",
+      "@device fun index() => u32 { return threadIdx.x; }\n\
+       export @global fun kernel() { let x = index(); }" );
+    ( "kernel transfer lists",
+      "@global(out=[result], in=[a, b]) fun kernel(a: [u32; 4], b: [u32; 4], \
+       result: [u32; 4]) {}" );
     ( "prototype",
       "@C fun puts(s: string) => i32;\nfun main() => i32 { return 0; }" );
     ( "class and method",
@@ -58,12 +64,64 @@ let invalid_programs =
     ("missing semicolon", "fun main() => i32 { return 1 }");
     ("unclosed block", "fun main() => i32 { return 1;");
     ("invalid declaration", "fun main() => i32 { let = 1; return 0; }");
+    ("shared is reserved", "fun main() { let shared = 1; }");
+    ("shared declarations need a type", "@global fun kernel() { shared tile; }");
+    ( "shared declarations have no initializer",
+      "@global fun kernel() { shared tile: i32 = 1; }" );
+    ("module shared declarations have no initializer", "shared tile: i32 = 1;");
+    ( "shared declarations are allowed in module and function scope",
+      "class Box { shared tile: i32; }" );
+    ( "transfer lists take parameter names",
+      "@global(in=[data[0]]) fun kernel(data: [u32; 4]) {}" );
     ( "bracketed function type",
       "fun apply(f: [i32] -> i32) => i32 { return f(1); }" );
   ]
 
 let test_valid_program source _ = ignore (parse_exn source)
 let test_invalid_program source _ = assert_parse_error source
+
+let test_sync_call _ =
+  let program = parse_exn "@global fun kernel() { sync(); }" in
+  match partition_declarations program with
+  | [ { elt = { body = [ call ]; _ }; _ } ], [], [], [] -> (
+      match call.elt with
+      | SCall ({ elt = Id "sync"; _ }, []) -> ()
+      | _ -> assert_failure "Expected an ordinary call to the identifier sync")
+  | _ -> assert_failure "Expected a kernel with one call statement"
+
+let test_shared_declaration _ =
+  let program =
+    parse_exn
+      "@global fun kernel() {\n\
+      \  shared tile: [f32; 4];\n\
+       }\n\
+       export shared module_tile: [f32; 4];"
+  in
+  match partition_declarations program with
+  | ( [
+        {
+          elt =
+            {
+              body = [ { elt = Decl (Block_shared (name, annotation)); loc } ];
+              _;
+            };
+          _;
+        };
+      ],
+      [],
+      [],
+      [ { elt = Block_shared (module_name, module_type); _ } ] ) ->
+      assert_equal "tile" name.elt;
+      assert_equal "module_tile" module_name.elt;
+      assert_equal annotation.elt module_type.elt;
+      assert_equal (TRef (RArray (TFloat Tf32, Z.of_int 4))) annotation.elt;
+      let _, (statement_line, statement_column), _ = loc in
+      let _, (name_line, name_column), _ = name.loc in
+      let _, (type_line, type_column), _ = annotation.loc in
+      assert_equal (2, 2, 2) (statement_line, name_line, type_line);
+      assert_bool "declaration, name, and type have distinct source ranges"
+        (statement_column < name_column && name_column < type_column)
+  | _ -> assert_failure "Expected a shared array declaration"
 
 let test_top_level_declarations _ =
   let source =
@@ -87,18 +145,22 @@ let test_global_declarations _ =
      fun main() => i32 { return count; }"
   in
   match partition_declarations (parse_exn source) with
-  | [ _ ], [], [], [ count; limit; enabled ] ->
-      assert_equal "count" count.elt.gname;
-      assert_equal None count.elt.gtyp;
-      assert_bool "let is mutable" (not count.elt.gconst);
-      (match count.elt.ginit with
-      | Some { elt = Int value; _ } -> assert_equal (Z.of_int 40) value
-      | _ -> assert_failure "global initializer was lost");
-      assert_equal "limit" limit.elt.gname;
-      assert_equal (Some (TInt (TSigned Ti32))) limit.elt.gtyp;
-      assert_bool "const is immutable" limit.elt.gconst;
-      assert_equal None enabled.elt.ginit;
-      let _, (line, _), _ = limit.loc in
+  | ( [ _ ],
+      [],
+      [],
+      [
+        {
+          elt = Ordinary ("count", None, Some { elt = Int value; _ }, false);
+          _;
+        };
+        {
+          elt = Ordinary ("limit", Some (TInt (TSigned Ti32)), Some _, true);
+          loc;
+        };
+        { elt = Ordinary ("enabled", Some TBool, None, false); _ };
+      ] ) ->
+      assert_equal (Z.of_int 40) value;
+      let _, (line, _), _ = loc in
       assert_equal 2 line
   | _ -> assert_failure "expected global declarations in their own partition"
 
@@ -263,8 +325,8 @@ let test_generic_declarations _ =
           assert_bool "bound range preserved" (loc <> Util.Range.norange)
       | _ -> assert_failure "expected a located interface bound");
       match (fn.elt.args, fn.elt.body) with
-      | [ (TParam p, _) ], { elt = Decl (_, Some (TParam local), _, _); _ } :: _
-        ->
+      | ( [ (TParam p, _) ],
+          { elt = Decl (Ordinary (_, Some (TParam local), _, _)); _ } :: _ ) ->
           assert_equal "U" p.elt;
           assert_equal "U" local.elt;
           assert_bool "parameter range preserved" (p.loc <> Util.Range.norange)
@@ -289,6 +351,111 @@ let test_generic_parser_boundaries _ =
        "fun f<T>(value: T) => T { return value; } fun main() => i32 { if 1 < 2 \
         and 3 > 2 { return 8 >> 1; } return 1 << 2; }")
 
+let test_kernel_launch_forms _ =
+  let statement =
+    "  gpu.run<<<blocks, (threads, 2), 0, queue>>>(input, count);"
+  in
+  let expression = "  let result = kernel<<<grid, block>>>();" in
+  let fns, _, _, _ =
+    partition_declarations
+      (parse_exn
+         (String.concat "\n" [ "fun main() {"; statement; expression; "}" ]))
+  in
+  match (List.hd fns).elt.body with
+  | [
+   { elt = SLaunch launch; loc = statement_loc };
+   {
+     elt =
+       Decl
+         (Ordinary
+            ("result", _, Some { elt = Launch init; loc = expression_loc }, _));
+     _;
+   };
+  ] ->
+      (match launch.callee.elt with
+      | Proj ({ elt = Id "gpu"; _ }, "run") -> ()
+      | _ -> assert_failure "Expected a qualified launch target");
+      (match launch.configuration with
+      | [
+       { elt = Id "blocks"; loc };
+       { elt = Tuple [ { elt = Id "threads"; _ }; { elt = Int axes; _ } ]; _ };
+       { elt = Int bytes; _ };
+       { elt = Id "queue"; _ };
+      ] ->
+          assert_equal (Z.of_int 2) axes;
+          assert_equal Z.zero bytes;
+          assert_equal ("", (2, 13), (2, 19)) loc
+      | _ -> assert_failure "Expected four launch configuration expressions");
+      let expressions = List.map (fun node -> node.elt) in
+      assert_equal [ Id "input"; Id "count" ] (expressions launch.arguments);
+      assert_equal (Id "kernel") init.callee.elt;
+      assert_equal [ Id "grid"; Id "block" ] (expressions init.configuration);
+      assert_equal [] init.arguments;
+      assert_equal ("", (2, 3), (2, 10)) launch.callee.loc;
+      assert_equal ("", (2, 3), (2, String.length statement + 1)) statement_loc;
+      assert_equal ("", (3, 16), (3, String.length expression)) expression_loc
+  | _ -> assert_failure "Expected a launch statement and a launch expression"
+
+let test_kernel_launch_parser_boundaries _ =
+  let fns, _, _, _ =
+    partition_declarations
+      (parse_exn
+         {|class Box<T> {}
+fun main() {
+  let shifted = 32 >>> 1;
+  let comparison = 1 < 2 and 3 > 2;
+  let box: Box<Box<Box<i32>>> = new Box<Box<Box<i32>>> {};
+  kernel<<<pick(new Box<Box<Box<i32>>> {}), (shifted >>> 1)>>>(comparison);
+  return 1 + kernel<<<blocks > 0 ? blocks : 1, threads >> 2>>>(shifted) * 2;
+}|})
+  in
+  match List.map (fun node -> node.elt) (List.hd fns).elt.body with
+  | [
+   Decl (Ordinary ("shifted", _, Some { elt = Bop (Ashr, _, _); _ }, _));
+   Decl (Ordinary ("comparison", _, _, _));
+   Decl (Ordinary ("box", Some (TRef (RGeneric _)), _, _));
+   SLaunch launch;
+   Ret (Some { elt = Bop (Add, _, { elt = Bop (Mul, callee, _); _ }); _ });
+  ] -> (
+      (match launch.configuration with
+      | [
+       { elt = Call (_, [ { elt = ObjInit _; _ } ]); _ };
+       { elt = Bop (Ashr, _, _); _ };
+      ] ->
+          ()
+      | _ ->
+          assert_failure
+            "Expected a generic construction and a parenthesized shift");
+      match callee.elt with
+      | Launch
+          {
+            configuration =
+              [
+                { elt = Conditional (test, _, _); _ };
+                { elt = Bop (Lshr, _, _); _ };
+              ];
+            _;
+          } -> (
+          match test.elt with
+          | Bop (Gt, _, _) -> ()
+          | _ ->
+              assert_failure "Expected a comparison in the launch configuration"
+          )
+      | _ ->
+          assert_failure
+            "Expected a launch expression inside the multiplication")
+  | _ -> assert_failure "Launch syntax changed expression or type boundaries"
+
+let test_invalid_kernel_launch_syntax _ =
+  List.iter assert_parse_error
+    [
+      "fun main() { kernel<<<16, 256>>(); }";
+      "fun main() { kernel<< <16, 256>>>(); }";
+      "fun main() { kernel<<<16, 256> >>(); }";
+      "fun main() { kernel<<<16, 256>>>; }";
+      "fun main() { kernel<<<16, 256 >>> 1>>>(); }";
+    ]
+
 let suite =
   let valid_tests =
     List.map
@@ -304,8 +471,14 @@ let suite =
   >::: [
          "valid programs" >::: valid_tests;
          "invalid programs" >::: invalid_tests;
+         "shared declaration and source ranges" >:: test_shared_declaration;
+         "sync parses as an ordinary call" >:: test_sync_call;
          "generic declarations" >:: test_generic_declarations;
          "generic parser boundaries" >:: test_generic_parser_boundaries;
+         "kernel launch forms and source ranges" >:: test_kernel_launch_forms;
+         "kernel launch parser boundaries"
+         >:: test_kernel_launch_parser_boundaries;
+         "invalid kernel launch syntax" >:: test_invalid_kernel_launch_syntax;
          "top-level declarations" >:: test_top_level_declarations;
          "global declarations" >:: test_global_declarations;
          "inline modifier" >:: test_inline_modifier;

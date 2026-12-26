@@ -39,6 +39,7 @@ let expression_ty = function
   | Uop (_, _, ty)
   | Tuple (_, ty)
   | TupleProj (_, _, ty)
+  | Gpu_builtin (_, ty)
   | Array (_, ty, _)
   | Cast (_, ty)
   | Proj (_, _, ty)
@@ -60,7 +61,7 @@ let sequence_expressions operands =
           if later_setup then
             let name = gensym "operand" in
             let ty = expression_ty value in
-            (prefix @ [ D.Decl (name, ty, value, true) ], D.Id (name, ty))
+            (prefix @ [ D.local_decl (name, ty, value, true) ], D.Id (name, ty))
           else (prefix, value)
         in
         (later_setup || prefix <> [], prefix @ setup, value :: values))
@@ -161,14 +162,19 @@ let create_lambda_struct (cname : string) (arg_tys : D.ty list) (rty : D.ret_ty)
   (* using generic i8* for env -> LLVM GEP uses opaque ptr anyway *)
   let fptr_ty = create_ptr_to (TRef (RFun (arg_tys, rty))) in
   let env_field : D.field =
-    { prelude = []; fieldName = "envptr"; ftyp = env_ty; init = Null env_ty }
+    {
+      prelude = [];
+      fieldName = "envptr";
+      ftyp = env_ty;
+      init = Some (Null env_ty);
+    }
   in
   let fptr_field : D.field =
     {
       prelude = [];
       fieldName = "lambdaptr";
       ftyp = fptr_ty;
-      init = Null fptr_ty;
+      init = Some (Null fptr_ty);
     }
   in
   { cname; fields = [ env_field; fptr_field ]; annotations = []; impls = [] }

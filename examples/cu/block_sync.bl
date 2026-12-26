@@ -1,0 +1,27 @@
+enable cuda;
+
+type Output = [u32; 2];
+
+@C fun puts(text: string) => i32;
+
+// Launch 64 threads per block so the reader and writer are in different warps.
+@global(out=[out])
+fun read_shared(out: Output) {
+    shared values: [u32; 64];
+    let thread = threadIdx.x;
+    values[thread] = blockIdx.x * blockDim.x + thread;
+    sync();
+
+    if thread == 0 {
+        out[blockIdx.x] = values[63];
+    }
+}
+
+fun main() => i32 {
+    let out: Output;
+    read_shared<<<2, 64>>>(out);
+    if out[0] != 63 or out[1] != 127 {
+        return 1;
+    }
+    return puts("Blink CUDA block synchronization passed") < 0 ? 1 : 0;
+}
