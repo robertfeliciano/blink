@@ -70,6 +70,13 @@ let parse_prog_diagnostic (lexbuf : Lexing.lexbuf) =
   | Unexpected_token (start, stop) ->
       let err = Fmt.str "Parser Error at %s" (get_pos stop) in
       Error { loc = Util.Range.mk_lex_range start stop; message = err }
+  | Ast.Unknown_enable_target target ->
+      Error
+        {
+          loc = target.loc;
+          message =
+            Fmt.str "Unknown enable target '%s'. Expected 'cuda'." target.elt;
+        }
   | Ast.InvalidObjectType loc ->
       Error
         {

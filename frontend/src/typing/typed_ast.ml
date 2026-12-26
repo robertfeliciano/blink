@@ -98,7 +98,7 @@ type exp =
   | Tuple of exp list * ty
   | TupleProj of exp * int * ty
 
-and vdecl = id * ty * exp * bool
+and vdecl = id * ty * exp Util.Gpu.storage * bool
 (* and ldecl = id * ref_ty * exp *)
 
 and stmt =
@@ -131,10 +131,12 @@ and block = stmt list
 
 and launch = {
   kernel : id;
+  location : Util.Range.t;
   grid : launch_dimensions;
   block : launch_dimensions;
   arguments : exp list;
   argument_types : ty list;
+  buffer_transfers : Util.Gpu.buffer_transfer option list;
 }
 
 and launch_dimensions = {
@@ -178,7 +180,6 @@ type proto = {
   args : ty list;
 }
 
-type gdecl = { gname : id; gtyp : ty; ginit : exp; gconst : bool }
 type ifield = { fieldName : id; ftyp : ty; fconst : bool }
 type idecl = { iname : id; protos : proto list; fields : ifield list }
 
@@ -188,5 +189,5 @@ type program =
       * fdecl list
       * cdecl list
       * proto list
-      * gdecl list
+      * vdecl list
       * idecl list

@@ -408,9 +408,9 @@ fun main() => i32 {
            [
              ([ "state" ], "export let count = 40; export const limit: i32 = 2;");
              ( [ "main" ],
-               "import state as shared; const increment = shared.limit; fun \
-                main() => i32 { shared.count += increment; return \
-                shared.count; }" );
+               "import state as storage; const increment = storage.limit; fun \
+                main() => i32 { storage.count += increment; return \
+                storage.count; }" );
            ];
          types "global same spellings and local shadowing"
            [
@@ -479,6 +479,19 @@ fun main() => i32 {
            assert_equal "ab.c.Box" (Modules.Module_symbols.display_names right);
            assert_equal "_BLM999_"
              (Modules.Module_symbols.display_names "_BLM999_") );
+         ( "resolved CUDA directives are idempotent" >:: fun _ ->
+           let program =
+             resolved
+               [
+                 ([ "cuda_config" ], "enable cuda;\nenable cuda;");
+                 ([ "helper" ], "import cuda_config; enable cuda;");
+                 ([ "main" ], "import helper; fun main() {}");
+               ]
+           in
+           match program with
+           | Prog ([ { elt = Enable_cuda; loc } ], [ _ ]) ->
+               assert_equal ("cuda_config.bl", (1, 1), (1, 13)) loc
+           | _ -> assert_failure "Expected a single resolved CUDA directive" );
          ( "resolved boundary" >:: fun _ ->
            let (Prog (imports, items)) =
              resolved [ helper; main "return helper.answer();" ]

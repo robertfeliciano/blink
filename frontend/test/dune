@@ -96,16 +96,36 @@
   ounit2
   core))
 
+(rule
+ (target libcuda.so.1)
+ (deps fixtures/cuda_arch_driver.c)
+ (action
+  (run clang -shared -fPIC %{deps} -o %{target})))
+
 (test
  (name module_e2e)
  (modules module_e2e)
  (deps
   ../src/blink.exe
+  libcuda.so.1
+  fixtures/cuda_launch_stub.c
+  fixtures/cuda_array_driver/cuda.h
+  fixtures/cuda_array_driver/driver.c
+  fixtures/cuda_array_driver/transfers.bl
   ../../compile
+  ../../runtime/cuda_launch.c
+  ../../runtime/cuda_launch_abi.h
   ../../runtime/stdlib/io.bl
   ../../runtime/stdlib/math.bl
   ../../runtime/stdlib/math_native.bl
-  ../../examples/cu/kernels.bl
+  fixtures/cuda/class_buffer.bl
+  fixtures/cuda/class_graph.bl
+  fixtures/cuda/kernels.bl
+  fixtures/cuda/module_shared.bl
+  fixtures/cuda/shared_memory.bl
+  fixtures/cuda/shared_state.bl
+  ../../examples/cu/block_sync.bl
+  ../../examples/cu/vector_add.bl
   ../../examples/modules/main.bl
   ../../examples/modules/helper.bl
   ../../examples/modules/geometry.bl

@@ -13,7 +13,7 @@ struct Generator;
 
 class DeclToLLVisitor {
     Generator&                                    gen;
-    std::unordered_map<std::string, const GDecl*> globalDeclarations;
+    std::unordered_map<std::string, const VDecl*> globalDeclarations;
     std::unordered_set<std::string>               initializingGlobals;
 
   public:
@@ -21,8 +21,8 @@ class DeclToLLVisitor {
 
     void            codegenCDecl(const CDecl& g);
     void            codegenFDecl(const FDecl& d);
-    void            codegenGDecl(const GDecl& d);
-    void            codegenGlobals(const std::vector<GDecl>& globals);
+    void            codegenGDecl(const VDecl& d);
+    void            codegenGlobals(const std::vector<VDecl>& globals);
     llvm::Constant* codegenGlobalInitializer(const std::string& id);
 
     void codegenFunctionPrototypes(const std::vector<Proto>& ps, const std::vector<FDecl>& fns);

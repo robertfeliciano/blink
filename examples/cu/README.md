@@ -1,96 +1,20 @@
-# GPU examples
+# CUDA examples
 
-## Blink GPU frontend
+Run any of these commands from the repository root, followed by `./new_output.o`.
 
-From the repository root, check the portable Blink kernel example and print its
-typed tree:
+| Example | Compile | What it checks |
+| --- | --- | --- |
+| [Matrix multiplication](matmul.bl) | `./compile examples/cu/matmul.bl` | A 2-by-3 matrix times a 3-by-4 matrix, with one GPU thread per output element. |
+| [Vector addition](vector_add.bl) | `./compile examples/cu/vector_add.bl` | Automatic array transfers for a separate output and an in-place addition. |
+| [Shared memory](block_sync.bl) | `./compile examples/cu/block_sync.bl` | In each block, thread 0 uses `sync()` before reading the shared value written by thread 63. |
 
-```sh
-./blink -check-only -print-typed-ast examples/cu/kernels.bl
-```
+Each example starts with `enable cuda;`. Build Blink with `make` first.
+Linking uses the CUDA Toolkit at `/usr/local/cuda`
+by default. Set `CUDA_HOME` for another installation. Running requires an NVIDIA
+GPU and a working driver. Blink targets the first GPU visible to the NVIDIA
+driver. Use `--cuda-arch ARCH` to select a specific architecture, including when
+compiling on a machine without an NVIDIA GPU.
 
-`@global` marks a `void` kernel entry point. `@device` marks a helper callable
-from GPU code. Both can use the read-only `u32` components `.x`, `.y`, and `.z`
-of `threadIdx`, `blockIdx`, `blockDim`, and `gridDim`. `warpSize` is an `i32`
-whose value depends on the target. GPU code currently supports scalar values,
-control flow, and direct calls to `@device` helpers.
-
-The host launches the kernel with `inspect_threads<<<blocks, threads>>>(4096)`.
-The two configuration expressions give the grid and block dimensions. Each
-accepts an integer or a two- or three-element integer tuple. Omitted axes have
-size `1`. `-check-only` validates the launch and its kernel arguments without
-requiring a GPU or the CUDA or ROCm toolkits. GPU code generation is a future
-milestone.
-
-## CUDA interop
-
-The CUDA work in this repo is a proof-of-concept.
-Not that we need much of a proof-of-concept for this method since we are simply exposing some CUDA entry-point with `extern "C"` and wrapping it in a Blink function, just like we do with standard C code. 
-
-But the end goal of GPU functionality will take much longer to achieve. So I'm leaving this here for the sweet 0.0001% CUDA code on the language breakdown.
-
-The vector example adds two four-element `f64` arrays on an NVIDIA GPU and checks
-that the result is `[11, 22, 33, 44]`. It requires the CUDA toolkit (`nvcc`), a
-CUDA-capable NVIDIA GPU with a working driver, and Blink's usual LLVM toolchain.
-
-From the repository root:
-
-```sh
-make
-make -C examples/cu run
-# Also check optimized Blink code:
-make -C examples/cu run OPT=-O2
-```
-
-Override `NVCC` or `LLC` if those tools are not on PATH.
-Generated files stay in `examples/cu/build/`.
-
-`runtime/stdlib/cu/vector_add.cu` exports `blink_cu_add_f64_4` with C linkage.
-`runtime/stdlib/cu/vector.bl` exports the matching `@C` declaration, selected with
-`import blink_cu_add_f64_4 from std.cu.vector;`. Blink's fixed-size arrays pass
-pointers to contiguous elements; this API accepts exactly four doubles per
-array. The CUDA wrapper copies host
-inputs to device memory, launches the addition kernel, copies the result back,
-and releases device memory. It returns zero on success or a CUDA error code.
-The example reports errors and exits nonzero if CUDA fails or any sum is wrong.
-
-The example Makefile links with `nvcc` to include the CUDA runtime. The ordinary
-`compile` helper only links standard host libraries, so use this target for the
-CUDA example. This is an optional module; ordinary Blink builds do not need CUDA.
-
-## cuBLAS GEMM with heap arrays
-
-`gemm.bl` passes two flat heap arrays and a heap output array to cuBLAS. It uses
-`import blink_cu_sgemm_2x3_3x4, blink_cu_dgemm_2x3_3x4, from std.cu.blas;`
-to select the `f32` and `f64` entry points. Both compute `C = alpha*A*B + beta*C`:
-
-- A: row-major 2-by-3 matrix, `[f32; 6]` or `[f64; 6]`.
-- B: row-major 3-by-4 matrix, 12 elements.
-- C: row-major 2-by-4 matrix, 8 elements, supplied by the caller.
-
-These shapes are fixed in the Blink API. Use `new [...]` to allocate the buffers
-on the heap and `free a, b, c;` after use. The wrapper retains no host pointers
-and finishes before returning. Inputs may share storage with the output.
-Return codes are zero on success, positive CUDA runtime errors, or negative
-cuBLAS errors. A failing operation's output should be discarded.
-
-The native implementation calls NVIDIA's `cublasSgemm` / `cublasDgemm` directly.
-It swaps the operands and dimensions to support row-major data without transpose
-kernels. There is no custom multiplication kernel. `beta = 0` skips uploading C.
-Each call creates a cuBLAS handle, allocates device memory, uploads inputs, runs
-GEMM, downloads C, and cleans up. Those costs dominate tiny matrices; this example
-verifies interop and does not promise a speedup for this small shape. Repeated
-large multiplies would benefit from a future API retaining device buffers and a
-handle across calls. `f32` is usually the appropriate throughput-oriented choice
-on Jetson hardware; the wrapper does not enable reduced-precision math modes.
-
-The build requires cuBLAS headers and libraries and links `-lcublas`:
-
-```sh
-make -C examples/cu run            # vector addition and heap-array SGEMM/DGEMM
-make -C examples/cu run OPT=-O2
-make -C examples/cu test           # SGEMM/DGEMM, scaling, aliasing, null errors
-```
-
-GPU execution needs access to NVIDIA device nodes. If compilation succeeds but
-execution fails inside a sandbox, run the generated binaries with GPU access.
+Array parameters use `@global(in=[a, b], out=[out])` to specify the upload and
+copy-back directions. Each block gets its own storage for a `shared` declaration.
+All threads in the block must reach the same `sync()` barrier.

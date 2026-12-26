@@ -196,8 +196,9 @@ let load (config : config) ~entry_filename : (graph, diagnostic) result =
       in
       let rec visit stack source =
         Hashtbl.replace states source.filename Visiting;
-        let (Ast.Prog (imports, _)) = source.program in
-        match visit_imports (source :: stack) imports with
+        match
+          visit_imports (source :: stack) (Ast.program_imports source.program)
+        with
         | Error error -> Error error
         | Ok () ->
             Hashtbl.replace states source.filename Visited;

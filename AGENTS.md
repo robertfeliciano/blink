@@ -73,7 +73,7 @@ AST debugging flags are `-print-ast`, `-print-typed-ast`, and
 - `LICENSE` contains the project license.
 
 Generated root artifacts include `blink`, `new_output.ll`, `new_output.s`,
-and `new_output.o`.
+`new_output.o` and `new_output.ptx`.
 They are ignored and should not be committed.
 
 ### Frontend entry points
@@ -90,8 +90,9 @@ They are ignored and should not be committed.
 - `frontend/src/ast/ast.ml` defines the parser-facing AST.
 - AST nodes carry `Util.Range.t` source locations.
 - This tree preserves source-level constructs and optional annotations.
-- Top-level global variables use `gdecl` nodes and the `Global` declaration
-  variant, with the same export wrapper as functions and classes.
+- Top-level variables use the `Global` declaration variant with the same
+  variable declaration payload as local `Decl` statements and the same export
+  wrapper as functions and classes.
 - `frontend/src/ast/dune` exposes the AST library.
 
 ### Parsing
@@ -154,11 +155,29 @@ Typing validates unused declarations and expansion rejects cycles. Nominal targe
 keep their defining-module identities and share ordinary generic instances.
 Keep constness and class context intact when extending context operations.
 Function prototypes and definitions are collected before bodies are checked.
-The portable GPU frontend records execution space for `@device` helpers and
+The GPU frontend records execution space for `@device` helpers and
 `@global` kernels. Both can read the execution-configuration built-ins and call
 `@device` helpers directly. Host launches use `kernel<<<grid, block>>>(args)`.
 Typing checks the target, geometry, and kernel arguments. GPU programs stop at
-the typed AST in `-check-only` mode. See `examples/cu/` for supported types.
+the typed AST in `-check-only` mode. GPU code generation lowers device
+definitions and built-in reads to LLVM's NVPTX target. A CUDA program with a
+host `main` also lowers launch statements into the native program. CUDA kernels
+can index fixed-size arrays and read and write scalar fields of concrete class
+instances. Supported class fields include scalars, concrete class references,
+and fixed-size arrays of supported types. CUDA launches from Blink host code require
+explicit transfer directions for arrays and classes. Use parameter names in
+`@global(in=[a, b], out=[result])`. Bare `@global` marks a kernel entry point
+for scalar launches and device-image generation. See `examples/cu/`.
+Modules and CUDA `@global` and `@device` function bodies can declare block
+shared scalars and flat fixed-size arrays as `shared name: Type;`. A module
+can export these declarations for use in CUDA device code. Typing checks the
+CUDA target, the storage type, and the execution space of accesses. Each block
+gets its own uninitialized instance, with the scope of the declaration.
+CUDA device code can call `sync()` to synchronize a block and make earlier
+shared and global memory accesses visible within that block. The parser treats
+`sync` as an identifier. Call typing checks the execution space, CUDA target,
+and signature, then resolves the call to `llvm.nvvm.barrier0`. The CUDA backend
+declares the intrinsic before lowering function bodies.
 Classes track fields and method headers in a separate class context.
 Generic top-level functions use `fun identity<T>(value: T) => T` syntax. The source
 AST binds located `TParam` types before module resolution. Calls and function
@@ -242,11 +261,13 @@ meaning: `((i32, i32)) -> i32` takes one tuple argument.
 Desugaring removes constructs the backend does not understand directly.
 For example, methods are extracted into functions and lambdas are lifted.
 The final program includes the selected optimization level and global
-declarations. Globals support scalar and string storage with constant
-initializers; typing resolves constant dependencies and rejects cycles before
-lowering. Runtime global initialization and aggregate/function globals remain
-unsupported. The desugared program's fifth field is its `gdecl` list and its
-sixth field is its interface `idecl` list. Each desugared class owns an `impls`
+declarations. Host globals support scalar and string storage with constant
+initializers. Typing resolves constant dependencies and rejects cycles before
+lowering. CUDA shared module declarations go into the device image. The
+desugared program's fifth field holds module variable declarations. Locals and
+module variables share the `vdecl` payload, which carries either an initializer
+or the block shared storage tag. The sixth field is the interface `idecl` list.
+Each desugared class owns an `impls`
 list of interface names and ordered method symbols. Classes without interfaces,
 including generated closure and environment structs, use `impls = []`.
 Interface `idecl` records carry their field requirements after the name and
@@ -254,6 +275,8 @@ method prototypes. Field slots and method slots are independent. Interface
 projections lower to a receiver, field slot, and value type, with receiver
 evaluation preserved through assignments and lambda lifting.
 The external `convert_caml_ast` declaration is the OCaml side of the FFI.
+Desugared class fields carry an optional initializer. CUDA device class
+layouts carry field types and names without host initializers or methods.
 Array expressions carry an `on_heap` boolean: `new [...]` sets it, while ordinary
 literals and default initializers clear it. The desugared `Array` fields are
 elements, array type, and `on_heap`, in that order; the bridge preserves the flag
@@ -275,7 +298,7 @@ nested tuples and interface values remain aggregates.
 
 ### Backend bridge
 
-- `backend/main.cpp` defines `extern "C" convert_caml_ast`.
+- `backend/main.cpp` exposes the FFI entry points for native and GPU emission.
 - `backend/include/bridge/` declares C++ AST types and converters.
 - `backend/src/bridge/` implements conversions from OCaml runtime values.
 - Bridge files are divided into `types`, `exp`, `stmt`, `decl`, and `prog`.
@@ -292,20 +315,40 @@ Exercise every changed constructor through a backend or end-to-end test.
 - `backend/include/codegen/` declares the generator and visitor helpers.
 - `backend/src/codegen/` implements type, expression, statement, declaration,
   and lvalue lowering.
-- `backend/include/codegen/generator.h` owns the LLVM context and module.
-- `backend/src/codegen/generator.cpp` sets the target and pass pipeline.
+- `backend/include/codegen/generator.h` defines lowering state and visitors
+  for one LLVM module.
+- `backend/src/codegen/module.cpp` configures each module's target machine and
+  data layout, runs the optimization pipeline, and writes textual IR.
+- `backend/src/codegen/native.cpp` registers the native target, declares the
+  host runtime, and runs the native module pipeline.
+- `backend/src/codegen/gpu.cpp` registers LLVM's NVPTX target, lowers GPU
+  built-in reads, and emits PTX.
+- `backend/src/codegen/shared.cpp` lowers CUDA block shared declarations.
+- `backend/src/codegen/class_transfer.cpp` checks host and CUDA layouts and
+  emits buffer descriptors with the offsets and types of reference fields.
+- `runtime/cuda_launch.c` loads embedded PTX, executes synchronous launches,
+  and copies array and class arguments through temporary device buffers.
+  It follows the reference descriptors from `runtime/cuda_launch_abi.h`,
+  combines transfer directions for aliases and cycles, and copies data ranges
+  directly around reference slots. It writes the corresponding device
+  addresses into those slots before launch.
 - `backend/include/util/` and `backend/src/util/` provide debug and print tools.
 - `backend/CMakeLists.txt` discovers OCaml and LLVM and builds `libbackend.a`.
 
-`Generator` owns mutually cooperating visitors.
-It also tracks local allocas, class/struct metadata, and loop branch targets.
-Program codegen declares classes first, then built-ins and function prototypes,
-then emits function bodies and runs the requested LLVM optimization pipeline.
+`CompilationModule` owns its LLVM context, module, and target machine.
+The pipeline registers the requested LLVM target before constructing the
+module and can configure its triple, CPU, features, and relocation model.
+`Generator` borrows the configured module and owns its lowering visitors.
+It also tracks local variable storage, class/struct metadata, and loop branch
+targets.
+Program codegen declares classes and function prototypes, then emits function
+bodies. The native pipeline declares its runtime functions before lowering
+and runs the requested LLVM optimization pipeline after lowering.
 Global storage is declared before function bodies and kept separately from local
-allocas. Reads and assignments share local-first address lookup. Exported globals
-have one module-owned identity and storage location across every import; source
-exports do not require LLVM external linkage.
-The generated module targets the build host and uses position-independent code.
+variable storage. Reads and assignments share local-first address lookup.
+Exported globals have one module-owned identity and storage location across
+every import; source exports do not require LLVM external linkage.
+The native module targets the build host and uses position-independent code.
 
 ### Tests
 
@@ -409,6 +452,15 @@ The wrapper validates `.bl` filenames and rejects unknown options.
 The wrapper finds `blink` beside itself and forwards root paths as quoted
 arguments, so compilation from a different working directory is supported.
 All generated output is written relative to the current working directory.
+GPU programs generate `new_output.ptx` with `enable cuda;`. Place the CUDA
+directive alongside imports, before declarations. One directive anywhere in
+the import graph enables CUDA for the whole program. Blink loads the NVIDIA
+driver during CUDA code generation
+to detect the first visible GPU's architecture. Use `--cuda-arch` to override
+detection or generate PTX without a visible CUDA device.
+`./compile examples/cu/vector_add.bl` links a runnable host
+executable when the CUDA Toolkit is installed. Device buffers that persist
+across launches are future work.
 
 ## Test commands
 

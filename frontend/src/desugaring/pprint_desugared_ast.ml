@@ -84,6 +84,10 @@ let rec show_exp ?(lvl = 0) = function
       ^ ": " ^ show_ty ty ^ ")"
   | TupleProj (e, i, ty) ->
       Printf.sprintf "TupleProj(%s, %d, %s)" (show_exp e) i (show_ty ty)
+  | Gpu_builtin (builtin, ty) ->
+      Printf.sprintf "Gpu_builtin(%s, %s)"
+        (Util.Gpu.builtin_name builtin)
+        (show_ty ty)
   | Bool b -> Printf.sprintf "Bool(%b)" b
   | Int (i, ity) -> Printf.sprintf "Int(%s, %s)" i (show_int_ty ity)
   | Float (f, fty) -> Printf.sprintf "Float(%f, %s)" f (show_float_ty fty)
@@ -169,11 +173,16 @@ let rec show_exp ?(lvl = 0) = function
         (show_ty ty)
 
 (* Declarations *)
-and show_vdecl ?(lvl = 0) (id, ty, e, is_const) =
+and show_vdecl ?(lvl = 0) (id, ty, storage, is_const) =
+  let init =
+    match storage with
+    | Util.Gpu.Initialized e -> show_exp ~lvl:(lvl + 1) e
+    | Block_shared -> "<block shared>"
+  in
   Printf.sprintf "%sDecl{id=%s; ty=%s; const=%b;\n%sinit=%s}" (indent lvl) id
     (show_ty ty) is_const
     (indent (lvl + 1))
-    (show_exp ~lvl:(lvl + 1) e)
+    init
 
 (* Statements *)
 and show_stmt ?(lvl = 0) = function
@@ -200,6 +209,29 @@ and show_stmt ?(lvl = 0) = function
         String.concat ", " (List.map (fun e -> show_exp ~lvl:(lvl + 1) e) args)
       in
       Printf.sprintf "%sSCall(%s, [%s])" (indent lvl) fn args_s
+  | GpuLaunch (kernel, location, grid, block, arguments) ->
+      let show_dimensions (input, axes) =
+        let show_axis = function
+          | Default_axis -> "1"
+          | Fixed_axis size -> size
+          | Checked_axis (ty, _) -> "checked " ^ show_int_ty ty
+        in
+        Printf.sprintf "%s [%s]" (show_exp input)
+          (String.concat ", " (List.map show_axis axes))
+      in
+      let show_argument (value, ty, transfer) =
+        let suffix =
+          match transfer with
+          | None -> ""
+          | Some Util.Gpu.Upload -> " [in]"
+          | Some Download -> " [out]"
+          | Some Upload_and_download -> " [in, out]"
+        in
+        Printf.sprintf "%s : %s%s" (show_exp value) (show_ty ty) suffix
+      in
+      Printf.sprintf "%sGpuLaunch(%s, %s, grid=%s, block=%s, [%s])" (indent lvl)
+        kernel location (show_dimensions grid) (show_dimensions block)
+        (String.concat ", " (List.map show_argument arguments))
   | If (cond, tblock, eblock) ->
       Printf.sprintf "%sIf(\n%scond=%s,\n%sthen=[\n%s\n%s],\n%selse=[\n%s\n%s])"
         (indent lvl)
@@ -260,9 +292,13 @@ let show_fdecl ?(lvl = 0) { frtyp; fname; args; body; annotations; inline } =
     (indent lvl)
 
 let show_field ?(lvl = 0) { prelude; fieldName; ftyp; init } =
-  Printf.sprintf "%s\n%s%s: %s = %s" (indent lvl) (show_block ~lvl prelude)
-    fieldName (show_ty ftyp)
-    (show_exp ~lvl:(lvl + 1) init)
+  let initial_value =
+    match init with
+    | Some value -> " = " ^ show_exp ~lvl:(lvl + 1) value
+    | None -> ""
+  in
+  Printf.sprintf "%s\n%s%s: %s%s" (indent lvl) (show_block ~lvl prelude)
+    fieldName (show_ty ftyp) initial_value
 
 let show_impl ?(lvl = 0) { iname; methods } =
   indent lvl ^ iname ^ " [" ^ String.concat ", " methods ^ "]"
@@ -293,9 +329,12 @@ let show_desugared_program
   let globals_s =
     String.concat "\n"
       (List.map
-         (fun { gname; gtyp; ginit; gconst } ->
-           Printf.sprintf "global %s: %s = %s (const=%b)" gname (show_ty gtyp)
-             (show_exp ginit) gconst)
+         (function
+           | name, ty, Util.Gpu.Initialized init, const ->
+               Printf.sprintf "global %s: %s = %s (const=%b)" name (show_ty ty)
+                 (show_exp init) const
+           | name, ty, Block_shared, _ ->
+               Printf.sprintf "global shared %s: %s" name (show_ty ty))
          gds)
   in
   let cns_s = String.concat "\n" (List.map (show_cdecl ~lvl:1) cns) in

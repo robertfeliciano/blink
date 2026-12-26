@@ -31,13 +31,13 @@ let declaration_info = function
   | Prototype pn -> (pn.elt.fname, Function_kind, pn.elt.annotations)
   | Class cn -> (cn.elt.cname, Class_kind, cn.elt.annotations)
   | Interface value -> (value.elt.iname, Interface_kind, [])
-  | Global gn -> (gn.elt.gname, Global_kind, [])
+  | Global gn -> (variable_name gn.elt, Global_kind, [])
   | TypeAlias alias -> (alias.elt.aname.elt, Alias_kind, [])
 
 let make_scope entry source =
   let declarations = Hashtbl.create 16 in
   let seen = Hashtbl.create 16 in
-  let (Prog (imports, items)) = source.program in
+  let (Prog (_, items)) = source.program in
   List.iter
     (fun item ->
       let decl = item.elt.declaration in
@@ -89,7 +89,7 @@ let make_scope entry source =
       in
       Hashtbl.replace declarations name { identity; kind; public })
     items;
-  { source; declarations; imports = Hashtbl.create (List.length imports) }
+  { source; declarations; imports = Hashtbl.create 16 }
 
 let module_alias scope name =
   match Hashtbl.find_opt scope.imports name with
@@ -131,7 +131,6 @@ let register_imports by_id scope =
     | None, _ -> ());
     Hashtbl.add scope.imports node.elt binding
   in
-  let (Prog (imports, _)) = scope.source.program in
   List.iter
     (fun import ->
       let owner =
@@ -151,7 +150,7 @@ let register_imports by_id scope =
               in
               add name (Imported_symbol symbol))
             names)
-    imports
+    (program_imports scope.source.program)
 
 let resolve graph : (program, diagnostic) result =
   try
@@ -242,7 +241,8 @@ let resolve graph : (program, diagnostic) result =
                 ("Module alias " ^ name
                ^ " is not a value; select an exported member.")
           | Id name
-            when Option.is_some (Util.Gpu.variable name)
+            when (name = Util.Gpu.sync_name
+                 || Option.is_some (Util.Gpu.variable name))
                  && Option.is_none (find_local_symbol name) ->
               Id name
           | Id name ->
@@ -336,8 +336,9 @@ let resolve graph : (program, diagnostic) result =
                     List.fold_left
                       (fun locals name -> bind name locals name.elt)
                       locals (pattern_bindings p) )
-              | Decl ((name, _, _, _) as declaration) ->
-                  ( Decl (vdecl implicit locals declaration),
+              | Decl declaration ->
+                  let name = variable_name declaration in
+                  ( Decl (map_variable_decl ty recurse declaration),
                     bind node locals name )
               | Assn (left, op, right) ->
                   (Assn (recurse left, op, recurse right), locals)
@@ -374,9 +375,9 @@ let resolve graph : (program, diagnostic) result =
       in
       let annotations values =
         List.map
-          (fun ((name, args) as annotation) ->
+          (fun ((name, _) as annotation) ->
             if Option.is_some (Util.Gpu.annotation name.elt) then annotation
-            else (name, Option.map (List.map (exp Names.empty Names.empty)) args))
+            else map_annotation_exps (exp Names.empty Names.empty) annotation)
           values
       in
       let args values =
@@ -425,20 +426,17 @@ let resolve graph : (program, diagnostic) result =
                       };
                   }
             | Global value ->
-                Global
-                  {
-                    value with
-                    elt =
-                      {
-                        value.elt with
-                        gname = identity;
-                        gtyp = Option.map ty value.elt.gtyp;
-                        ginit =
-                          Option.map
-                            (exp Names.empty Names.empty)
-                            value.elt.ginit;
-                      };
-                  }
+                let declaration =
+                  map_variable_decl ty (exp Names.empty Names.empty) value.elt
+                in
+                let elt =
+                  match declaration with
+                  | Ordinary (_, annotation, init, const) ->
+                      Ordinary (identity, annotation, init, const)
+                  | Block_shared (name, annotation) ->
+                      Block_shared ({ name with elt = identity }, annotation)
+                in
+                Global { value with elt }
             | Function value ->
                 Function (fn Names.empty Names.empty identity value)
             | Prototype value ->
@@ -557,5 +555,10 @@ let resolve graph : (program, diagnostic) result =
           { node with elt = { declaration; export_loc = None } })
         declarations
     in
-    Ok (Prog ([], List.concat_map resolve_scope scopes))
+    let cuda =
+      List.find_map
+        (fun source -> cuda_directive source.program)
+        graph.dependency_order
+    in
+    Ok (Prog (Option.to_list cuda, List.concat_map resolve_scope scopes))
   with Resolution_error diagnostic -> Error diagnostic

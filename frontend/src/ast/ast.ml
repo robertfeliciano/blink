@@ -4,6 +4,7 @@ type 'a node = { elt : 'a; loc : Range.t }
 
 exception ParserError of Lexing.position * string
 exception InvalidObjectType of Range.t
+exception Unknown_enable_target of string node
 
 let show_node show_elt { elt; loc } =
   Printf.sprintf "{ elt = %s; loc = %s }" (show_elt elt)
@@ -136,12 +137,13 @@ and launch = {
   arguments : exp node list;
 }
 
-and vdecl = id * ty option * exp node option * bool
+and ordinary_vdecl = id * ty option * exp node option * bool
+and vdecl = Ordinary of ordinary_vdecl | Block_shared of id node * ty node
 
 and stmt =
   | Destructure of pattern node * ty option * exp node * bool
   | Assn of exp node * aop * exp node
-  | Decl of vdecl (* includes whether it was declared as constant or not *)
+  | Decl of vdecl
   | Ret of exp node option
   | SCall of exp node * exp node list
   | SLaunch of launch
@@ -167,14 +169,28 @@ let map_launch f { callee; configuration; arguments } =
     arguments = List.map f arguments;
   }
 
-type gdecl = {
-  gname : id;
-  gtyp : ty option;
-  ginit : exp node option;
-  gconst : bool;
-}
+let variable_name = function
+  | Ordinary (name, _, _, _) -> name
+  | Block_shared (name, _) -> name.elt
 
-type annotation = id node * exp node list option
+let map_variable_decl ty exp = function
+  | Ordinary (name, annotation, init, const) ->
+      Ordinary (name, Option.map ty annotation, Option.map exp init, const)
+  | Block_shared (name, annotation) ->
+      Block_shared (name, { annotation with elt = ty annotation.elt })
+
+type annotation_args =
+  | Positional_args of exp node list
+  | Transfer_args of (id node * id node list) list
+
+type annotation = id node * annotation_args option
+
+let map_annotation_exps exp (name, args) =
+  let map = function
+    | Positional_args values -> Positional_args (List.map exp values)
+    | Transfer_args _ as transfers -> transfers
+  in
+  (name, Option.map map args)
 
 let has_annotation name annotations =
   List.exists (fun (id, _) -> id.elt = name) annotations
@@ -204,7 +220,7 @@ type cdecl = {
   annotations : annotation list;
   cname : id;
   impls : ty node list;
-  fields : vdecl node list;
+  fields : ordinary_vdecl node list;
   methods : fdecl node list;
 }
 
@@ -230,6 +246,7 @@ type import_selection =
   | Named_import of id node list
 
 type import = { path : qualified_name node; selection : import_selection }
+type directive = Import of import | Enable_cuda
 type alias_decl = { aname : id node; target : ty node }
 
 type top_level_decl =
@@ -237,11 +254,24 @@ type top_level_decl =
   | Class of cdecl node
   | Prototype of proto node
   | Interface of idecl node
-  | Global of gdecl node
+  | Global of vdecl node
   | TypeAlias of alias_decl node
 
 type top_level = { declaration : top_level_decl; export_loc : Range.t option }
-type program = Prog of import node list * top_level node list
+type program = Prog of directive node list * top_level node list
+
+let program_imports (Prog (directives, _)) =
+  List.filter_map
+    (fun { elt; loc } ->
+      match elt with
+      | Import import -> Some { elt = import; loc }
+      | Enable_cuda -> None)
+    directives
+
+let cuda_directive (Prog (directives, _)) =
+  List.find_opt (fun directive -> directive.elt = Enable_cuda) directives
+
+let cuda_enabled program = Option.is_some (cuda_directive program)
 
 (* Preserve source order in the AST; consumers that collect headers by kind
    share this partition rather than duplicating the classification rule. *)
@@ -300,8 +330,7 @@ let type_mappers ty =
       match sn.elt with
       | Destructure (p, t, e, const) ->
           Destructure (p, Option.map ty t, exp e, const)
-      | Decl (i, t, e, const) ->
-          Decl (i, Option.map ty t, Option.map exp e, const)
+      | Decl declaration -> Decl (map_variable_decl ty exp declaration)
       | Assn (e1, op, e2) -> Assn (exp e1, op, exp e2)
       | Ret e -> Ret (Option.map exp e)
       | SCall (f, es) -> SCall (exp f, List.map exp es)
@@ -334,10 +363,7 @@ let map_fdecl_types ty (fn : fdecl node) =
         type_params = map_type_params ty fn.elt.type_params;
         args = List.map (fun (t, i) -> (ty t, i)) fn.elt.args;
         frtyp = ret_ty fn.elt.frtyp;
-        annotations =
-          List.map
-            (fun (i, es) -> (i, Option.map (List.map exp) es))
-            fn.elt.annotations;
+        annotations = List.map (map_annotation_exps exp) fn.elt.annotations;
         body = block fn.elt.body;
       };
   }
@@ -356,10 +382,7 @@ let map_cdecl_types ty (cn : cdecl node) =
             cn.elt.fields;
         methods = List.map (map_fdecl_types ty) cn.elt.methods;
         annotations =
-          List.map
-            (fun (name, args) ->
-              (name, Option.map (List.map (map_exp_types ty)) args))
-            cn.elt.annotations;
+          List.map (map_annotation_exps (map_exp_types ty)) cn.elt.annotations;
       };
   }
 
@@ -427,10 +450,7 @@ let map_proto_types ty (pn : proto node) =
           | RetVoid -> RetVoid
           | RetVal t -> RetVal (ty t));
         annotations =
-          List.map
-            (fun (name, args) ->
-              (name, Option.map (List.map (map_exp_types ty)) args))
-            pn.elt.annotations;
+          List.map (map_annotation_exps (map_exp_types ty)) pn.elt.annotations;
       };
   }
 
@@ -640,6 +660,12 @@ and show_vdecl ?(lvl = 0) (id, ty_opt, exp_opt, is_const) =
     (if Option.is_some exp_opt then show_node show_exp (Option.get exp_opt)
      else "<default>")
 
+and show_variable_decl ~lvl = function
+  | Ordinary declaration -> show_vdecl ~lvl declaration
+  | Block_shared (name, ty) ->
+      Printf.sprintf "%sDecl(shared %s: %s)" (indent lvl) name.elt
+        (show_ty ty.elt)
+
 (* Statements *)
 
 and show_stmt ?(lvl = 0) = function
@@ -658,7 +684,7 @@ and show_stmt ?(lvl = 0) = function
         | PTuple ps -> "(" ^ String.concat ", " (List.map pattern ps) ^ ")"
       in
       show_vdecl ~lvl (pattern p, t, Some e, const)
-  | Decl v -> show_vdecl ~lvl v
+  | Decl v -> show_variable_decl ~lvl v
   | Ret exp_opt ->
       let e_s =
         match exp_opt with Some e -> show_node show_exp e | None -> "None"
@@ -727,7 +753,14 @@ let show_annotations annos =
          ^ "\n"
          ^
          match e with
-         | Some l -> String.concat "\n" (List.map (show_node show_exp) l)
+         | Some (Positional_args l) ->
+             String.concat "\n" (List.map (show_node show_exp) l)
+         | Some (Transfer_args lists) ->
+             let show_list (name, parameters) =
+               Printf.sprintf "%s=[%s]" name.elt
+                 (String.concat ", " (List.map (fun p -> p.elt) parameters))
+             in
+             "(" ^ String.concat ", " (List.map show_list lists) ^ ")"
          | None -> "")
        annos)
   ^ "\n"
@@ -856,13 +889,17 @@ let show_top_level { elt = { declaration; export_loc }; _ } =
                value.elt.fields
             @ List.map show_proto value.elt.protos)
         ^ " }"
-    | Global { elt = { gname; gtyp; ginit; gconst }; _ } ->
-        show_vdecl ~lvl:1 (gname, gtyp, ginit, gconst)
+    | Global declaration -> show_variable_decl ~lvl:1 declaration.elt
   in
   prefix ^ declaration
 
-let show_prog (Prog (imports, declarations)) =
+let show_directive { elt; loc } =
+  match elt with
+  | Import import -> show_import { elt = import; loc }
+  | Enable_cuda -> "enable cuda;"
+
+let show_prog (Prog (directives, declarations)) =
   let items =
-    List.map show_import imports @ List.map show_top_level declarations
+    List.map show_directive directives @ List.map show_top_level declarations
   in
   Printf.sprintf "Program{\n%s\n}" (String.concat "\n" items)

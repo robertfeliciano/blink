@@ -1,4 +1,4 @@
-#include "../../runtime/stdlib/cu/gemm.h"
+#include "gemm.h"
 
 #include <cmath>
 #include <cstdio>

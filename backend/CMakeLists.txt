@@ -63,10 +63,17 @@ llvm_map_components_to_libnames(llvm_libs
 )
 
 add_library(backend STATIC ${SOURCES})
+target_include_directories(backend PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../runtime")
 target_compile_definitions(backend PRIVATE CAML_NAME_SPACE)
 set_target_properties(backend PROPERTIES
     OUTPUT_NAME "backend"
     ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/../frontend/lib
 )
+
+if("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
+    target_compile_definitions(backend PRIVATE BLINK_ENABLE_NVPTX)
+    llvm_map_components_to_libnames(nvptx_libs NVPTX)
+    list(APPEND llvm_libs ${nvptx_libs})
+endif()
 
 target_link_libraries(backend PRIVATE ${llvm_libs} ${SYSTEM_LIBS})

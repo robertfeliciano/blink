@@ -91,7 +91,7 @@ llvm::Type* TypeToLLGenerator::codegenRetTy(const RetTy& rty) {
 llvm::Type* TypeToLLGenerator::codegenRefTy(const RefTy& rt) {
     switch (rt.tag) {
         case RefTyTag::RString:
-            return llvm::Type::getInt8PtrTy(*gen.ctxt);
+            return llvm::PointerType::getUnqual(*gen.ctxt);
 
         case RefTyTag::RArray:
             return getStaticArrayType(rt);

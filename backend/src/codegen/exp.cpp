@@ -79,6 +79,8 @@ Value* ExpToLLVisitor::operator()(const EBool& e) {
 
 Value* ExpToLLVisitor::operator()(const EId& e) {
     if (auto storage = gen.findVariableStorage(e.id)) {
+        if (storage->type->isArrayTy())
+            return gen.builder->CreatePointerCast(storage->address, gen.builder->getPtrTy(), e.id);
         return gen.builder->CreateLoad(storage->type, storage->address, e.id.c_str());
     }
 
@@ -182,7 +184,7 @@ Value* ExpToLLVisitor::operator()(const EBop& e) {
 
             llvm::Type* arg_ty = lhs->getType();
 
-            llvm::Function* pow_fn = llvm::Intrinsic::getDeclaration(gen.mod.get(), llvm::Intrinsic::pow, {arg_ty});
+            llvm::Function* pow_fn = llvm::Intrinsic::getDeclaration(gen.mod, llvm::Intrinsic::pow, {arg_ty});
 
             return gen.builder->CreateCall(pow_fn, args, "powtmp");
         }
@@ -324,10 +326,10 @@ Value* ExpToLLVisitor::operator()(const ECall& e) {
     // indirect call of a lambda (function pointer)
     auto it = gen.varEnv.find(calleeId);
     if (it != gen.varEnv.end()) {
-        llvm::AllocaInst* calleeSlot = it->second;
+        llvm::Value* calleeSlot = it->second.address;
 
         // load function pointer
-        Value* calleePtr = gen.builder->CreateLoad(llvm::Type::getInt8PtrTy(*gen.ctxt), calleeSlot, calleeId + "_load");
+        Value* calleePtr = gen.builder->CreateLoad(gen.builder->getPtrTy(), calleeSlot, calleeId + "_load");
 
         llvm::Type* retTy = gen.typeGen.codegenValueTy(e.ty);
 
@@ -382,10 +384,7 @@ Value* ExpToLLVisitor::operator()(const EArray& e) {
         Value* elemPtr = gen.builder->CreateInBoundsGEP(arrTy, arrPtr, {zero, idx}, "elem_ptr");
 
         if (isAggregate) {
-            Value* dest = gen.builder->CreateBitCast(elemPtr, llvm::Type::getInt8PtrTy(*gen.ctxt), "DestI8Ptr");
-            Value* src  = gen.builder->CreateBitCast(val, llvm::Type::getInt8PtrTy(*gen.ctxt), "SrcI8Ptr");
-
-            gen.builder->CreateMemCpy(dest, llvm::MaybeAlign(align), src, llvm::MaybeAlign(align), size, isVolatile);
+            gen.builder->CreateMemCpy(elemPtr, llvm::MaybeAlign(align), val, llvm::MaybeAlign(align), size, isVolatile);
         } else {
             gen.builder->CreateStore(val, elemPtr);
         }
@@ -476,9 +475,9 @@ Value* ExpToLLVisitor::allocateHeap(llvm::Type* type) {
     // TODO add malloc to blink's stdlib
     llvm::Function* mallocFn = gen.mod->getFunction("malloc");
     if (!mallocFn) {
-        llvm::FunctionType* mallocFTy = llvm::FunctionType::get(llvm::Type::getInt8PtrTy(*gen.ctxt), {i64Ty}, false);
+        llvm::FunctionType* mallocFTy = llvm::FunctionType::get(gen.builder->getPtrTy(), {i64Ty}, false);
 
-        mallocFn = llvm::Function::Create(mallocFTy, llvm::Function::ExternalLinkage, "malloc", gen.mod.get());
+        mallocFn = llvm::Function::Create(mallocFTy, llvm::Function::ExternalLinkage, "malloc", gen.mod);
     }
 
     Value* rawPtr = gen.builder->CreateCall(mallocFn, {sizeVal}, "rawmem");

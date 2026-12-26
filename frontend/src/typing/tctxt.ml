@@ -18,10 +18,13 @@ type interface_info = { fields : ifield list; methods : method_header list }
 
 type t = {
   generics : Generics.t option;
+  cuda_enabled : bool;
   execution_space : Util.Gpu.execution_space;
   gpu_functions : (id * Util.Gpu.execution_space) list;
+  kernel_transfers : (id * Util.Gpu.buffer_transfer option list) list;
   locals : ctxt;
   globals : ctxt;
+  shared_globals : id list;
   classes : class_ctxt;
   interfaces : (id * interface_info) list;
   implementations : (id * id list) list;
@@ -31,10 +34,13 @@ type t = {
 let empty =
   {
     generics = None;
+    cuda_enabled = false;
     execution_space = Util.Gpu.Host;
     gpu_functions = [];
+    kernel_transfers = [];
     locals = [];
     globals = [];
+    shared_globals = [];
     classes = [];
     protos = [];
     interfaces = [];
@@ -69,6 +75,9 @@ let lookup_local_option id c : (ty * bool) option = List.assoc_opt id c.locals
 (* globals ------------------------------------------------------------------ *)
 let add_global (c : t) (id : id) (bnd : ty * bool) : t =
   { c with globals = (id, bnd) :: c.globals }
+
+let add_shared_global c id bnd =
+  { (add_global c id bnd) with shared_globals = id :: c.shared_globals }
 
 let set_proto (c : t) (id : id) (bnd : ty * bool) : t =
   { c with protos = (id, bnd) :: List.remove_assoc id c.protos }
