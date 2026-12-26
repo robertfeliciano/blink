@@ -1,5 +1,6 @@
 #include <codegen/generator.h>
 #include <codegen/gpu.h>
+#include <codegen/llvm_target.h>
 #include <codegen/module.h>
 #include <codegen/native.h>
 #include <llvm/ADT/STLExtras.h>
@@ -14,7 +15,6 @@
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/TargetSelect.h>
-#include <llvm/TargetParser/Triple.h>
 #include <stdexcept>
 #include <string>
 

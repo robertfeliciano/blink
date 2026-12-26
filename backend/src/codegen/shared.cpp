@@ -1,5 +1,5 @@
 #include <codegen/generator.h>
-#include <llvm/TargetParser/Triple.h>
+#include <codegen/llvm_target.h>
 #include <stdexcept>
 
 llvm::GlobalVariable* Generator::allocateBlockShared(const Ty& ty, const llvm::Twine& name) {
