@@ -1,10 +1,10 @@
 #include <codegen/generator.h>
+#include <codegen/llvm_target.h>
 #include <codegen/module.h>
 #include <codegen/native.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Support/TargetSelect.h>
-#include <llvm/TargetParser/Host.h>
 #include <stdexcept>
 
 namespace {
