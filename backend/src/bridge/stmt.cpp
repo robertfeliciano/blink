@@ -67,7 +67,7 @@ static std::optional<uint32_t> convert_transfer_directions(value option) {
 VDecl convert_vdecl(value v) {
     // vdecl = id * ty * exp storage * bool
     value storage = Field(v, 2);
-    VDecl decl{String_val(Field(v, 0)), convert_ty(Field(v, 1)), BlockShared{}, Bool_val(Field(v, 3))};
+    VDecl decl{String_val(Field(v, 0)), convert_ty(Field(v, 1)), BlockShared{}, Bool_val(Field(v, 3)) != 0};
     if (Is_block(storage)) // Initialized of exp
         decl.storage = std::make_unique<Exp>(convert_exp(Field(storage, 0)));
     return decl;

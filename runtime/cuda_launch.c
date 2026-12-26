@@ -268,7 +268,11 @@ static void launch(const char* ptx, const char* kernel, const char* location, ui
     status = cuDeviceGet(&device, 0);
     if (status != CUDA_SUCCESS)
         launch_error(location, kernel, "cuDeviceGet", status);
+#if defined(CUDA_VERSION) && CUDA_VERSION >= 13000
+    status = cuCtxCreate(&context, NULL, 0, device);
+#else
     status = cuCtxCreate(&context, 0, device);
+#endif
     if (status != CUDA_SUCCESS)
         launch_error(location, kernel, "cuCtxCreate", status);
 
