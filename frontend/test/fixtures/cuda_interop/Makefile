@@ -10,10 +10,10 @@ all: build/vector-add build/gemm
 build:
 	mkdir -p $@
 
-build/vector_add.o: $(ROOT)/runtime/stdlib/cu/vector_add.cu | build
+build/vector_add.o: vector_add.cu | build
 	$(NVCC) -std=c++14 -c $< -o $@
 
-build/gemm.o: $(ROOT)/runtime/stdlib/cu/gemm.cu $(ROOT)/runtime/stdlib/cu/gemm.h | build
+build/gemm.o: gemm.cu gemm.h | build
 	$(NVCC) -std=c++14 -c $< -o $@
 
 # Rebuild imported modules and isolate each compiler invocation's fixed IR name.
@@ -33,7 +33,7 @@ build/gemm: build/ir/gemm/main.o build/gemm.o
 	$(NVCC) $^ -o $@ -lcublas -lm
 
 build/gemm-test: gemm_test.cpp build/gemm.o
-	$(NVCC) -std=c++14 -I"$(ROOT)/runtime/stdlib/cu" $^ -o $@ -lcublas
+	$(NVCC) -std=c++14 $^ -o $@ -lcublas
 
 test: build/gemm-test
 	./build/gemm-test

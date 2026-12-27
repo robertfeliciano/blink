@@ -1855,12 +1855,14 @@ let suite =
          >::: List.map
                 (fun ((name, _) as fixture) ->
                   name >:: test_underapplication fixture)
-                (* The typing suite owns the full arity matrix. These cases
+                (* The typing suite owns the arity matrix. These cases
                    check CLI diagnostics and that failure prevents IR emission. *)
                 (List.map
                    (fun name ->
                      (name, List.assoc name Call_arity_fixtures.underapplication))
-                   [ "named-value-zero-expression"; "named-void-one-statement" ]);
+                   [
+                     "named-value-zero-expression"; "named-void-zero-statement";
+                   ]);
          "interface runtime dispatch"
          >::: List.concat_map
                 (fun fixture ->

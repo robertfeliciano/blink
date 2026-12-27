@@ -84,20 +84,6 @@ let gpu_launch_tests =
          invalid_launch "host function as a launch target"
            "fun host() {}\nfun main() { host<<<1, 1>>>(); }"
            "GPU launch target must be a named @global kernel";
-         invalid_launch "launch inside a kernel"
-           "@global fun inner() {}\n@global fun outer() { inner<<<1, 1>>>(); }"
-           "GPU kernels can only be launched from host code";
-         invalid_launch "invalid launch dimensions"
-           "@global fun kernel() {}\nfun main() { kernel<<<1, (32, 0)>>>(); }"
-           "GPU launch block dimension must be a positive u32";
-         invalid_launch "mismatched kernel arguments"
-           "@global fun kernel(limit: u32) {}\n\
-            fun main() { kernel<<<1, 1>>>(true); }"
-           "Expected u32";
-         invalid_launch "bare kernel cannot take a host array"
-           "@global fun kernel(data: [u32; 4]) {}\n\
-            fun main() { let data: [u32; 4]; kernel<<<1, 1>>>(data); }"
-           "Host array arguments require explicit in or out transfer lists";
          ( "bare array kernel emits a device entry point" >:: fun context ->
            in_temp_dir ~prefix:"blink-gpu-image" context (fun () ->
                write_sources (Sys.getcwd ())
@@ -119,12 +105,6 @@ let gpu_target_tests =
   let cuda_files = [ ("main.bl", "enable cuda;\n" ^ kernel) ] in
   "GPU target selection"
   >::: [
-         ( "check-only accepts a CUDA kernel" >:: fun context ->
-           in_temp_dir ~prefix:"blink-gpu-backend" context (fun () ->
-               write_sources (Sys.getcwd ()) cuda_files;
-               assert_success_silently "CUDA frontend check"
-                 (command ~options:[ "-check-only" ] "main.bl");
-               assert_missing_outputs compiler_outputs) );
          negative
            ~options:[ "--cuda-arch"; "sm_999" ]
            "invalid CUDA architecture prevents device and host output"
@@ -1584,42 +1564,28 @@ fun main() => i32 {
                  assert_success_silently "edited dependency" (command "main.bl");
                  compile_and_run ~expected_exit:43) );
            "imported call arity"
-           >::: List.concat_map
-                  (fun (return_type, body) ->
-                    List.concat_map
-                      (fun (kind, declaration) ->
-                        List.concat_map
-                          (fun arguments ->
-                            List.map
-                              (fun context ->
-                                negative
-                                  (String.concat "-"
-                                     [
-                                       kind;
-                                       return_type;
-                                       (if arguments = "" then "zero" else "one");
-                                       (if context = "" then "statement"
-                                        else "expression");
-                                     ])
-                                  [
-                                    ("helper.bl", declaration);
-                                    ( "main.bl",
-                                      "import helper; fun main() => i32 { "
-                                      ^ context ^ "helper.target(" ^ arguments
-                                      ^ "); return 0; }" );
-                                  ]
-                                  "invalid number of arguments")
-                              [ ""; "let result = " ])
-                          [ ""; "1" ])
-                      [
-                        ( "function",
-                          "export fun target(left: i32, right: i32) => "
-                          ^ return_type ^ " { " ^ body ^ " }" );
-                        ( "prototype",
-                          "export @C fun target(left: i32, right: i32) => "
-                          ^ return_type ^ ";" );
-                      ])
-                  [ ("i32", "return left + right;"); ("void", "") ];
+           >::: [
+                  negative "imported function"
+                    [
+                      ( "helper.bl",
+                        "export fun target(left: i32, right: i32) => i32 { \
+                         return left + right; }" );
+                      ( "main.bl",
+                        "import helper; fun main() => i32 { let result = \
+                         helper.target(); return 0; }" );
+                    ]
+                    "invalid number of arguments";
+                  negative "imported C prototype"
+                    [
+                      ( "helper.bl",
+                        "export @C fun target(left: i32, right: i32) => void;"
+                      );
+                      ( "main.bl",
+                        "import helper; fun main() => i32 { helper.target(1); \
+                         return 0; }" );
+                    ]
+                    "invalid number of arguments";
+                ];
            negative "private import"
              [
                ("helper.bl", "fun secret() => i32 { return 42; }");

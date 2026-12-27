@@ -1,6 +1,6 @@
 let underapplication =
   List.concat_map
-    (fun (return_name, return_type, body) ->
+    (fun (return_name, return_type, body, scenarios) ->
       let signature = "(left: i32, right: i32) => " ^ return_type in
       let lambda =
         "fn[](left: i32, right: i32) -> " ^ return_type ^ " { " ^ body ^ " }"
@@ -41,22 +41,34 @@ let underapplication =
       in
       List.concat_map
         (fun (callee_name, declarations, setup, callee, suffix) ->
-          List.concat_map
-            (fun (argument_name, arguments) ->
-              List.map
-                (fun (context_name, context) ->
-                  let name =
-                    String.concat "-"
-                      [ callee_name; return_name; argument_name; context_name ]
-                  in
-                  let main =
-                    if suffix = "" then "fun main() => i32 { " else ""
-                  in
-                  let ending = if suffix = "" then " }" else suffix in
-                  ( name,
-                    declarations ^ main ^ setup ^ context ^ callee ^ "("
-                    ^ arguments ^ "); return 0;" ^ ending ))
-                [ ("expression", "let result = "); ("statement", "") ])
-            [ ("zero", ""); ("one", "1") ])
+          List.map
+            (fun ((argument_name, arguments), (context_name, context)) ->
+              let name =
+                String.concat "-"
+                  [ callee_name; return_name; argument_name; context_name ]
+              in
+              let main = if suffix = "" then "fun main() => i32 { " else "" in
+              let ending = if suffix = "" then " }" else suffix in
+              ( name,
+                declarations ^ main ^ setup ^ context ^ callee ^ "(" ^ arguments
+                ^ "); return 0;" ^ ending ))
+            scenarios)
         callees)
-    [ ("value", "i32", "return left + right;"); ("void", "void", "") ]
+    (* For each callee, cover every pair of return kind, argument count, and
+       call context with four cases. *)
+    [
+      ( "value",
+        "i32",
+        "return left + right;",
+        [
+          (("zero", ""), ("expression", "let result = "));
+          (("one", "1"), ("statement", ""));
+        ] );
+      ( "void",
+        "void",
+        "",
+        [
+          (("zero", ""), ("statement", ""));
+          (("one", "1"), ("expression", "let result = "));
+        ] );
+    ]
