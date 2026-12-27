@@ -1,6 +1,7 @@
 # CUDA interoperability tests
 
-These hardware tests exercise the `std.cu.vector` and `std.cu.blas` C bindings.
+These hardware tests exercise the C bindings in the local `vector.bl` and
+`blas.bl` modules.
 They require Blink, `nvcc`, cuBLAS, and access to an NVIDIA GPU. From the
 repository root, build Blink and run the checks.
 

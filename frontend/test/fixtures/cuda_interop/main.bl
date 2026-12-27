@@ -1,4 +1,4 @@
-import blink_cu_add_f64_4 from std.cu.vector;
+import blink_cu_add_f64_4 from vector;
 import println from std.io;
 
 fun main() => i32 {

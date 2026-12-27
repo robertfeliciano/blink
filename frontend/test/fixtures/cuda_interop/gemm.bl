@@ -1,4 +1,4 @@
-import blink_cu_sgemm_2x3_3x4, blink_cu_dgemm_2x3_3x4, from std.cu.blas;
+import blink_cu_sgemm_2x3_3x4, blink_cu_dgemm_2x3_3x4, from blas;
 import println from std.io;
 
 // Check the f64 declaration through Blink's native bridge as well.
