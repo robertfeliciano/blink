@@ -2,6 +2,29 @@ open OUnit2
 
 type fixture = { name : string; source : string; expected_exit : int }
 
+let char_fixture =
+  {
+    name = "character-literals";
+    source =
+      {|const high: char = '\xff';
+const code: i32 = high;
+const next = 'A' + 1;
+
+fun after(letter: char, value: i32) => bool { return letter > value; }
+
+fun main() => i32 {
+  let letter = '\x80';
+  let ascii: u8 = 'A';
+  let zero: char;
+  if not after(letter, -1) or not after(high, letter) { return 1; }
+  if letter <= ascii or high != 255 or code != 255 { return 2; }
+  if '\n' != 10 or zero != '\0' or next != 'B' { return 3; }
+  let pair = (0, 42);
+  return pair['\x01'];
+}|};
+    expected_exit = 42;
+  }
+
 let fixtures =
   [
     {
@@ -1888,6 +1911,11 @@ let suite =
                       >:: test_fixture ~optimization fixture)
                     [ "-O0"; "-O2" ])
                 tuple_fixtures;
+         "character native execution"
+         >::: List.map
+                (fun optimization ->
+                  optimization >:: test_fixture ~optimization char_fixture)
+                [ "-O0"; "-O2" ];
          "native execution" >::: executable_tests;
        ]
 

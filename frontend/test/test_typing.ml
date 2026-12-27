@@ -61,13 +61,22 @@ let assert_program_type_checks source = ignore (type_program_exn source)
 
 let test_literal_types _ =
   let _, int_ty = type_exp (Int (Z.of_int 1)) in
+  let character, char_ty = type_exp (Char '\255') in
   let _, bool_ty = type_exp (Bool true) in
   let _, float_ty = type_exp (Float 3.25) in
   let _, string_ty = type_exp (Str "blink") in
   assert_ty Typed.(TInt (TSigned Ti32)) int_ty;
+  assert_ty Typed.(TInt (TUnsigned Tu8)) char_ty;
+  assert_equal (Typed.Char '\255') character;
   assert_ty Typed.TBool bool_ty;
   assert_ty Typed.(TFloat Tf64) float_ty;
   assert_ty Typed.(TRef RString) string_ty
+
+let test_char_comparisons _ =
+  assert_program_type_checks
+    {|fun compare(c: char, value: i32) => bool { return c < value or c == 'A'; }|};
+  assert_program_type_error {|fun main() { let invalid = 'A' == "A"; }|};
+  assert_program_type_error {|fun main() { let invalid: char = 256; }|}
 
 let test_expected_integer_type _ =
   let expected = Typed.(TInt (TUnsigned Tu8)) in
@@ -1152,6 +1161,7 @@ let suite =
          "global initializer diagnostic range"
          >:: test_global_initializer_error_range;
          "literal types" >:: test_literal_types;
+         "character comparisons" >:: test_char_comparisons;
          "expected integer type" >:: test_expected_integer_type;
          "integer overflow" >:: test_integer_overflow;
          "integer fit boundaries" >:: test_integer_fit_boundaries;

@@ -3,6 +3,12 @@ open Parser
 
 exception SyntaxError of string
 
+let decode_escape = function
+  | 'n' -> '\n'
+  | 'r' -> '\r'
+  | 't' -> '\t'
+  | c -> c
+
 let normalize_number (input: string) : string =
   input |> String.split_on_char '_' |> String.concat ""
 
@@ -18,6 +24,9 @@ let float_from_sci (input: string) : float =
 
 let digit = ['0'-'9']
 let alpha = ['a'-'z' 'A'-'Z']
+let hex_digit = digit | ['a'-'f' 'A'-'F']
+let simple_escape = ['n' 'r' 't' '\\' '"' '\'']
+let plain_char = [' '-'~'] # ['\\' '\'']
 
 (* Regexes for tokens *)
 let leading_digit_group = digit digit? digit?
@@ -109,6 +118,7 @@ rule read = parse
   | "f32" { Tf32 }
   | "f64" { Tf64 }
   | "string" { TSTRING }
+  | "char" { TCHAR }
   | "bool" { TBOOL }
   | "null" { NULL }
   | "inline" { INLINE }
@@ -148,6 +158,12 @@ rule read = parse
   | int { INT (Z.of_string (normalize_number (Lexing.lexeme lexbuf))) }
   | decimal { FLOAT (float_of_string (normalize_number (Lexing.lexeme lexbuf))) }
   | scientific { FLOAT (float_from_sci (Lexing.lexeme lexbuf)) }
+  | '\'' (plain_char as c) '\'' { CHAR c }
+  | '\'' '\\' (simple_escape as c) '\'' { CHAR (decode_escape c) }
+  | "'\\0'" { CHAR '\000' }
+  | "'\\x" (hex_digit hex_digit as byte) '\''
+      { CHAR (Char.chr (int_of_string ("0x" ^ byte))) }
+  | '\'' { raise (SyntaxError "Invalid character literal: expected one printable ASCII character or a valid escape between single quotes.") }
   | '"' { read_string (Buffer.create 17) lexbuf }
   | eof { EOF }
   | _ as c { raise (SyntaxError ("Unexpected character: " ^ (String.make 1 c))) }
@@ -170,10 +186,5 @@ and read_string buf = parse
   | _ { Lexing.lexeme lexbuf |> Buffer.add_string buf ; read_string buf lexbuf }
 
 and read_escaped_char = parse 
-  | 'n' { '\n' }
-  | 'r' { '\r' }
-  | 't' { '\t' }
-  | '\\' { '\\' }
-  | '"' { '"' }
-  | '\'' { '\'' }
+  | simple_escape as c { decode_escape c }
   | _ { raise (SyntaxError ("Lexing error: Unexpected escape used on char " ^ (Lexing.lexeme lexbuf))) }

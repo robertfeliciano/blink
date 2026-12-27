@@ -532,7 +532,7 @@ and lift_lambdas_from_exps (cs : cdecl list)
   | Null ty ->
       let ty, declarations = transform_ty ty cs in
       (add_cdecls declarations cs, [], [], None, None, Null ty, None)
-  | (Bool _ | Int _ | Float _ | Str _ | Gpu_builtin _) as e ->
+  | (Bool _ | Int _ | Char _ | Float _ | Str _ | Gpu_builtin _) as e ->
       (cs, [], [], None, None, e, None)
 
 and lift_lambdas_from_stmt (cs : cdecl list) (fs : fdecl list)

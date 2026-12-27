@@ -80,6 +80,54 @@ let invalid_programs =
 let test_valid_program source _ = ignore (parse_exn source)
 let test_invalid_program source _ = assert_parse_error source
 
+let test_char_literals _ =
+  let prefix = "const letter': char = " in
+  let start = String.length prefix + 1 in
+  List.iter
+    (fun (literal, expected) ->
+      let program = parse_exn (prefix ^ literal ^ ";") in
+      match partition_declarations program with
+      | ( [],
+          [],
+          [],
+          [
+            {
+              elt =
+                Ordinary
+                  ("letter'", Some annotation, Some { elt = Char c; loc }, true);
+              _;
+            };
+          ] ) ->
+          assert_equal ~printer:(Printf.sprintf "%C") expected c;
+          assert_equal (TInt (TUnsigned Tu8)) annotation;
+          assert_equal ("", (1, start), (1, start + String.length literal)) loc
+      | _ -> assert_failure "Expected a character literal and a char annotation")
+    [
+      ("'A'", 'A');
+      ("' '", ' ');
+      ({|'\n'|}, '\n');
+      ({|'\r'|}, '\r');
+      ({|'\t'|}, '\t');
+      ({|'\''|}, '\'');
+      ({|'\"'|}, '"');
+      ({|'\\'|}, '\\');
+      ({|'\0'|}, '\000');
+      ({|'\xfF'|}, '\255');
+    ]
+
+let test_invalid_char_literals _ =
+  List.iter
+    (fun literal ->
+      let source = "const letter = " ^ literal ^ ";" in
+      match Parsing.Parse.parse_prog_diagnostic (Lexing.from_string source) with
+      | Ok _ -> assert_failure ("Expected invalid character literal: " ^ literal)
+      | Error { loc; message } ->
+          assert_equal ("", (1, 16), (1, 17)) loc;
+          assert_bool message
+            (Core.String.is_substring message
+               ~substring:"Invalid character literal"))
+    [ "''"; "'AB'"; "'A"; "'\n'"; "'é'"; {|'\q'|}; {|'\xF'|} ]
+
 let test_sync_call _ =
   let program = parse_exn "@global fun kernel() { sync(); }" in
   match partition_declarations program with
@@ -471,6 +519,8 @@ let suite =
   >::: [
          "valid programs" >::: valid_tests;
          "invalid programs" >::: invalid_tests;
+         "character literals and source ranges" >:: test_char_literals;
+         "invalid character literals" >:: test_invalid_char_literals;
          "shared declaration and source ranges" >:: test_shared_declaration;
          "sync parses as an ordinary call" >:: test_sync_call;
          "generic declarations" >:: test_generic_declarations;

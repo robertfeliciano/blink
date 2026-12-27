@@ -253,6 +253,7 @@ and desugar_exp ?(rhs_assn = false) ?(lvalue = false) (e : Typed.exp) :
   match e with
   | Bool b -> ([], D.Bool b)
   | Int (i, ity) -> ([], D.Int (Z.to_string i, convert_int_ty ity))
+  | Char c -> ([], D.Char c)
   | Float (f, fty) -> ([], D.Float (f, convert_float_ty fty))
   | Null t -> ([], D.Null (TRef (convert_ref_ty t)))
   | Str s -> ([], D.Str s)

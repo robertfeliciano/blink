@@ -120,6 +120,11 @@ Module interfaces are inferred from `.ml`, without module `.mli` files.
   wraps lexer and parser error handling. The parser uses the menhirLib runtime.
 - `frontend/src/parsing/dune` configures ocamllex and Menhir.
 
+Single-quoted character literals are byte values. The `char` type spelling
+aliases `u8`, so characters use ordinary integer promotion. The desugared
+`Char of char` constructor is appended to the expression variants and crosses
+the bridge as an immediate byte code, lowered through the existing `u8` path.
+
 When adding syntax, update the lexer, parser, AST, and parser tests together.
 Preserve source ranges on newly constructed parser nodes.
 Check operator precedence explicitly for new unary or binary operators.

@@ -7,6 +7,13 @@ LLVM. It combines type inference, generic functions, classes and interfaces,
 and explicit lambda captures. Each source file is a module, and `@C` declarations
 let you call C functions directly. Memory management is explicit with `free`.
 
+Character literals use single quotes, as in `'A'`, `'\n'`, and `'\xff'`.
+`char` is another spelling for `u8`. Character literals have values from 0 to
+255 and compare with integers using Blink's usual numeric promotion, so
+`'A' == 65` is true. A literal contains one printable ASCII character or one
+escape. The supported escapes are `\n`, `\r`, `\t`, `\\`, `\'`, `\"`, `\0`,
+and `\xHH`, where `HH` is exactly two hexadecimal digits.
+
 Top-level type aliases give existing types readable names:
 `type Callback = (i32) -> i32;`, `type Counts = [i32; 4];`, and
 `type IntList = LinkedList<i32>;` (after importing `LinkedList`). Aliases are

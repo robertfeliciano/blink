@@ -389,11 +389,19 @@ let exact_nonnegative_int (node : 'a node) description value =
     type_error node (description ^ " is too large for this target")
   else Z.to_int value
 
+let char_value c = Z.of_int (Char.code c)
+
+let integer_literal_value = function
+  | Typed_ast.Int (value, _) -> Some value
+  | Typed_ast.Char c -> Some (char_value c)
+  | _ -> None
+
 (* A typed operation supplies its width for bit-pattern operations. Untyped
    source expressions retain the existing arbitrary-precision rules. *)
 let rec eval_const_exp ?int_ty (e : exp node) : Z.t option =
   match e.elt with
   | Int i -> Some i
+  | Char c -> Some (char_value c)
   | Bop (Add, e1, e2) -> eval_const_binop e1 e2 Z.add
   | Bop (Sub, e1, e2) -> eval_const_binop e1 e2 Z.sub
   | Bop (Mul, e1, e2) -> eval_const_binop e1 e2 Z.mul
@@ -473,7 +481,9 @@ let default_step t enode =
 
 let is_const en =
   match en.elt with
-  | Bool _ | Int _ | Float _ | Str _ | Array _ | Tuple _ | TypedLambda _ -> true
+  | Bool _ | Int _ | Char _ | Float _ | Str _ | Array _ | Tuple _
+  | TypedLambda _ ->
+      true
   | Id _ | Call _ | Launch _ | Bop _ | Uop _ | Index _ | Cast _ | Proj _
   | ObjInit _ | Null | Lambda _ | Conditional _ ->
       false

@@ -687,7 +687,7 @@ let type_globals tc declarations =
         let stack = gname :: stack in
         let rec dependencies expression =
           match expression.elt with
-          | Bool _ | Int _ | Float _ | Str _ -> ()
+          | Bool _ | Int _ | Char _ | Float _ | Str _ -> ()
           | Id name -> (
               match Hashtbl.find_opt pending name with
               | Some ({ elt = Ordinary (_, _, _, true); _ } as dependency) ->
@@ -732,7 +732,7 @@ let type_globals tc declarations =
           match source.elt with Uop (_, value) -> value | _ -> source
         in
         let rec fold source = function
-          | Typed_ast.(Bool _ | Int _ | Str _) as literal -> literal
+          | Typed_ast.(Bool _ | Int _ | Char _ | Str _) as literal -> literal
           | Typed_ast.Float (value, float_ty) -> float_constant value float_ty
           | Typed_ast.Id (_, Typed_ast.TRef Typed_ast.RString) as reference ->
               (* Strings use pointer identity. Keep the reference so its static
@@ -743,16 +743,17 @@ let type_globals tc declarations =
               | _, _, Gpu.Initialized init, _ -> init
               | _ -> invalid source)
           | Typed_ast.Cast (value, target) -> (
-              match (fold source value, target) with
-              | Typed_ast.Int (value, _), Typed_ast.TInt int_ty ->
+              let value = fold source value in
+              match (integer_literal_value value, value, target) with
+              | Some value, _, Typed_ast.TInt int_ty ->
                   fst (type_integer_constant source value int_ty)
-              | Typed_ast.Int (value, _), Typed_ast.TFloat float_ty ->
+              | Some value, _, Typed_ast.TFloat float_ty ->
                   let value = Z.to_float value in
                   if not (float_is_representable_in_ty value float_ty) then
                     type_error source
                       "Global initializer does not fit its floating-point type.";
                   float_constant value float_ty
-              | Typed_ast.Float (value, _), Typed_ast.TFloat float_ty ->
+              | None, Typed_ast.Float (value, _), Typed_ast.TFloat float_ty ->
                   if not (float_is_representable_in_ty value float_ty) then
                     type_error source
                       "Global initializer does not fit its floating-point type.";
@@ -797,9 +798,9 @@ let type_globals tc declarations =
                 (Bop (op, integer left_source left, integer right_source right))
           | _ -> invalid source
         and integer source expression =
-          match fold source expression with
-          | Typed_ast.Int (value, _) -> { source with elt = Int value }
-          | _ -> invalid source
+          match integer_literal_value (fold source expression) with
+          | Some value -> { source with elt = Int value }
+          | None -> invalid source
         and integer_result source int_ty expression =
           let node = { source with elt = expression } in
           match eval_const_exp ~int_ty node with

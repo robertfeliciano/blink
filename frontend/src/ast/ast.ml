@@ -107,6 +107,7 @@ type exp =
   | Tuple of exp node list
   | Bool of bool
   | Int of Z.t
+  | Char of char
   | Float of float
   | Str of string
   | Id of id
@@ -321,7 +322,7 @@ let type_mappers ty =
               ret_ty ret,
               block body )
       | Conditional (e1, e2, e3) -> Conditional (exp e1, exp e2, exp e3)
-      | (Bool _ | Int _ | Float _ | Str _ | Id _ | Null) as e -> e
+      | (Bool _ | Int _ | Char _ | Float _ | Str _ | Id _ | Null) as e -> e
     in
     { en with elt }
   and block body = List.map stmt body
@@ -546,6 +547,7 @@ let rec show_exp ?(lvl = 0) = function
       "Tuple(" ^ String.concat ", " (List.map (show_node show_exp) es) ^ ")"
   | Bool b -> Printf.sprintf "Bool(%b)" b
   | Int i -> Printf.sprintf "Int(%s)" (Z.to_string i)
+  | Char c -> Printf.sprintf "Char(%C)" c
   | Float f -> Printf.sprintf "Float(%f)" f
   | Null -> Printf.sprintf "Null"
   | Str s -> Printf.sprintf "Str(%S)" s

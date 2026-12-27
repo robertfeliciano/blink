@@ -71,6 +71,7 @@ type exp =
   | Tuple of exp list * ty
   | TupleProj of exp * int * ty
   | Gpu_builtin of Util.Gpu.builtin * ty
+  | Char of char
 
 and vdecl = id * ty * exp Util.Gpu.storage * bool
 

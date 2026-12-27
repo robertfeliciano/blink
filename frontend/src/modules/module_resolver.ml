@@ -303,7 +303,8 @@ let resolve graph : (program, diagnostic) result =
                   List.map (fun (name, value) -> (name, ty value)) args,
                   ret_ty ret,
                   block implicit locals body )
-          | (Bool _ | Int _ | Float _ | Str _ | Null) as literal -> literal
+          | (Bool _ | Int _ | Char _ | Float _ | Str _ | Null) as literal ->
+              literal
         in
         { node with elt }
       and lambda_locals implicit node captures args =

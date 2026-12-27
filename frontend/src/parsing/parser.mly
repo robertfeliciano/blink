@@ -10,6 +10,7 @@ let loc (startpos:Lexing.position) (endpos:Lexing.position) (elt:'a) : 'a node =
 %token EOF
 %token <Z.t> INT
 %token <float> FLOAT
+%token <char> CHAR
 %token NULL
 %token <string> STRING
 %token <string> IDENT
@@ -74,6 +75,7 @@ let loc (startpos:Lexing.position) (endpos:Lexing.position) (elt:'a) : 'a node =
 %token SHARED    /* shared */
 %token TYPE      /* type */
 %token TVOID     /* void */
+%token TCHAR     /* char */
 /* integer tokens */
 %token Ti8
 %token Ti16
@@ -334,6 +336,7 @@ int_ty:
   | Ti64 { TSigned Ti64 }
   | Ti128 { TSigned Ti128 }
   | Tu8 { TUnsigned Tu8 }
+  | TCHAR { TUnsigned Tu8 }
   | Tu16 { TUnsigned Tu16 }
   | Tu32 { TUnsigned Tu32 }
   | Tu64 { TUnsigned Tu64 }
@@ -448,6 +451,7 @@ primary:
   | FALSE                           { loc $startpos $endpos @@ Bool false }
   | NULL                            { loc $startpos $endpos @@ Null }
   | i=INT                           { loc $startpos $endpos @@ Int i }
+  | c=CHAR                          { loc $startpos $endpos @@ Char c }
   | f=FLOAT                         { loc $startpos $endpos @@ Float f }
   | s=STRING                        { loc $startpos $endpos @@ Str s }
   | id=IDENT                        { loc $startpos $endpos @@ Id id }
