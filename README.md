@@ -52,9 +52,13 @@ of tuples can destructure their current element inside the body. Function types
 retain their argument-list syntax: `(i32, i32) -> i32` takes two arguments, while
 `((i32, i32)) -> i32` takes one tuple argument.
 
-Tuple equality and ordering, tuple globals, tuples in C ABI signatures,
-destructuring assignment, and destructuring directly in a loop header are not
-supported. See [the tuple example](examples/tuples.bl).
+Module-level declarations such as `const point = (10, 20);` support tuples
+of booleans, numbers, strings, and nested tuples of those types. Their
+initializers follow the usual compile-time rules for globals.
+
+Tuple equality and ordering, tuples in C ABI signatures, destructuring
+assignment, and destructuring directly in a loop header are unsupported. See
+[the tuple example](examples/tuples.bl).
 
 ```blink
 import println from std.io;

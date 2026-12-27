@@ -152,6 +152,9 @@ let suite =
          accepts "constant expression index"
            "fun main() => i32 { let pair = (20, 22); return pair[1 - 1] + \
             pair[1]; }";
+         accepts "module-level constant tuple"
+           "const point = (20, 22); fun main() => i32 { return point[0] + \
+            point[1]; }";
          rejects "too many literal elements"
            "fun main() { let tuple = (1, 2, 3, 4); }";
          rejects "too many type elements" "type Bad = (i32, i32, i32, i32);";
@@ -197,7 +200,21 @@ let suite =
            "fun main() { let same = (1, 2) == (1, 2); }";
          rejects "tuple ordering unsupported"
            "fun main() { let same = (1, 2) < (1, 2); }";
-         rejects "tuple global unsupported" "let pair = (20, 22);";
+         rejects ~diagnostic:"tuple types with supported elements"
+           "unsupported nested global tuple element"
+           "let pair: (i32, (bool, [i32; 1]));";
+         rejects ~diagnostic:"Global initializer must be a literal"
+           "global tuple element cannot call a function"
+           "const pair = (compute(), 2); fun compute() => i32 { return 1; }";
+         rejects ~diagnostic:"cannot read mutable global"
+           "global tuple element cannot read a mutable global"
+           "let value = 1; const pair = (value, 2);";
+         rejects ~diagnostic:"Cyclic global initializer dependency"
+           "global tuple initializer cycle"
+           "const first = (0, second); const second = first;";
+         rejects ~diagnostic:"Division by zero in constant expression"
+           "global tuple element constant folding error"
+           "const pair = (true, (20, 22 / zero)); const zero = 0;";
          rejects "C tuple parameter unsupported"
            "@C fun foreign(value: (i32, i32)) => i32;";
          rejects "C nested tuple parameter unsupported"

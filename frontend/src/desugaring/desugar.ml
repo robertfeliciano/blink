@@ -71,7 +71,7 @@ let lower_interface_signature structs (p : proto) =
   (add_cdecls ret_structs structs, { p with args; frtyp })
 
 let desugar_global declaration =
-  let prelude, declaration = desugar_vdecl declaration in
+  let prelude, declaration = desugar_vdecl ~constant:true declaration in
   if prelude <> [] then
     desugar_error "Global initializer requires runtime code.";
   declaration

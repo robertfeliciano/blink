@@ -54,9 +54,9 @@ symbol encoding as functions. A qualified read or assignment is rewritten to
 the defining module's identity, so every importer accesses one shared storage
 location. Typing resolves constant initializer dependencies, including forward
 references, before checking class defaults and function bodies. Initializers
-are folded to scalar or string literals, preserving string constant references
-so aliases share their backing storage; runtime module initialization remains
-unsupported. Unlike imports, global declarations cross the native FFI as the
+are folded to constants, including tuples of supported global types. String and
+tuple references reuse their defining initializer to preserve string identity.
+Unlike imports, global declarations cross the native FFI as the
 fifth field of the desugared program and become LLVM globals with internal
 linkage. Source `export` does not imply external linker visibility.
 

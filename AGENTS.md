@@ -246,9 +246,10 @@ initializer once. Tuple indices are compile-time integers; positions are
 read-only, while ordinary mutable tuple bindings can be reassigned. Tuples
 copy values and preserve reference-element identity and ownership. Defaults
 are constructed element by element. Tuples integrate with aliases, generic
-specialization, fields, arrays, interfaces, and closure conversion. Tuple
-equality, globals, C ABI signatures, destructuring assignment, and patterns in
-loop headers are unsupported. Function type argument lists retain their
+specialization, fields, arrays, interfaces, and closure conversion. Module
+globals support tuples whose elements have supported global types. Tuple
+equality, tuple types in C ABI signatures, destructuring assignment, and
+patterns in loop headers are unsupported. Function type argument lists retain their
 meaning: `((i32, i32)) -> i32` takes one tuple argument.
 
 ### Desugaring
@@ -266,9 +267,9 @@ meaning: `((i32, i32)) -> i32` takes one tuple argument.
 Desugaring removes constructs the backend does not understand directly.
 For example, methods are extracted into functions and lambdas are lifted.
 The final program includes the selected optimization level and global
-declarations. Host globals support scalar and string storage with constant
-initializers. Typing resolves constant dependencies and rejects cycles before
-lowering. CUDA shared module declarations go into the device image. The
+declarations. Host globals support scalars, strings, and tuples of supported
+types with constant initializers. Typing resolves dependencies and rejects
+cycles before lowering. CUDA shared module declarations go into the device image. The
 desugared program's fifth field holds module variable declarations. Locals and
 module variables share the `vdecl` payload, which carries either an initializer
 or the block shared storage tag. The sixth field is the interface `idecl` list.

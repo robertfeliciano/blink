@@ -635,12 +635,13 @@ let type_globals tc declarations =
   let pending = Hashtbl.create (List.length declarations) in
   let complete = Hashtbl.create (List.length declarations) in
   let context = ref tc in
-  let supported node = function
+  let rec supported node = function
     | Typed_ast.(TBool | TInt _ | TFloat _ | TRef RString) -> ()
+    | Typed_ast.TTuple elements -> List.iter (supported node) elements
     | _ ->
         type_error node
-          "Globals currently support only bool, integer, float, and string \
-           types."
+          "Globals currently support only bool, integer, float, string, and \
+           tuple types with supported elements."
   in
   List.iter
     (fun (node : vdecl node) ->
@@ -688,6 +689,7 @@ let type_globals tc declarations =
         let rec dependencies expression =
           match expression.elt with
           | Bool _ | Int _ | Char _ | Float _ | Str _ -> ()
+          | Tuple elements -> List.iter dependencies elements
           | Id name -> (
               match Hashtbl.find_opt pending name with
               | Some ({ elt = Ordinary (_, _, _, true); _ } as dependency) ->
@@ -734,9 +736,16 @@ let type_globals tc declarations =
         let rec fold source = function
           | Typed_ast.(Bool _ | Int _ | Char _ | Str _) as literal -> literal
           | Typed_ast.Float (value, float_ty) -> float_constant value float_ty
-          | Typed_ast.Id (_, Typed_ast.TRef Typed_ast.RString) as reference ->
-              (* Strings use pointer identity. Keep the reference so its static
-             initializer shares the defining global's backing storage. *)
+          | Typed_ast.Tuple (elements, ty) ->
+              let elements =
+                match source.elt with
+                | Tuple sources -> List.map2 fold sources elements
+                | _ -> List.map (fold source) elements
+              in
+              Typed_ast.Tuple (elements, ty)
+          | Typed_ast.Id (_, (TRef RString | TTuple _)) as reference ->
+              (* Reuse the defining initializer to preserve string identity,
+                 including for strings stored in tuples. *)
               reference
           | Typed_ast.Id (name, _) -> (
               match Hashtbl.find complete name with
