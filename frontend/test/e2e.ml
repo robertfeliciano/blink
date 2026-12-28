@@ -896,6 +896,45 @@ fun main() => i32 {
     expected_exit = 42;
   }
 
+let destructor_fixture =
+  {
+    name = "user-destructors";
+    source =
+      {|let trace = 0;
+class Leaf {
+    let tag: i32;
+    fun drop() {
+        trace = trace * 10 + this.tag;
+        this.tag += 10;
+    }
+}
+class Box<T> {
+    let tag: i32;
+    let leaf: Unique<Leaf>;
+    let values: Unique<[T; 1]>;
+    fun drop() {
+        trace = trace * 10 + tag;
+        let local = unique Leaf { tag = this.values[0] };
+        this.leaf.tag += tag;
+        if tag == 3 { return; }
+        trace = 0;
+    }
+}
+fun consume(box: Unique<Box<i32>>) {}
+fun main() => i32 {
+    let raw = new Leaf { tag = 9 };
+    free raw;
+    let first = unique Leaf { tag = 1 };
+    let second = move first;
+    second = unique Leaf { tag = 2 };
+    let box = unique Box<i32> { tag = 3, leaf = move second, values = unique [4] };
+    consume(move box);
+    if trace == 1345 { return 42; }
+    return 1;
+}|};
+    expected_exit = 42;
+  }
+
 let owned_fields_fixture =
   {
     name = "owned-fields";
@@ -2268,6 +2307,10 @@ let suite =
               ^ "17 18 19 20 22 ");
          "unique optimized reassignment"
          >:: test_fixture ~optimization:"-O2" reassignment_fixture;
+         "destructors run before field and storage cleanup"
+         >:: test_drop_order destructor_fixture "9 11 14 4 15 3 ";
+         "optimized destructors"
+         >:: test_fixture ~optimization:"-O2" destructor_fixture;
          "owned fields recursive drop order"
          >:: test_drop_order owned_fields_fixture
                ("3 2 1 0 3 2 1 " (* conditional transfer or guarded cleanup *)

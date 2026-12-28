@@ -1,4 +1,5 @@
 module Methods : sig
+  val drop : string
   val hasNext : string
   val iterate : string
 end

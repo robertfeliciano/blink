@@ -277,8 +277,12 @@ and annotations. `analysis.ml` checks each body, including nested lambdas.
 It tracks located reads and moves, joins reachable branches, saves return
 values before cleanup, and inserts drops or calls to cleanup functions.
 `cleanup.ml` generates one typed function for each concrete class
-with owned fields. It destroys the children in reverse declaration order before
-freeing the parent. Construction requires `unique` and all owned fields.
+with owned fields or a `fun drop()` method. It calls the destructor while the
+fields are live, destroys the children in reverse declaration order, then
+frees the parent. Only the generated helper may invoke the destructor.
+Inside the method, `this` allows field access and cannot be transferred.
+Explicit `free` on an unmanaged allocation skips the destructor.
+Classes with owned fields require `unique` construction and all owned fields.
 Field replacement preserves the receiver and replacement in temporaries.
 Moving a field out separately is unsupported. A conditional
 transfer clears the pointer on the moved path and guards the eventual drop.

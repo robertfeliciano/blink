@@ -1,19 +1,24 @@
 open Typing.Typed_ast
 module Names = Set.Make (String)
 
+let has_destructor (c : cdecl) =
+  List.exists
+    (fun (m : fdecl) -> m.fname = Util.Constants.Methods.drop)
+    c.methods
+
 let collect classes =
   List.fold_left
     (fun names (c : cdecl) ->
       if
-        List.exists
-          (fun (f : field) -> Typing.Type_util.is_unique f.ftyp)
-          c.fields
+        has_destructor c
+        || List.exists
+             (fun (f : field) -> Typing.Type_util.is_unique f.ftyp)
+             c.fields
       then Names.add c.cname names
       else names)
     Names.empty classes
 
-(* Only owning classes need a helper. Leaf objects and scalar arrays use
-   the existing direct free, including when reached through a field. *)
+(* Scalar arrays and classes without a destructor or owned fields can be freed directly. *)
 let cleanup_name classes = function
   | TUnique (TRef (RClass cname)) when Names.mem cname classes ->
       Some ("$drop." ^ cname)
@@ -42,6 +47,17 @@ let helper classes (c : cdecl) =
             else acc)
           [ Drop [ self ]; Ret None ]
           c.fields
+      in
+      (* The user method returns here, even on an early return, so it
+         cannot bypass field destruction or the final free. *)
+      let body =
+        if has_destructor c then
+          let method_ty = TRef (RFun ([], RetVoid)) in
+          let destructor =
+            Proj (self, Util.Constants.Methods.drop, c.cname, method_ty)
+          in
+          SCall (destructor, [], [], RetVoid) :: body
+        else body
       in
       {
         origins = [];

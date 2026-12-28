@@ -11,12 +11,12 @@ let check_program
   let check_proto (p : proto) =
     { p with annotations = annotations p.annotations }
   in
-  let check_function (fn : fdecl) =
+  let check_function ?destructor (fn : fdecl) =
     try
       {
         fn with
         annotations = annotations fn.annotations;
-        body = Analysis.plan cleanup fn.args fn.frtyp fn.body;
+        body = Analysis.plan ?destructor cleanup fn.args fn.frtyp fn.body;
       }
     with Analysis.Error msg ->
       raise (Analysis.Error (Typing.Type_util.with_origins fn.origins msg))
@@ -29,7 +29,13 @@ let check_program
       c with
       fields;
       annotations = annotations c.annotations;
-      methods = List.map check_function c.methods;
+      methods =
+        List.map
+          (fun (m : fdecl) ->
+            if m.fname = Util.Constants.Methods.drop then
+              check_function ~destructor:c.cname m
+            else check_function m)
+          c.methods;
     }
   in
   try

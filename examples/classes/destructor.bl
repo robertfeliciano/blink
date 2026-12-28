@@ -1,0 +1,20 @@
+let released = 0;
+
+class Reservation {
+    let seats: i32;
+
+    fun drop() {
+        released += this.seats;
+    }
+}
+
+fun book() {
+    let first = unique Reservation { seats = 40 };
+    let current = move first; // The reservation stays active.
+    current = unique Reservation { seats = 2 }; // Releases 40 seats.
+} // Releases the remaining 2 seats.
+
+fun main() => i32 {
+    book();
+    return released;
+}

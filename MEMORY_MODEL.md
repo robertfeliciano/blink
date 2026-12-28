@@ -56,11 +56,11 @@ fun choose(flag: bool) => Unique<User> {
 ## Next — extend the same rules in order
 
 1. **Fields and destructors.** Required `Unique` class and scalar-array fields
-   are implemented. The ownership pass generates a cleanup function for each
-   concrete class with owned fields. It recursively destroys those fields in
-   reverse declaration order, then frees the parent. Replacing a field drops
-   its old subtree. Partial moves remain prohibited.
-   Next, run a user destructor while fields are live, before generated cleanup.
+   and user-defined destructors are implemented. The ownership pass generates
+   a cleanup function for each concrete class with owned fields or a destructor.
+   It calls the optional `fun drop()` while all fields are live, recursively
+   destroys owned fields in reverse declaration order, then frees the parent.
+   Replacing a field drops its old subtree. Partial moves remain prohibited.
    Extend cleanup to tuples and arrays of owners. Drop stack array elements without freeing
    stack storage. Aggregates containing unique owners are move-only. Dispatch
    interface cleanup through the concrete type's destructor.

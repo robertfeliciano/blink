@@ -29,12 +29,17 @@ let check_transfer pins loc path =
 
 (* Check concrete expressions in evaluation order. In particular, generic
    inference may type an argument several times without consuming it. *)
-type status = Live | Moved of Util.Range.t | Maybe of Util.Range.t
+type status =
+  | Live
+  | Destroying
+  | Moved of Util.Range.t
+  | Maybe of Util.Range.t
+
 type owner = { name : id; ty : ty; depth : int; status : status }
 
-let bind depth owners (ty, name) =
+let bind ?(status = Live) depth owners (ty, name) =
   match ty with
-  | TUnique _ -> { name; ty; depth; status = Live } :: owners
+  | TUnique _ -> { name; ty; depth; status } :: owners
   | _ -> owners
 
 let binding owners name = List.find (fun owner -> owner.name = name) owners
@@ -42,11 +47,20 @@ let binding owners name = List.find (fun owner -> owner.name = name) owners
 let set_status owners name status =
   List.map (fun o -> if o.name = name then { o with status } else o) owners
 
-let require_live owners name loc =
+let require_live ?(use = `Read) owners name loc =
   let owner = binding owners name in
-  match owner.status with
-  | Live -> ()
-  | Moved at | Maybe at ->
+  match (owner.status, use) with
+  | Destroying, `Move -> error loc "Cannot move this out of its destructor."
+  | Destroying, `Copy ->
+      error loc
+        "Inside a destructor, this cannot be copied or passed as a reference."
+  | Live, `Copy ->
+      error loc
+        ("Unique owner " ^ name
+       ^ " cannot be copied or passed as a reference. Use move " ^ name
+       ^ " to transfer this owner.")
+  | (Live | Destroying), `Read | Live, `Move -> ()
+  | (Moved at | Maybe at), _ ->
       let what =
         match owner.status with Maybe _ -> "possibly moved" | _ -> "moved"
       in
@@ -73,7 +87,8 @@ let merge left right =
   List.map2
     (fun a b ->
       match (a.status, b.status) with
-      | Maybe _, _ | Live, Live | Moved _, Moved _ -> a
+      | Destroying, Destroying | Maybe _, _ | Live, Live | Moved _, Moved _ -> a
+      | Destroying, _ | _, Destroying -> assert false
       | _, Maybe at | Live, Moved at | Moved at, Live ->
           { a with status = Maybe at })
     left right
@@ -103,7 +118,7 @@ let drops classes owners =
     (fun owner tail ->
       let value = slot owner in
       match owner.status with
-      | Moved _ -> tail
+      | Moved _ | Destroying -> tail
       | Live -> (
           match (Cleanup.drop classes owner.ty value, tail) with
           | Drop [ v ], Drop vs :: rest -> Drop (v :: vs) :: rest
@@ -155,15 +170,10 @@ let rec evaluate classes pins ?(allow_move = true) ?(receiver = false) owners
   let many = List.fold_left_map eval in
   match exp with
   | OwnerRead (name, _, loc) ->
-      if not receiver then
-        error loc
-          ("Unique owner " ^ name
-         ^ " cannot be copied or passed as a reference. Use move " ^ name
-         ^ " to transfer this owner.");
-      require_live owners name loc;
+      require_live ~use:(if receiver then `Read else `Copy) owners name loc;
       (owners, exp)
   | Move (OwnerRead (name, _, _), loc) ->
-      require_live owners name loc;
+      require_live ~use:`Move owners name loc;
       check_transfer pins loc [ name ];
       if not allow_move then
         error loc
@@ -241,7 +251,7 @@ let rec evaluate classes pins ?(allow_move = true) ?(receiver = false) owners
   | Bool _ | Int _ | Float _ | Char _ | Str _ | Id _ | Null _ | Gpu_builtin _ ->
       (owners, exp)
 
-and plan classes args ret body =
+and plan ?destructor classes args ret body =
   let drops = drops classes in
   (* A nested block returns only surviving outer bindings, or None when
      control cannot reach its end. Bindings are newest first. *)
@@ -453,4 +463,12 @@ and plan classes args ret body =
     in
     walk owners [] body
   in
-  fst (block 0 None [] (List.fold_left (bind 0) [] args) body)
+  (* The generated helper owns this allocation and will free it after the
+     method returns. Only locals are destroyed by the method itself. *)
+  let initial =
+    match destructor with
+    | None -> []
+    | Some cname ->
+        bind ~status:Destroying 0 [] (TUnique (TRef (RClass cname)), "this")
+  in
+  fst (block 0 None [] (List.fold_left (bind 0) initial args) body)

@@ -345,6 +345,39 @@ let test_signature _ =
   | [ T.Ret (Some (Move (OwnerRead ("x", _, _), _))) ] -> ()
   | _ -> assert_failure "the returned owner must leave without a drop"
 
+let test_destructors _ =
+  check_errors Fun.id
+    [
+      ("class C { fun drop(n: i32) {} }", "fun drop()");
+      ("class C<T> { fun drop() => T {} }", "fun drop()");
+      ("class C { fun drop() {} fun drop() {} }", "Duplicate class method");
+      ("class C { @C fun drop() {} }", "cannot be declared @C");
+      ("interface I { fun drop(); }", "reserved for class destruction");
+      ( "class C { fun drop() {} } fun f(c: Unique<C>) { c.drop(); }",
+        "Cannot call drop explicitly" );
+      ( "class C { fun drop() {} } fun f(c: C) { c.drop(); }",
+        "Cannot call drop explicitly" );
+    ];
+  check_errors
+    (fun body -> "class C { let tag: i32; fun drop() { " ^ body ^ " } }")
+    [
+      ("this.drop();", "Cannot call drop explicitly");
+      ("free this;", "freed automatically");
+      ("let x = this;", "this cannot be copied");
+      ("let x = move this;", "Cannot move this");
+      ("let f = fn[this]() -> i32 { return this.tag; };", "cannot be captured");
+      ("this = unique C { tag = 1 };", "constant binding");
+    ];
+  assert_checked
+    {|
+fun drop(n: i32) {}
+class Child { let tag: i32; }
+class Parent {
+  let child: Unique<Child>;
+  fun drop() { drop(child.tag); }
+}
+|}
+
 let test_pass_boundary _ =
   let source =
     user_class
@@ -409,6 +442,7 @@ fun f() => i32 { return bad(unique [42]); }
 let suite =
   "unique locals"
   >::: [
+         "destructor rules" >:: test_destructors;
          "type and ownership phase boundary" >:: test_pass_boundary;
          "ownership in concrete bodies" >:: test_ownership_diagnostics;
          "fixed-size array types" >:: test_array_types;

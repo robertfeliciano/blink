@@ -234,18 +234,20 @@ let type_class (tc : Tctxt.t) (tfields : Typed_ast.field list) (cn : cdecl node)
           fields
     | None -> type_error cn ("Class " ^ cname ^ " is undefined.")
   in
-  let tc' =
-    {
-      tc with
-      locals = ("this", Typed_ast.(TRef (RClass cname), true)) :: tc.locals;
-      globals = globals' @ tc.globals;
-    }
-  in
-  let type_mthd method_node =
-    let ({ elt = mthd; loc = _ } : fdecl node) = method_node in
+  let class_tc = { tc with globals = globals' @ tc.globals } in
+  let type_mthd (method_node : fdecl node) =
+    let name = method_node.elt.fname in
     let method_tc =
-      if mthd.fname = cname then { tc with globals = globals' @ tc.globals }
-      else tc'
+      if name = cname then class_tc
+      else
+        (* A destructor receives field access to the live owner. Keep this
+           binding const and let ownership analysis guard transfers. *)
+        let self = Typed_ast.TRef (RClass cname) in
+        let self =
+          if name = Util.Constants.Methods.drop then Typed_ast.TUnique self
+          else self
+        in
+        add_local class_tc "this" (self, true)
     in
     type_fn ~enclosing_class:cname method_tc method_node
   in

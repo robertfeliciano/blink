@@ -113,6 +113,36 @@ Blink destroys owned fields recursively in reverse declaration order, then
 frees the parent. Here it frees the scores array, the current address, and
 finally the user. See the [nested ownership example](examples/classes/unique_fields.bl).
 
+### Class destructors
+
+Define `fun drop()` on a class to run code when Blink destroys a unique
+instance. The method takes no arguments and returns no value.
+
+```blink
+let released = 0;
+
+class Reservation {
+    let seats: i32;
+
+    fun drop() {
+        released += this.seats;
+    }
+}
+```
+
+Blink calls `drop()` once while all fields are live. When the method returns,
+even through an early `return`, Blink destroys owned fields in reverse
+declaration order and frees the instance. You can read and update fields in
+`drop()`. You cannot move, copy, capture, reassign, or free `this`.
+
+Moving an owner transfers responsibility for cleanup. Replacing a live owner
+destroys its previous value. See the [reservation example](examples/classes/destructor.bl).
+
+The method name `drop` is reserved for automatic destruction. You cannot call
+it directly or require it in an interface. Top-level functions named `drop`
+remain ordinary functions. Explicit `free` on an unmanaged `new` allocation
+does not call the destructor.
+
 ### Fixed-size unique arrays
 
 ```blink

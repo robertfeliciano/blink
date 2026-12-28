@@ -101,7 +101,14 @@ let create classes interfaces =
       List.iter
         (fun (fn : fdecl node) ->
           if fn.elt.type_params <> [] then
-            fail fn "Generic methods are not supported.")
+            fail fn "Generic methods are not supported.";
+          if fn.elt.fname = Util.Constants.Methods.drop then (
+            if fn.elt.args <> [] || fn.elt.frtyp <> RetVoid then
+              fail fn
+                "A destructor must be declared as fun drop() with no \
+                 parameters or return value.";
+            if has_annotation "C" fn.elt.annotations then
+              fail fn "A destructor cannot be declared @C."))
         cn.elt.methods)
     classes;
   List.iter
@@ -118,6 +125,8 @@ let create classes interfaces =
       List.iter
         (fun (p : proto node) ->
           member p p.elt.fname;
+          if p.elt.fname = Util.Constants.Methods.drop then
+            fail p "The drop method is reserved for class destruction.";
           if p.elt.type_params <> [] then
             fail p "Generic interface methods are not supported.";
           if p.elt.annotations <> [] then

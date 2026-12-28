@@ -405,10 +405,6 @@ and type_lvalue (tc : Tctxt.t) (lhs : Ast.exp node)
           type_error lhs (id ^ " is read-only.")
       | None, Some (_, true) ->
           type_error lhs "Attempting to assign to a constant binding."
-      | None, Some ((TUnique _ as ty), false) ->
-          if Option.is_none (unique_local tc id) then
-            type_error lhs "An owned field requires a unique receiver.";
-          (typed_id lhs.loc id ty, ty)
       | None, Some _ -> type_exp tc lhs enclosing_class
       | None, None -> type_error lhs ("variable " ^ id ^ " is not defined"))
   | Proj (obj, field) -> (
@@ -555,39 +551,31 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
       (Typed_ast.Id (instance.fn.elt.fname, instance.ty), instance.ty)
   | Id i -> (
       reject_gpu_function_value tc enclosing_class i e;
-      let handle_global_or_field i t tc e enclosing_class =
-        match enclosing_class with
-        | Some cn ->
-            let fields, _ =
-              match Tctxt.lookup_class_option cn tc with
-              | Some class_info -> class_info
-              | None -> type_error e ("Enclosing class " ^ cn ^ " is undefined")
-            in
-            let is_field = List.exists (fun (f, _, _, _) -> f = i) fields in
-
-            if is_field then
-              match Tctxt.lookup_local_option "this" tc with
-              | Some ((TRef (RClass cname) as clazz), _) ->
-                  Typed_ast.(Proj (Id ("this", clazz), i, cname, t), t)
-              | _ -> type_error e "Field access found but 'this' is undefined"
-            else (Id (i, t), t)
-        | None -> (Id (i, t), t)
-      in
       match Tctxt.lookup_local_option i tc with
       | Some (t, _) ->
           check_expected_ty expected t e;
           (typed_id e.loc i t, t)
       | None -> (
           match Tctxt.lookup_global_option i tc with
-          | Some (t, _) ->
-              if is_unique t then
-                type_error e "An owned field requires a unique receiver.";
+          | Some (t, _) -> (
               check_shared_global_access tc e i;
               if in_device_code tc && not (List.mem i tc.shared_globals) then
                 type_error e
                   "Host globals and functions are unavailable in GPU functions.";
-              check_expected_ty expected t e;
-              handle_global_or_field i t tc e enclosing_class
+              match enclosing_class with
+              | Some cname
+                when Option.is_some (Tctxt.lookup_field_option cname i tc) ->
+                  (* Implicit fields obey the same receiver rules as this.field. *)
+                  if Option.is_none (Tctxt.lookup_local_option "this" tc) then
+                    type_error e "Field access found but 'this' is undefined";
+                  let self = { e with elt = Id "this" } in
+                  let field =
+                    type_object_projection expected tc e self i enclosing_class
+                  in
+                  (field.exp, field.ty)
+              | _ ->
+                  check_expected_ty expected t e;
+                  (Typed_ast.Id (i, t), t))
           | None -> (
               match Tctxt.lookup_proto_option i tc with
               | Some (t, _) ->
@@ -1198,6 +1186,9 @@ and type_call ?expected tc node f args from_exp enclosing_class =
       apply (Typed_ast.Id (name, ty)) ty
   | _ when in_device_code tc ->
       type_error node "GPU code can only call @device functions directly."
+  | _, Proj (_, mth) when mth = Methods.drop ->
+      type_error f
+        "Cannot call drop explicitly. Blink invokes destructors automatically."
   | _, Proj (obj, mth) -> (
       match
         type_method_app (Proj (obj, mth)) args from_exp tc enclosing_class
