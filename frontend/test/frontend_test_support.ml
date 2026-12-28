@@ -29,18 +29,21 @@ let assert_program_type_checks source = ignore (type_program_exn source)
 let accepts ~filename name source =
   name >:: fun _ -> ignore (type_program_exn ~filename source)
 
-let type_error_message ?cuda_enabled program =
-  match Typing.Type.type_prog ?cuda_enabled program with
+let check_error_message ~prefix = function
   | Ok program ->
       assert_failure
-        (Printf.sprintf "expected type checking to fail, got:\n%s"
+        (Printf.sprintf "expected checking to fail, got:\n%s"
            (Typing.Pprint_typed_ast.show_typed_program program))
   | Error error ->
       let message = Core.Error.to_string_hum error in
       assert_bool
-        ("expected a Type Error, got: " ^ message)
-        (Core.String.is_prefix message ~prefix:"Type Error:");
+        ("expected " ^ prefix ^ " got: " ^ message)
+        (Core.String.is_prefix message ~prefix);
       message
+
+let type_error_message ?cuda_enabled program =
+  check_error_message ~prefix:"Type Error:"
+    (Typing.Type.type_prog ?cuda_enabled program)
 
 let assert_program_type_error ?filename ?cuda_enabled ?(expected = [])
     ?(forbidden = []) source =

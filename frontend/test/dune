@@ -59,6 +59,7 @@
   frontend_test_support
   blink.parsing
   blink.desugaring
+  blink.ownership
   blink.typing
   blink.ast
   blink.util

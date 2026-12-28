@@ -270,8 +270,8 @@ and desugar_exp ?(rhs_assn = false) ?(lvalue = false) ?(constant = false)
   | Float (f, fty) -> ([], D.Float (f, convert_float_ty fty))
   | Null t -> ([], D.Null (TRef (convert_ref_ty t)))
   | Str s -> ([], D.Str s)
-  | OwnerRead (id, t, _) | Move (id, t, _) | Id (id, t) ->
-      ([], D.Id (id, convert_ty t))
+  | Move (value, _) -> desugar_exp value
+  | OwnerRead (id, t, _) | Id (id, t) -> ([], D.Id (id, convert_ty t))
   | Gpu_builtin builtin ->
       ([], D.Gpu_builtin (builtin, convert_ty (Typed.gpu_builtin_type builtin)))
   | Bop (op, e1, e2, ty) -> (

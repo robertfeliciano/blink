@@ -49,8 +49,24 @@ fun later(x: Unique<User>, value: i32) {}
 
 let cuda_header = "enable cuda;\n" ^ header
 
+let checked_exn source =
+  get_ok (Ownership.check_program (type_program_exn source))
+
+let assert_checked source = ignore (checked_exn source)
+
+let assert_rejected ?(expected = []) source =
+  let filename = "ownership.bl" in
+  let message =
+    match Typing.Type.type_prog (parse_exn ~filename source) with
+    | Error _ as error -> check_error_message ~prefix:"Type Error:" error
+    | Ok typed ->
+        check_error_message ~prefix:"Ownership Error:"
+          (Ownership.check_program typed)
+  in
+  Test_support.assert_diagnostic ((filename ^ ":") :: expected) message
+
 let test_host_and_device _ =
-  assert_program_type_checks
+  assert_checked
     (cuda_header
    ^ "@device fun helper() {} fun test() { let a = unique User {}; a.age += 1; \
       }")
@@ -60,8 +76,7 @@ let local body = "fun test() { let a = unique User {}; " ^ body ^ " }"
 let check_errors program cases =
   List.iter
     (fun (body, diagnostic) ->
-      assert_program_type_error ~filename:"ownership.bl"
-        ~expected:[ diagnostic ] (program body))
+      assert_rejected ~expected:[ diagnostic ] (program body))
     cases
 
 let test_owner_errors _ =
@@ -126,10 +141,9 @@ fun index(r: Unique<Root>) => i32 { return 0; }
       ("for v in r.child.xs { r.child.xs = unique [1,2]; }", "while iterating");
       ("for v in r.child.xs { let x = move r; }", "while iterating");
     ];
-  assert_program_type_checks
+  assert_checked
     (program "for v in r.child.xs { r.child.user = make(); r.child.xs[0] = v; }");
-  assert_program_type_error ~filename:"ownership.bl"
-    ~expected:[ "scalar or Unique" ]
+  assert_rejected ~expected:[ "scalar or Unique" ]
     "class A { let x: Unique<B>; } class B { let text = \"x\"; }"
 
 let test_array_errors _ =
@@ -166,11 +180,11 @@ fun test() {
   let values: Unique<[f64; 2]> = unique [1.0, 2.0];
 }|}
   in
-  assert_program_type_checks source
+  assert_checked source
 
 let test_loop_transfers _ =
   List.iter
-    (fun body -> assert_program_type_checks (header ^ local body))
+    (fun body -> assert_checked (header ^ local body))
     [
       "while a.age > 0 { take(move a); a = make(); } take(move a);";
       "take(move a); while true { a = make(); break; } take(move a);";
@@ -261,15 +275,14 @@ let rejected =
   in
   List.map
     (fun (name, source) ->
-      name >:: fun _ ->
-      assert_program_type_error ~filename:"ownership.bl" (cuda_header ^ source))
+      name >:: fun _ -> assert_rejected (cuda_header ^ source))
     (locals @ other)
 
 let user_class = "class User { let age: i32 = 1; }\n"
 
 let test_lowering _ =
   let typed =
-    type_program_exn
+    checked_exn
       (user_class
      ^ {|fun read() => i32 {
   let a = unique User {};
@@ -293,7 +306,7 @@ let test_lowering _ =
 
 let test_lexical_scopes _ =
   let typed =
-    type_program_exn
+    checked_exn
       (user_class
      ^ {|fun test() {
   let a = unique User {};
@@ -319,7 +332,7 @@ let test_lexical_scopes _ =
 
 let test_signature _ =
   let typed =
-    type_program_exn
+    checked_exn
       (header
      ^ "fun forward(x: Unique<User>) => Unique<User> { return move x; }")
   in
@@ -329,12 +342,75 @@ let test_signature _ =
   assert_equal [ (ty, "x") ] fn.args;
   assert_equal (T.RetVal ty) fn.frtyp;
   match fn.body with
-  | [ T.Ret (Some (Move ("x", _, _))) ] -> ()
+  | [ T.Ret (Some (Move (OwnerRead ("x", _, _), _))) ] -> ()
   | _ -> assert_failure "the returned owner must leave without a drop"
+
+let test_pass_boundary _ =
+  let source =
+    user_class
+    ^ {|
+class Box { let user: Unique<User>; }
+fun make() => Unique<Box> { return unique Box { user = unique User {} }; }
+fun test() { let b = make(); make(); }
+|}
+  in
+  let typed = type_program_exn source in
+  let body (T.Prog (_, fns, _, _, _, _)) =
+    let test = List.find (fun (fn : T.fdecl) -> fn.fname = "test") fns in
+    (List.length fns, test.body)
+  in
+  (match body typed with
+  | 2, [ UniqueDecl _; SCall (_, _, _, RetVal (TUnique _)) ] -> ()
+  | _ ->
+      assert_failure "typing should preserve the call without inserting cleanup");
+  (match body (get_ok (Ownership.check_program typed)) with
+  | ( 3,
+      [
+        UniqueDecl _;
+        SCall (Id (drop, _), [ Call _ ], _, RetVoid);
+        SCall (Id (other, _), [ Id ("b", _) ], _, RetVoid);
+      ] ) ->
+      assert_equal drop other
+  | _ -> assert_failure "one generated helper should clean both results");
+  assert_program_type_error ~expected:[ "Expected" ]
+    (user_class ^ "fun bad(x: Unique<User>) => i32 { return x; }")
+
+let test_ownership_diagnostics _ =
+  let check source expected =
+    let typed = type_program_exn ~filename:"pass.bl" source in
+    let msg =
+      check_error_message ~prefix:"Ownership Error:"
+        (Ownership.check_program typed)
+    in
+    Test_support.assert_diagnostic ("pass.bl:" :: expected) msg
+  in
+  check
+    (user_class
+   ^ {|
+class C { fun bad(x: Unique<User>) { let y = move x; x.age += 1; } }
+|}
+    )
+    [ "Use of moved owner x"; "Moved at" ];
+  let lambda = "fn(x: Unique<User>) -> i32 { let y = move x; return x.age; }" in
+  List.iter
+    (fun source -> check (user_class ^ source) [ "Use of moved owner x" ])
+    [
+      "fun f() { let cb = " ^ lambda ^ "; }";
+      "@inspect(" ^ lambda ^ ") fun f() {}";
+      "class C { let callbacks = (" ^ lambda ^ ", 1); }";
+    ];
+  check
+    {|
+fun bad<T>(xs: Unique<[T; 1]>) => T { let other = move xs; return xs[0]; }
+fun f() => i32 { return bad(unique [42]); }
+|}
+    [ "Use of moved owner xs"; "While specializing"; "bad<i32>" ]
 
 let suite =
   "unique locals"
   >::: [
+         "type and ownership phase boundary" >:: test_pass_boundary;
+         "ownership in concrete bodies" >:: test_ownership_diagnostics;
          "fixed-size array types" >:: test_array_types;
          "owned field safety" >:: test_field_errors;
          "invalid array ownership" >:: test_array_errors;

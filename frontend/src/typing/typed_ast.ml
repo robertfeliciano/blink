@@ -77,7 +77,7 @@ type exp =
   | Str of string
   | Id of id * ty
   | OwnerRead of id * ty * Util.Range.t
-  | Move of id * ty * Util.Range.t
+  | Move of exp * Util.Range.t
   | Gpu_builtin of Util.Gpu.builtin
   | Call of exp * exp list * ty list * ty
   | Bop of binop * exp * exp * ty
@@ -159,7 +159,11 @@ and launch_axis =
 
 type annotation = id * exp list option
 
+(* Preserve specialization diagnostics for checks on the concrete body. *)
+type origin = { loc : Util.Range.t; name : string }
+
 type fdecl = {
+  origins : origin list;
   annotations : annotation list;
   execution_space : Util.Gpu.execution_space;
   frtyp : ret_ty;

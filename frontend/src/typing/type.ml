@@ -127,7 +127,8 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
   validate_c_signature fn annotations args' frtyp';
   if
     enclosing_class = None && fname = "main"
-    && Ownership.unique_signature args' frtyp'
+    && (List.exists (fun (ty, _) -> is_unique ty) args'
+       || match frtyp' with RetVal ty -> is_unique ty | RetVoid -> false)
   then type_error fn "main cannot receive or return a unique owner.";
   let execution_space =
     match enclosing_class with
@@ -158,10 +159,11 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
   {
     annotations = annotations';
     execution_space;
+    origins = [];
     frtyp = frtyp';
     fname;
     args = args';
-    body = Ownership.plan tc args' frtyp' typed_body;
+    body = typed_body;
     inline;
   }
 
@@ -904,9 +906,6 @@ let create_generic_ctxt nominals tc fns pns =
   in
   { tc with generics = Some (Generics.create nominals templates) }
 
-let generic_error_message loc msg =
-  try type_error { elt = (); loc } msg with TypeError msg -> msg
-
 let type_generic_instances tc =
   let state = Option.get tc.generics in
   let rec aux typed_funs =
@@ -914,25 +913,15 @@ let type_generic_instances tc =
     else
       let instance = Queue.take state.pending in
       state.origins := instance.origins;
-      let failure msg =
-        let trace =
-          List.map
-            (fun (origin : Generics.origin) ->
-              "  " ^ origin.name ^ " requested at "
-              ^ Util.Range.string_of_range origin.loc)
-            instance.origins
-        in
-        raise
-          (TypeError (msg ^ "\nWhile specializing:\n" ^ String.concat "\n" trace))
-      in
+      let failure msg = raise (TypeError (with_origins instance.origins msg)) in
       let fn =
         try type_fn tc instance.fn with
         | TypeError msg -> failure msg
         | Generics.GenericError (loc, msg) | Generics.CannotInfer (loc, msg) ->
-            failure (generic_error_message loc msg)
+            failure (format_error loc msg)
       in
       state.origins := [];
-      aux (fn :: typed_funs)
+      aux ({ fn with origins = instance.origins } :: typed_funs)
   in
   aux []
 
@@ -1016,12 +1005,9 @@ let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
   in
   let typed_funs = List.map (type_fn fc) fns in
   let instances = type_generic_instances fc in
-  let cleanups =
-    List.filter_map (Ownership.cleanup_function fc) typed_classes
-  in
   Prog
     ( optimization_level,
-      typed_funs @ instances @ cleanups,
+      typed_funs @ instances,
       typed_classes,
       typed_protos,
       typed_globals,
@@ -1073,8 +1059,7 @@ let type_program ?(cuda_enabled = false)
   | Generics.CannotInfer (loc, message) ->
       raise
         (TypeError
-           (Nominal_generics.display_names nominals
-              (generic_error_message loc message)))
+           (Nominal_generics.display_names nominals (format_error loc message)))
 
 let type_prog ?cuda_enabled
     ?(optimization_level = Util.Optimization_level.default) (prog : Ast.program)
@@ -1083,7 +1068,7 @@ let type_prog ?cuda_enabled
   | Nominal_generics.Error (loc, msg)
   | Generics.GenericError (loc, msg)
   | Generics.CannotInfer (loc, msg) ->
-      let err = Fmt.str "Type Error: %s" (generic_error_message loc msg) in
+      let err = Fmt.str "Type Error: %s" (format_error loc msg) in
       Error (Core.Error.of_string err)
   | TypeError msg ->
       let err = Fmt.str "Type Error: %s" msg in

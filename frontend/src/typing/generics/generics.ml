@@ -7,7 +7,7 @@ exception CannotInfer of Range.t * string
 
 let generic_error node message = raise (GenericError (node.loc, message))
 
-type origin = { loc : Range.t; name : string }
+type origin = T.origin = { loc : Range.t; name : string }
 type instance = { fn : fdecl node; ty : T.ty; origins : origin list }
 
 type t = {

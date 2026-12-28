@@ -109,7 +109,7 @@ let rec show_exp ?(lvl = 0) = function
   | Null t -> Printf.sprintf "Null(%s)" (show_ref_ty t)
   | Str s -> Printf.sprintf "Str(%S)" s
   | OwnerRead (name, _, _) -> name
-  | Move (name, _, _) -> "move " ^ name
+  | Move (value, _) -> "move " ^ show_exp value
   | Id (id, t) -> Printf.sprintf "Id(%s, %s)" id (show_ty t)
   | Gpu_builtin builtin ->
       Printf.sprintf "Gpu_builtin(%s, %s)"
@@ -335,7 +335,7 @@ let show_proto ?(lvl = 0) { annotations; frtyp; fname; args } =
     anno_s (indent lvl) fname (show_ret_ty frtyp) args_s
 
 let show_fdecl ?(lvl = 0)
-    { annotations; execution_space; frtyp; fname; args; body; inline } =
+    { annotations; execution_space; frtyp; fname; args; body; inline; _ } =
   let args_s =
     String.concat "; "
       (List.map

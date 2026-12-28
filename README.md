@@ -245,7 +245,7 @@ For a container-based toolchain, run `docker compose build` followed by
 
 ### Dependencies
 
-To build the frontend of the language (parser, typechecker, desugarer) we need a few OCaml libraries. 
+The frontend uses OCaml libraries for parsing, type checking, ownership analysis, and desugaring.
 
 Before we install any of them, first 
 I recommend creating a custom opam switch to compile our OCaml code using Clang rather than GCC. I have a short Github gist [here](https://gist.github.com/robertfeliciano/5f650d0c9d73707b22e2ec2a1003433b) explaining how to do this. 
@@ -282,8 +282,11 @@ sudo ninja install
 
 Running `make` in the root directory of this project builds the entire compiler. This produces the `blink` executable. Running this on a `.bl` file will produce an LLVM-IR file called `new_output.ll`. The compiler accepts `-O0`, `-O1`, `-O2`, and `-O3`; when omitted, `-O0` is used.
 
-Use `./blink -check-only example.bl` to resolve imports and type-check a program
-without emitting code. Programs with `@device` helpers or `@global` kernels
+Use `./blink -check-only example.bl` to resolve imports and check types and
+ownership without emitting code. Add `-print-typed-ast` to inspect the cleanup
+inserted by the ownership pass.
+
+Programs with `@device` helpers or `@global` kernels
 require `enable cuda;` alongside imports before declarations, including in
 check-only mode. A directive in the entry file or any imported module enables
 CUDA for the whole program. Repeating the directive has the same effect as

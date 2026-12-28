@@ -11,7 +11,7 @@ Keep it aligned with the build files and implementation when the layout changes.
 Blink is a small ahead-of-time compiled programming language.
 The compiler is split between an OCaml frontend and a C++/LLVM backend.
 Source programs use the `.bl` extension.
-The frontend parses, type-checks, and desugars a program.
+The frontend parses a program, checks types and ownership, then desugars it.
 The lowered OCaml AST crosses a native FFI boundary into C++.
 The backend converts that value into C++ data structures and emits LLVM IR.
 The normal compiler output is `new_output.ll` in the current directory.
@@ -40,19 +40,21 @@ The end-to-end flow is:
 3. `frontend/src/parsing/` turns each source file into `Ast.program`;
    `frontend/src/modules/` loads dependencies and resolves export-aware names.
 4. `frontend/src/typing/` validates and annotates the source AST.
-5. `frontend/src/desugaring/` lowers high-level constructs.
-6. `Desugared_ast.convert_caml_ast` calls the C++ OCaml FFI entry point.
-7. `backend/src/bridge/` converts OCaml runtime values into C++ values.
-8. `backend/src/codegen/` creates and optionally optimizes an LLVM module.
-9. `backend/main.cpp` writes the module to `new_output.ll`.
-10. `compile` uses `llc` and `clang` to create a native executable.
+5. `frontend/src/ownership/` checks transfers and plans automatic cleanup.
+6. `frontend/src/desugaring/` lowers high-level constructs.
+7. `Desugared_ast.convert_caml_ast` calls the C++ OCaml FFI entry point.
+8. `backend/src/bridge/` converts OCaml runtime values into C++ values.
+9. `backend/src/codegen/` creates and optionally optimizes an LLVM module.
+10. `backend/main.cpp` writes the module to `new_output.ll`.
+11. `compile` uses `llc` and `clang` to create a native executable.
 
 The frontend supports `-O0`, `-O1`, `-O2`, and `-O3`.
 The selected level is stored in the desugared program and consumed in C++.
 `-O0` is the default.
 AST debugging flags are `-print-ast`, `-print-typed-ast`, and
 `-print-desugared-ast`.
-`-check-only` stops after typing and supports `-print-typed-ast`.
+`-check-only` stops after ownership checking. `-print-typed-ast` shows the
+typed program including planned cleanup.
 
 ## Repository map
 
@@ -134,8 +136,6 @@ Check operator precedence explicitly for new unary or binary operators.
 - `frontend/src/typing/typed_ast.ml` defines the typed representation.
 - `frontend/src/typing/type.ml` builds contexts and types declarations.
 - `frontend/src/typing/type_stmt.ml` types statements and expressions.
-- `frontend/src/typing/ownership.ml` tracks live, moved, and possibly moved owners in
-  lexical scopes and selects the owners to destroy on each block exit.
 - `frontend/src/typing/type_util.ml` provides type rules and helpers.
 - `frontend/src/typing/type_aliases.ml` expands transparent top-level aliases
   after module resolution and before generic specialization. Alias declarations
@@ -157,32 +157,16 @@ Check operator precedence explicitly for new unary or binary operators.
 
 Type failures are reported with source locations through `type_error` helpers.
 Host code supports `Unique<T>` for classes with scalar or owned fields and
-fixed-size scalar arrays in locals, required fields, parameters, and results. The parser recognizes the
-unqualified type constructor and keeps `unique` and `move` contextual.
+fixed-size scalar arrays in locals, required fields, parameters, and results.
+The parser recognizes the unqualified type constructor and keeps `unique`
+and `move` contextual.
 Source and typed trees use `TUnique`.
-`Ownership.plan` checks concrete functions and lambdas after argument inference.
-It tracks located reads and moves, joins reachable branches, saves return
-values before cleanup, and inserts drops or calls to cleanup functions.
-`Ownership.cleanup_function` generates one typed function for each concrete class
-with owned fields. It destroys the children in reverse declaration order before
-freeing the parent. Construction requires `unique` and all owned fields.
-Field replacement preserves the receiver and replacement in temporaries.
-Moving a field out separately is unsupported. A conditional
-transfer clears the pointer on the moved path and guards the eventual drop.
-Mutable owner assignments evaluate the replacement once and drop any remaining
-old value before restoring the binding. Loop analysis joins initial entry,
-fallthrough and `continue` to a fixed point. It joins `break` with normal exits
-separately. Each loop tracks only its own edges, after dropping the locals of
-exited scopes. A consuming `while` test lowers to a guard with an explicit
-`break` so both outcomes see the transfer. Desugaring erases the owner type
-and reuses ordinary declarations, class and array pointers, and `Free`,
-keeping the bridge unchanged.
 `unique [1, 2]` wraps an ordinary heap array in the source AST's `Unique` node.
 A separating space distinguishes it from indexing a variable named `unique`.
 The expected owner type supplies the element type and length for `unique []`.
-Indexing and iteration use `OwnerRead`. The typing context protects iterated
-arrays and each owning ancestor from moves and reassignment while the loop
-holds the array pointer.
+Typing records owner references and move operands with source ranges. It
+checks types, valid ownership targets, binding declarations, and signatures.
+
 Type aliases use `type Callback = (i32) -> i32;` and support exports, imports,
 forward references, and concrete generic targets, without alias type parameters.
 Typing validates unused declarations and expansion rejects cycles. Nominal targets
@@ -280,6 +264,34 @@ globals support tuples whose elements have supported global types. Tuple
 equality, tuple types in C ABI signatures, destructuring assignment, and
 patterns in loop headers are unsupported. Function type argument lists retain their
 meaning: `((i32, i32)) -> i32` takes one tuple argument.
+
+### Ownership
+
+The compiler calls `Ownership.check_program` once after `Typing.Type.type_prog`
+has finished generic specialization. The Dune library `blink.ownership` depends
+on `blink.typing`. Both sides use `Typing.Typed_ast.program`. Ownership needs
+only the concrete AST, so typing contexts stay in the type checker.
+
+`frontend/src/ownership/ownership.ml` visits functions, methods, field defaults
+and annotations. `analysis.ml` checks each body, including nested lambdas.
+It tracks located reads and moves, joins reachable branches, saves return
+values before cleanup, and inserts drops or calls to cleanup functions.
+`cleanup.ml` generates one typed function for each concrete class
+with owned fields. It destroys the children in reverse declaration order before
+freeing the parent. Construction requires `unique` and all owned fields.
+Field replacement preserves the receiver and replacement in temporaries.
+Moving a field out separately is unsupported. A conditional
+transfer clears the pointer on the moved path and guards the eventual drop.
+Mutable owner assignments evaluate the replacement once and drop any remaining
+old value before restoring the binding. Loop analysis joins initial entry,
+fallthrough and `continue` to a fixed point. It joins `break` with normal exits
+separately. Each loop tracks only its own edges, after dropping the locals of
+exited scopes. A consuming `while` test lowers to a guard with an explicit
+`break` so both outcomes see the transfer. Desugaring erases the owner type
+and reuses ordinary declarations, class and array pointers, and `Free`,
+keeping the bridge unchanged.
+During array iteration the analysis protects the array and each owning
+ancestor from moves and reassignment until the loop releases its pointer.
 
 ### Desugaring
 

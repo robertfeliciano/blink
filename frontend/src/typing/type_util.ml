@@ -35,9 +35,7 @@ let underline_range ~offset ~start_col ~end_col line_len =
   let e = match end_col with None -> line_len + 1 | Some c -> c in
   make_error_underline (s + offset) (e + offset)
 
-let type_error (l : 'a node) err =
-  let filename, (l1, c1), (l2, c2) = l.loc in
-
+let format_error (filename, (l1, c1), (l2, c2)) err =
   let line_indicator ln = Printf.sprintf "%4d | " ln in
 
   let get ln =
@@ -72,10 +70,23 @@ let type_error (l : 'a node) err =
     else [ build l1; build (l1 + 1); "     | ..."; build (l2 - 1); build l2 ]
   in
 
-  raise
-    (TypeError
-       (Printf.sprintf "Error at %s:%d:%d:\n%s\n%s" filename l1 c1
-          (String.concat "\n" lines) err))
+  Printf.sprintf "Error at %s:%d:%d:\n%s\n%s" filename l1 c1
+    (String.concat "\n" lines) err
+
+let type_error (l : 'a node) err = raise (TypeError (format_error l.loc err))
+
+let with_origins origins msg =
+  match origins with
+  | [] -> msg
+  | _ ->
+      let trace =
+        List.map
+          (fun (origin : Typed_ast.origin) ->
+            "  " ^ origin.name ^ " requested at "
+            ^ Util.Range.string_of_range origin.loc)
+          origins
+      in
+      msg ^ "\nWhile specializing:\n" ^ String.concat "\n" trace
 
 let type_failure err = raise (TypeError (Printf.sprintf "Error: %s" err))
 

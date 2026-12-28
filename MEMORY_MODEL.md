@@ -28,28 +28,28 @@ fun choose(flag: bool) => Unique<User> {
    Only fresh heap allocations create owners. Never adopt an arbitrary `TRef`,
    stack array or string literal. Keep legacy `new` and `free` for unmanaged
    code during migration. Reject `free` on owners and implicit raw aliases.
-2. **Check moves.** Add `frontend/src/typing/ownership.ml` for concrete bodies
-   before the `-check-only` exit in `compiler.ml`. Require `move x` to transfer
+2. **Check moves.** `compiler.ml` runs `Ownership.check_program` from
+   `frontend/src/ownership/` after typing and before the `-check-only` exit.
+   It consumes and returns `Typing.Typed_ast.program`. Require `move x` to transfer
    a named unique owner by assignment, call or return. Track empty, owned or
    possibly owned per binding ID. Join reachable branches and iterate loop
    back edges to a fixed point. Reject reads and moves unless definitely owned.
    Report the use and earlier move ranges. Reassignment restores ownership.
    Reject partial moves. Initially keep managed values out of captures,
    globals (including tuple elements), C signatures and CUDA transfers.
-3. **Plan cleanup once.** Record live owners on each control-flow edge.
-   In `desugar_stmt.ml`, destroy in reverse construction order for exactly the
-   scopes exited by fallthrough, `return`, `break` or `continue`. Include owned
-   parameters and discarded temporaries. If ownership depends on the path,
-   use one drop flag per slot, set on initialization and cleared on transfer
-   or destruction. Omit flags when ownership is known.
+3. **Plan cleanup once.** The ownership pass inserts cleanup in reverse
+   construction order for the scopes exited by fallthrough, `return`, `break`
+   or `continue`. It also handles owned parameters and discarded results.
+   At a join with path-dependent ownership, clear the pointer on the moved
+   path and guard cleanup with a null check.
 4. **Preserve evaluation order.** Evaluate a return expression once before
    cleanup and transfer its result to the caller. Evaluate an assignment
    destination once, prepare the replacement, destroy the previous value if
    still owned, then install the replacement. For example, read the old
    age before dropping `a` in `a = unique User { age = a.age + 1 };`.
 5. **Lower explicitly.** Use the existing heap pointer for a unique owner.
-   Emit calls to generated cleanup functions or explicit drop operations in
-   `desugared_ast.ml`. Keep new tags and fields synchronized with
+   The typed AST carries cleanup calls and `Drop` statements. Desugaring
+   lowers these to ordinary calls and `Free`. Keep new tags and fields synchronized with
    `backend/{include,src}/bridge/`. Emit planned cleanup before LLVM terminators
    in `backend/src/codegen/`. Keep ownership decisions in the frontend.
 

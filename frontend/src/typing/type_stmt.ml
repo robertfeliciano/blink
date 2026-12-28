@@ -187,8 +187,24 @@ let bind_parameter node tc name ty =
   | _ -> ());
   Tctxt.add_local tc name (ty, false)
 
+(* Keep the source range on each use of an owner for the ownership pass. *)
+let typed_id loc name ty =
+  if is_unique ty then Typed_ast.OwnerRead (name, ty, loc)
+  else Typed_ast.Id (name, ty)
+
+let unique_local tc name =
+  match Tctxt.lookup_local_option name tc with
+  | Some ((TUnique _ as ty), _) -> Some ty
+  | _ -> None
+
+let owned_receiver = function
+  | Typed_ast.OwnerRead _ | Proj (_, _, _, TUnique _) -> true
+  | _ -> false
+
 let bind_iterator tc name ty =
-  Ownership.reject_owner tc name name.elt "cannot be shadowed by an iterator.";
+  if Option.is_some (unique_local tc name.elt) then
+    type_error name
+      ("Unique owner " ^ name.elt ^ " cannot be shadowed by an iterator.");
   Tctxt.add_local tc name.elt (ty, false)
 
 let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
@@ -281,21 +297,14 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         | None, RetVoid -> None
       in
       (tc, Typed_ast.Ret te_opt, true)
-  | SCall (f, args) -> (
+  | SCall (f, args) ->
       let typed_callee, arg_types, typed_args, ret =
         type_call tc { stmt_n with elt = () } f args false enclosing_class
       in
-      match ret with
-      | Typed_ast.RetVal (TUnique _ as ty) ->
-          let result =
-            Typed_ast.Call (typed_callee, typed_args, arg_types, ty)
-          in
-          (tc, Ownership.drop tc ty result, false)
-      | _ ->
-          if ret <> Typed_ast.RetVoid then
-            type_warning stmt_n "Ignoring non-void function";
-          (tc, Typed_ast.SCall (typed_callee, typed_args, arg_types, ret), false)
-      )
+      (match ret with
+      | Typed_ast.RetVoid | RetVal (TUnique _) -> ()
+      | RetVal _ -> type_warning stmt_n "Ignoring non-void function");
+      (tc, Typed_ast.SCall (typed_callee, typed_args, arg_types, ret), false)
   | If (cond, then_branch, else_branch) ->
       let tcond, _ = type_exp_as Typed_ast.TBool tc cond enclosing_class in
       let _tc_then, t_then, if_ret =
@@ -346,8 +355,7 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       let titer, iter_ty = type_receiver tc iter_exp enclosing_class in
       let elem_ty =
         match iter_ty with
-        | Typed_ast.(TRef (RClass _))
-          when Option.is_some (Ownership.owner_path titer) ->
+        | Typed_ast.(TRef (RClass _)) when owned_receiver titer ->
             type_error iter_exp "Cannot iterate over an owned class."
         | Typed_ast.(TRef (RClass cls)) -> (
             let lookup mthd = Tctxt.lookup_method_option cls mthd tc in
@@ -363,17 +371,7 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
             type_error iter_exp
               "For-loop must iterate over an array, string, or iterable class."
       in
-      (* Foreach keeps the array pointer for the lifetime of the loop. *)
       let tc_loop = bind_iterator tc i_node elem_ty in
-      let tc_loop =
-        match Ownership.owner_path titer with
-        | Some (name, _, fields) ->
-            {
-              tc_loop with
-              iterated_owners = (name :: fields) :: tc.iterated_owners;
-            }
-        | None -> tc_loop
-      in
       let _tc_body, t_body, _body_returns =
         type_block tc_loop frtyp body true enclosing_class
       in
@@ -387,12 +385,9 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       else (tc, Typed_ast.Continue, true)
   | Free ens ->
       let type_free_exp en =
-        (match en.elt with
-        | Id name -> Ownership.reject_owner tc en name "is freed automatically."
-        | _ -> ());
         let te, ety = type_exp tc en enclosing_class in
         match ety with
-        | Typed_ast.TRef _ -> te
+        | Typed_ast.TRef _ | TUnique _ -> te
         (* Other values live on the stack and are not suited for deletion. *)
         | _ -> type_error en "Expected reference type for freeing!"
       in
@@ -411,10 +406,9 @@ and type_lvalue (tc : Tctxt.t) (lhs : Ast.exp node)
       | None, Some (_, true) ->
           type_error lhs "Attempting to assign to a constant binding."
       | None, Some ((TUnique _ as ty), false) ->
-          if Option.is_none (Ownership.lookup tc id) then
+          if Option.is_none (unique_local tc id) then
             type_error lhs "An owned field requires a unique receiver.";
-          Ownership.check_transfer tc lhs id;
-          (Typed_ast.Id (id, ty), ty)
+          (typed_id lhs.loc id ty, ty)
       | None, Some _ -> type_exp tc lhs enclosing_class
       | None, None -> type_error lhs ("variable " ^ id ^ " is not defined"))
   | Proj (obj, field) -> (
@@ -429,13 +423,7 @@ and type_lvalue (tc : Tctxt.t) (lhs : Ast.exp node)
         when in_device_code tc && Option.is_some (gpu_buffer_kind projection.ty)
         ->
           type_error lhs "GPU code cannot reassign a reference field."
-      | _ ->
-          if is_unique projection.ty then
-            Option.iter
-              (fun (name, _, fields) ->
-                Ownership.check_transfer ~fields tc lhs name)
-              (Ownership.owner_path projection.exp);
-          (projection.exp, projection.ty))
+      | _ -> (projection.exp, projection.ty))
   | Index _ ->
       let value, ty = type_exp tc lhs enclosing_class in
       (match value with
@@ -468,15 +456,11 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
       in
       check_unique_target tc e ty;
       (value, Typed_ast.TUnique ty)
-  | Move { elt = Id name; _ } when allow_unique -> (
-      match Ownership.lookup tc name with
-      | Some ty ->
-          Ownership.check_transfer tc e name;
-          (Typed_ast.Move (name, ty, e.loc), ty)
-      | None ->
-          type_error e ("Cannot move " ^ name ^ ": expected a unique owner."))
-  | Move { elt = Proj _ | Index _; _ } ->
-      type_error e "Cannot partially move an owner. Move the entire binding."
+  | Move source when allow_unique ->
+      let value, ty = type_exp ~allow_unique:true tc source enclosing_class in
+      if not (is_unique ty) then
+        type_error source "Expected a unique owner to move.";
+      (Typed_ast.Move (value, e.loc), ty)
   | Unique _ | Move _ ->
       type_error e
         "A unique value requires an owning local, field, parameter or return \
@@ -570,8 +554,6 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
       check_expected_ty expected instance.ty e;
       (Typed_ast.Id (instance.fn.elt.fname, instance.ty), instance.ty)
   | Id i -> (
-      Ownership.reject_owner tc e i
-        "cannot be copied or passed as a reference. Use move to transfer it.";
       reject_gpu_function_value tc enclosing_class i e;
       let handle_global_or_field i t tc e enclosing_class =
         match enclosing_class with
@@ -594,10 +576,12 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
       match Tctxt.lookup_local_option i tc with
       | Some (t, _) ->
           check_expected_ty expected t e;
-          (Typed_ast.Id (i, t), t)
+          (typed_id e.loc i t, t)
       | None -> (
           match Tctxt.lookup_global_option i tc with
           | Some (t, _) ->
+              if is_unique t then
+                type_error e "An owned field requires a unique receiver.";
               check_shared_global_access tc e i;
               if in_device_code tc && not (List.mem i tc.shared_globals) then
                 type_error e
@@ -838,8 +822,6 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
          ^ Printer.show_ty e_ty ^ " to type " ^ Printer.show_ty tty ^ ".")
   | Proj (ec, f) ->
       let projection = type_projection expected tc e ec f enclosing_class in
-      if is_unique projection.ty then
-        type_error e "Cannot copy or move an owned field out of its parent.";
       (projection.exp, projection.ty)
   | Lambda (scope, arg_ids, body) -> (
       (* TODO get better node for errors from parser *)
@@ -977,15 +959,8 @@ and type_projection (expected : Typed_ast.ty option) (tc : Tctxt.t)
 
 (* Unwrap ownership only while following a projection or indexing a receiver. *)
 and type_receiver tc obj enclosing_class =
-  match obj.elt with
-  | Id name -> (
-      match Ownership.lookup tc name with
-      | Some (TUnique ty) -> (Typed_ast.OwnerRead (name, ty, obj.loc), ty)
-      | _ -> type_exp tc obj enclosing_class)
-  | Proj (base, field) -> (
-      let p = type_projection None tc obj base field enclosing_class in
-      (p.exp, match p.ty with TUnique ty -> ty | ty -> ty))
-  | _ -> type_exp tc obj enclosing_class
+  let value, ty = type_exp tc obj enclosing_class in
+  (value, match ty with TUnique target -> target | _ -> ty)
 
 and type_object_projection expected tc projection obj field enclosing_class =
   let typed_obj, obj_ty = type_receiver tc obj enclosing_class in
@@ -993,10 +968,7 @@ and type_object_projection expected tc projection obj field enclosing_class =
   | Typed_ast.TRef (RClass class_id) -> (
       match Tctxt.lookup_field_option class_id field tc with
       | Some (field_ty, is_const) ->
-          if
-            is_unique field_ty
-            && Option.is_none (Ownership.owner_path typed_obj)
-          then
+          if is_unique field_ty && not (owned_receiver typed_obj) then
             type_error projection "An owned field requires a unique receiver.";
           check_expected_ty expected field_ty projection;
           {
@@ -1056,13 +1028,11 @@ and type_exp_as (expected : Typed_ast.ty) (tc : Tctxt.t) (e : Ast.exp node)
          ^ Printer.show_ty actual ^ ".")
   in
   match (e.elt, expected) with
-  | (Unique _ | Move _), TUnique _ ->
+  | (Unique _ | Move _ | Id _ | Proj _), TUnique _ ->
       let te, actual =
         type_exp ~allow_unique:true ~expected tc e enclosing_class
       in
       promote te actual
-  | Id name, TUnique _ when Option.is_some (Ownership.lookup tc name) ->
-      type_error e ("Use move " ^ name ^ " to transfer this owner.")
   | Id i, _ when Option.is_some (Tctxt.lookup_generic_option i tc) ->
       type_exp ~expected tc e enclosing_class
   | Call (f, args), _ -> (
@@ -1522,14 +1492,7 @@ and create_typed_lambda (lambda_node : exp node) (tc : Tctxt.t)
   let _, t_body, does_ret = type_block ltc ret body false enclosing_class in
   check_body_return_completeness lambda_node ret ~does_ret ~body_kind:"lambda";
   let lambda_typ = Typed_ast.(TRef (RFun (List.map snd args, ret))) in
-  let t_lambda =
-    Typed_ast.Lambda
-      ( scope,
-        args,
-        ret,
-        Ownership.plan tc (List.map (fun (id, ty) -> (ty, id)) args) ret t_body
-      )
-  in
+  let t_lambda = Typed_ast.Lambda (scope, args, ret, t_body) in
   (t_lambda, lambda_typ)
 
 and type_lambda_scope (tc : Tctxt.t) enclosing_class (scope : exp node list) =
@@ -1539,12 +1502,11 @@ and type_lambda_scope (tc : Tctxt.t) enclosing_class (scope : exp node list) =
         let { elt = v; loc = _ } = en in
         match v with
         | Id i -> (
-            Ownership.reject_owner tc en i "cannot be captured.";
             reject_gpu_function_value tc enclosing_class i en;
             check_shared_global_access tc en i;
             match Tctxt.lookup_option i tc with
             | Some (t, _) ->
-                let tid = Typed_ast.Id (i, t) in
+                let tid = typed_id en.loc i t in
                 let tc_entry = (i, (t, false)) in
                 (tc_entry :: locals, tid :: scope_acc)
             | None -> type_error en ("Variable " ^ i ^ "is not defined."))
@@ -1552,7 +1514,7 @@ and type_lambda_scope (tc : Tctxt.t) enclosing_class (scope : exp node list) =
       ([], []) scope
   in
   (* A lambda has its own exits, independent of the defining function. *)
-  ({ tc with locals = locals'; iterated_owners = [] }, scope')
+  ({ tc with locals = locals' }, scope')
 
 and type_variable_initializer ?(local = false) stmt_n tc annotation init
     enclosing_class =

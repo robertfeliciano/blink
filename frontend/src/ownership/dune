@@ -1,0 +1,4 @@
+(library
+ (name ownership)
+ (public_name blink.ownership)
+ (libraries core typing util))

@@ -1064,7 +1064,12 @@ let test_rejection ?options ~expected source test_context =
 let test_move_diagnostic =
   test_rejection ~options:[ "-check-only" ]
     ~expected:
-      [ "program.bl:5:10"; "Use of moved owner a"; "program.bl[4.11-4.17]" ]
+      [
+        "Ownership Error:";
+        "program.bl:5:10";
+        "Use of moved owner a";
+        "program.bl[4.11-4.17]";
+      ]
     {|class User { let age = 20; }
 fun main() => i32 {
   let a = unique User {};
