@@ -143,7 +143,7 @@ fun index(r: Unique<Root>) => i32 { return 0; }
     ];
   assert_checked
     (program "for v in r.child.xs { r.child.user = make(); r.child.xs[0] = v; }");
-  assert_rejected ~expected:[ "scalar or Unique" ]
+  assert_rejected ~expected:[ "scalar or owned" ]
     "class A { let x: Unique<B>; } class B { let text = \"x\"; }"
 
 let test_array_errors _ =
@@ -209,7 +209,6 @@ let rejected =
       ("manual adoption", "let b: Unique<User> = new User {};");
       ("null adoption", "let b: Unique<User> = null;");
       ("free returned owner", "free make();");
-      ("discard into tuple", "let t = (make(), 1);");
       ("nested owner", "let b: Unique<Unique<User>> = move a;");
       ("copy", "let b = a;");
       ("raw alias", "let b: User = a;");
@@ -254,7 +253,6 @@ let rejected =
       ("C callback", "@C fun f(cb: (Unique<User>) -> i32);");
       ("device parameter", "@device fun f(x: Unique<User>) {}");
       ("main signature", "fun main(x: Unique<User>) => i32 { return x.age; }");
-      ("tuple signature", "fun f(x: (Unique<User>, i32)) {}");
       ( "owner field default",
         "class Holder { let x: Unique<User> = unique User {}; }" );
       ("scalar", "type Bad = Unique<i32>;");
@@ -344,6 +342,72 @@ let test_signature _ =
   match fn.body with
   | [ T.Ret (Some (Move (OwnerRead ("x", _, _), _))) ] -> ()
   | _ -> assert_failure "the returned owner must leave without a drop"
+
+let test_aggregate_rules _ =
+  let prelude = header ^ "type Pair = (Unique<User>, i32); " in
+  check_errors
+    (fun body ->
+      prelude ^ "fun f() { let p = (make(), 1); let a = [make()]; " ^ body
+      ^ " }")
+    [
+      ("let q = p;", "Use move p");
+      ("let x = p[0];", "tuple element");
+      ("let x = move p[0];", "partially move");
+      ("let (x, _) = p;", "Use move p");
+      ("let (_, n) = move p; let m = p[1];", "Use of moved owner p");
+      ("if true { let q = move p; } let x = p[1];", "possibly moved owner p");
+      ("let f = fn[p]() -> i32 { return p[1]; };", "cannot be captured");
+      ("let b = a;", "Use move a");
+      ("let b = a[0];", "array element");
+      ("let b = move a[0];", "partially move");
+      ("let b = move a; a[0] = make();", "Use of moved owner a");
+      ("let b = (move a, 1);", "stack array");
+      ("let b = new [make()];", "Use unique");
+      ("let b = unique [unique [1]];", "independently owned arrays");
+      ("let b: Unique<[Unique<User>; 2]> = unique [];", "must be initialized");
+      ("let b: [Unique<User>; 2] = [];", "must be initialized");
+      ("for x in a {}", "Iteration would copy");
+      ("free a;", "freed automatically");
+    ];
+  check_errors
+    (fun source -> prelude ^ source)
+    [
+      ("fun escape() => [Unique<User>; 1] { return [make()]; }", "local-only");
+      ("fun takeArray(a: [Unique<User>; 1]) {}", "local-only");
+      ("class C { let a: [Unique<User>; 1]; }", "local-only");
+      ("fun f(p: Pair) { p = move p; }", "into itself");
+      ( "class C { let p: Pair; } fun f() { let x = new C { p = (make(), 1) }; }",
+        "requires unique construction" );
+      ("fun main() => Pair { return (make(), 1); }", "main cannot");
+      ("@C fun f(p: Pair);", "@C signatures");
+    ]
+
+let test_tuple_flags _ =
+  let source =
+    header
+    ^ {|
+fun f(p: (Unique<User>, i32), flag: bool) {
+  let always = (make(), 1);
+  if flag { let other = move p; }
+  p = (make(), 2);
+}
+|}
+  in
+  let (T.Prog (_, fns, _, _, _, _)) = checked_exn source in
+  let fn = List.find (fun (fn : T.fdecl) -> fn.fname = "f") fns in
+  match fn.body with
+  | T.Decl (flag, TBool, _, _)
+    :: UniqueDecl _
+    :: If
+         ( _,
+           [ UniqueDecl _; SCall _; Assn (Id (a, _), Eq, Bool false, _) ],
+           [ Assn (Id (b, _), Eq, Bool true, _) ] )
+    :: Decl _
+    :: If (Id (guard, _), [ SCall _ ], [])
+    :: _ ->
+      List.iter (assert_equal flag) [ a; b; guard ]
+  | _ ->
+      assert_failure "Only the conditionally moved tuple needs a cleanup flag"
 
 let test_destructors _ =
   check_errors Fun.id
@@ -442,6 +506,8 @@ fun f() => i32 { return bad(unique [42]); }
 let suite =
   "unique locals"
   >::: [
+         "owned aggregate rules" >:: test_aggregate_rules;
+         "conditional tuple cleanup flag" >:: test_tuple_flags;
          "destructor rules" >:: test_destructors;
          "type and ownership phase boundary" >:: test_pass_boundary;
          "ownership in concrete bodies" >:: test_ownership_diagnostics;

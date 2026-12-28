@@ -47,7 +47,7 @@ let check_program
         (fun (i : idecl) -> { i with protos = List.map check_proto i.protos })
         interfaces
     in
-    let helpers = List.filter_map (Cleanup.helper cleanup) classes in
+    let helpers = Cleanup.helpers cleanup classes in
     Ok (Prog (level, functions @ helpers, classes, protos, globals, interfaces))
   with Analysis.Error msg ->
     Error (Core.Error.of_string ("Ownership Error: " ^ msg))

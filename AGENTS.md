@@ -157,7 +157,9 @@ Check operator precedence explicitly for new unary or binary operators.
 
 Type failures are reported with source locations through `type_error` helpers.
 Host code supports `Unique<T>` for classes with scalar or owned fields and
-fixed-size scalar arrays in locals, required fields, parameters, and results.
+fixed-size arrays of scalars or owners in locals, required fields, parameters,
+and results. `Type_util.contains_owner` recognizes owners recursively inside
+tuples and arrays. Stack arrays containing owners are restricted to locals.
 The parser recognizes the unqualified type constructor and keeps `unique`
 and `move` contextual.
 Source and typed trees use `TUnique`.
@@ -256,8 +258,8 @@ after the whole pattern: `let (value, position): (string, i32) = result;`.
 Patterns nest and `_` discards a value. Typing checks the initializer before
 binding any names, rejects duplicate bindings, and lowering evaluates the
 initializer once. Tuple indices are compile-time integers; positions are
-read-only, while ordinary mutable tuple bindings can be reassigned. Tuples
-copy values and preserve reference-element identity and ownership. Defaults
+read-only, while ordinary mutable tuple bindings can be reassigned. Tuples without owners
+copy values and preserve reference-element identity. Owning tuples are move-only. Defaults
 are constructed element by element. Tuples integrate with aliases, generic
 specialization, fields, arrays, interfaces, and closure conversion. Module
 globals support tuples whose elements have supported global types. Tuple
@@ -283,9 +285,13 @@ frees the parent. Only the generated helper may invoke the destructor.
 Inside the method, `this` allows field access and cannot be transferred.
 Explicit `free` on an unmanaged allocation skips the destructor.
 Classes with owned fields require `unique` construction and all owned fields.
-Field replacement preserves the receiver and replacement in temporaries.
-Moving a field out separately is unsupported. A conditional
-transfer clears the pointer on the moved path and guards the eventual drop.
+Tuple and array cleanup helpers are shared per concrete type. Tuple projections
+and reverse index loops destroy elements before freeing any heap storage.
+Stack arrays never free their storage. Destructuring transfers each named
+element and drops discarded owners. Partial moves are unsupported.
+Field and element replacement preserve the receiver, index and replacement
+in temporaries. Mixed ownership uses a null pointer for moved classes and
+arrays or a compiler-generated boolean for a tuple.
 Mutable owner assignments evaluate the replacement once and drop any remaining
 old value before restoring the binding. Loop analysis joins initial entry,
 fallthrough and `continue` to a fixed point. It joins `break` with normal exits

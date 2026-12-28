@@ -127,8 +127,8 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
   validate_c_signature fn annotations args' frtyp';
   if
     enclosing_class = None && fname = "main"
-    && (List.exists (fun (ty, _) -> is_unique ty) args'
-       || match frtyp' with RetVal ty -> is_unique ty | RetVoid -> false)
+    && (List.exists (fun (ty, _) -> contains_owner ty) args'
+       || match frtyp' with RetVal ty -> contains_owner ty | RetVoid -> false)
   then type_error fn "main cannot receive or return a unique owner.";
   let execution_space =
     match enclosing_class with
@@ -179,7 +179,7 @@ let type_proto (tc : Tctxt.t) (pn : proto node) : Typed_ast.proto =
 
 let field_type tc node ty init =
   let ty = validate_and_convert_ty ~allow_unique:true node tc ty in
-  if is_unique ty && Option.is_some init then
+  if contains_owner ty && Option.is_some init then
     type_error node "An owned field must be initialized at construction.";
   ty
 
@@ -975,9 +975,15 @@ let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
     (fun ((cn : cdecl node), fields) ->
       List.iter2
         (fun node (field : Typed_ast.field) ->
-          match field.ftyp with
-          | TUnique target -> check_unique_target fc node target
-          | _ -> ())
+          let rec check = function
+            | Typed_ast.TUnique target ->
+                check_unique_target fc node target;
+                check target
+            | TTuple ts -> List.iter check ts
+            | TRef (RArray (element, _)) -> check element
+            | _ -> ()
+          in
+          check field.ftyp)
         cn.elt.fields fields)
     classes_with_fields;
   (* Validate even unused aliases after field inference, when Unique
@@ -987,8 +993,8 @@ let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
     (fun item ->
       match item.elt.declaration with
       | TypeAlias alias ->
-          typecheck_ty ~allow_unique:true alias.elt.target fc
-            alias.elt.target.elt
+          typecheck_ty ~allow_unique:true ~allow_owned_elements:true
+            alias.elt.target fc alias.elt.target.elt
       | _ -> ())
     declarations;
   validate_impl_fields fc cns;

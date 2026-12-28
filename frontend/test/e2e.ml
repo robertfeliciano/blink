@@ -896,6 +896,82 @@ fun main() => i32 {
     expected_exit = 42;
   }
 
+let aggregate_fixture =
+  {
+    name = "owned-aggregates";
+    source =
+      {|let trace = 0;
+let visits = 0;
+class Item {
+    let tag: i32;
+    fun drop() { trace = trace * 10 + this.tag; }
+}
+type Pair = (Unique<Item>, i32);
+fun make(tag: i32) => Unique<Item> { return unique Item { tag = tag }; }
+fun pair(tag: i32) => Pair { return (make(tag), 42); }
+fun pass<T>(a: T) => T { return move a; }
+fun consume(p: Pair) {}
+fun tuples(flag: bool) {
+    let a = pair(1);
+    if flag { consume(move a); }
+    a = (make(2), 42);
+    let p = (pass(move a), make(3));
+    let ((x, score), _) = move p;
+    x.tag += score - 42;
+    pair(4);
+}
+fun position() => i32 { visits += 1; return 0; }
+fun heap(users: Unique<[Unique<Item>; 2]>) {
+    users[position()] = make(7);
+    users[1].tag += 1;
+}
+fun arrays() {
+    let first = make(5);
+    let users = unique [move first, make(5)];
+    heap(move users);
+    let local: [Unique<Item>; 2] = [make(8), make(9)];
+    let other = move local;
+    other[0].tag += 0;
+}
+class Holder {
+    let items: Unique<[Pair; 2]>;
+    fun drop() { this.items[0][0].tag += 1; }
+}
+fun nested() {
+    let holder = unique Holder { items = unique [pair(1), pair(3)] };
+    holder.items[1] = (make(4), 0);
+    let both = (make(5), (make(6), make(7)));
+}
+fun loop(stop: bool) {
+    let a = pair(1);
+    for i in 0..3 {
+        if stop { consume(move a); break; }
+        consume(move a);
+        a = pair(i + 2);
+        continue;
+    }
+}
+fun main() => i32 {
+    tuples(false);
+    if trace != 1342 { return 1; }
+    trace = 0;
+    tuples(true);
+    if trace != 1342 { return 2; }
+    trace = 0;
+    arrays();
+    if trace != 56798 or visits != 1 { return 3; }
+    trace = 0;
+    nested();
+    if trace != 376542 { return 4; }
+    trace = 0;
+    loop(false);
+    loop(true);
+    if trace != 12341 { return 5; }
+    return 42;
+}|};
+    expected_exit = 42;
+  }
+
 let destructor_fixture =
   {
     name = "user-destructors";
@@ -2307,6 +2383,9 @@ let suite =
               ^ "17 18 19 20 22 ");
          "unique optimized reassignment"
          >:: test_fixture ~optimization:"-O2" reassignment_fixture;
+         "owned aggregates" >:: test_fixture aggregate_fixture;
+         "optimized owned aggregates"
+         >:: test_fixture ~optimization:"-O2" aggregate_fixture;
          "destructors run before field and storage cleanup"
          >:: test_drop_order destructor_fixture "9 11 14 4 15 3 ";
          "optimized destructors"

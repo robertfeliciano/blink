@@ -1,4 +1,5 @@
 open Typing.Typed_ast
+open Typing.Type_util
 
 exception Error of string
 
@@ -10,7 +11,8 @@ let owner_path exp =
   let rec path fields = function
     | OwnerRead (name, _, loc) -> Some (name, loc, fields)
     | Proj (base, field, _, _) -> path (field :: fields) base
-    | Index (base, _, _, _) -> path fields base
+    | TupleProj (base, index, _) -> path (string_of_int index :: fields) base
+    | Index (base, _, _, _) -> path ("[]" :: fields) base
     | _ -> None
   in
   path [] exp
@@ -38,9 +40,7 @@ type status =
 type owner = { name : id; ty : ty; depth : int; status : status }
 
 let bind ?(status = Live) depth owners (ty, name) =
-  match ty with
-  | TUnique _ -> { name; ty; depth; status } :: owners
-  | _ -> owners
+  if contains_owner ty then { name; ty; depth; status } :: owners else owners
 
 let binding owners name = List.find (fun owner -> owner.name = name) owners
 
@@ -77,9 +77,12 @@ let check_base owners exp =
 let slot owner = Id (owner.name, owner.ty)
 
 let empty owner =
-  match owner.ty with TUnique (TRef ref_ty) -> Null ref_ty | _ -> assert false
+  match owner.ty with
+  | TUnique (TRef ref_ty) | TRef ref_ty -> Null ref_ty
+  | _ -> assert false
 
-let clear owner = Assn (slot owner, Eq, empty owner, owner.ty)
+let flag_name owner = "%owned." ^ owner.name
+let flag owner = Id (flag_name owner, TBool)
 
 (* Only reachable predecessors contribute. Preserve a move location for
    diagnostics, and keep the first one when the state is already stable. *)
@@ -96,22 +99,29 @@ let merge left right =
 let incoming prior state =
   match prior with None -> state | Some previous -> merge previous state
 
-(* A moved slot still holds the old pointer. Clear it on the edge that
-   reaches a possibly-live state, before any guarded cleanup can see it. *)
-let clears source target =
+(* Pointers use null on the moved edge. Tuples have no empty value, so
+   record ownership on each definite edge into a mixed state. An incoming
+   mixed edge already carries the correct flag. *)
+let edge_updates flags source target =
   List.fold_right2
     (fun owner dest tail ->
-      match (owner.status, dest.status) with
-      | Moved _, Maybe _ -> clear owner :: tail
+      match (owner.status, dest.status, owner.ty) with
+      | (Live | Moved _), Maybe _, TTuple _ ->
+          flags := Cleanup.Names.add (flag_name owner) !flags;
+          Assn (flag owner, Eq, Bool (owner.status = Live), TBool) :: tail
+      | Moved _, Maybe _, _ ->
+          Assn (slot owner, Eq, empty owner, owner.ty) :: tail
       | _ -> tail)
     source target []
 
-let join (yes, y) (no, n) =
+let join edge_updates (yes, y) (no, n) =
   match (y, n) with
   | None, reachable | reachable, None -> (yes, no, reachable)
   | Some left, Some right ->
       let joined = merge left right in
-      (yes @ clears left joined, no @ clears right joined, Some joined)
+      ( yes @ edge_updates left joined,
+        no @ edge_updates right joined,
+        Some joined )
 
 let drops classes owners =
   List.fold_right
@@ -124,11 +134,12 @@ let drops classes owners =
           | Drop [ v ], Drop vs :: rest -> Drop (v :: vs) :: rest
           | stmt, _ -> stmt :: tail)
       | Maybe _ ->
-          If
-            ( Bop (Neq, value, empty owner, TBool),
-              [ Cleanup.drop classes owner.ty value ],
-              [] )
-          :: tail)
+          let live =
+            match owner.ty with
+            | TTuple _ -> flag owner
+            | _ -> Bop (Neq, value, empty owner, TBool)
+          in
+          If (live, [ Cleanup.drop classes owner.ty value ], []) :: tail)
     owners []
 
 let save prefix ty value =
@@ -144,20 +155,20 @@ type loop = {
   mutable revisit_exits : bool;
 }
 
-let back_edge loop owners =
+let back_edge edge_updates loop owners =
   loop.header <- merge loop.header owners;
   (* A failed test can reach a mixed exit even if the header is always empty. *)
-  clears owners (incoming loop.exits loop.header)
+  edge_updates owners (incoming loop.exits loop.header)
 
-let break_edge loop owners =
+let break_edge edge_updates loop owners =
   let exits = incoming loop.exits owners in
-  (* Only earlier empty edges can be missing a clear. A first break, or a
-     new move joining a live exit, needs no second walk of nested loops. *)
+  (* Revisit earlier breaks if the widened exit now needs a null store
+     or a tuple flag on one of their edges. *)
   (match loop.exits with
-  | Some prior when clears prior exits <> [] -> loop.revisit_exits <- true
+  | Some prior when edge_updates prior exits <> [] -> loop.revisit_exits <- true
   | _ -> ());
   loop.exits <- Some exits;
-  clears owners exits
+  edge_updates owners exits
 
 (* Expression checking returns the rewritten expression alongside the
    outgoing state. Each lambda has its own parameters, exits and loop scope. *)
@@ -168,6 +179,10 @@ let rec evaluate classes pins ?(allow_move = true) ?(receiver = false) owners
     evaluate classes pins ~allow_move ~receiver:true owners e
   in
   let many = List.fold_left_map eval in
+  let check_projection obj ty message =
+    if (not receiver) && contains_owner ty then
+      Option.iter (fun (_, loc, _) -> error loc message) (owner_path obj)
+  in
   match exp with
   | OwnerRead (name, _, loc) ->
       require_live ~use:(if receiver then `Read else `Copy) owners name loc;
@@ -189,14 +204,13 @@ let rec evaluate classes pins ?(allow_move = true) ?(receiver = false) owners
       let owners, array = base owners array in
       let owners, index = eval owners index in
       check_base owners array;
+      check_projection array ty
+        "Cannot copy or move an array element out of its owner.";
       (owners, Index (array, index, ty, iter))
   | Proj (obj, field, cname, ty) ->
       let owners, obj = base owners obj in
-      if (not receiver) && Typing.Type_util.is_unique ty then
-        Option.iter
-          (fun (_, loc, _) ->
-            error loc "Cannot copy or move an owned field out of its parent.")
-          (owner_path obj);
+      check_projection obj ty
+        "Cannot copy or move an owned field out of its parent.";
       (owners, Proj (obj, field, cname, ty))
   | Bop (op, a, b, ty) ->
       let owners, a = eval owners a in
@@ -218,7 +232,9 @@ let rec evaluate classes pins ?(allow_move = true) ?(receiver = false) owners
       let owners, v = eval owners v in
       (owners, InterfaceProj (v, i, t))
   | TupleProj (v, i, t) ->
-      let owners, v = eval owners v in
+      let owners, v = base owners v in
+      check_projection v t
+        "Cannot copy or move a tuple element out of its owner.";
       (owners, TupleProj (v, i, t))
   | Tuple (vs, t) ->
       let owners, vs = many owners vs in
@@ -253,6 +269,8 @@ let rec evaluate classes pins ?(allow_move = true) ?(receiver = false) owners
 
 and plan ?destructor classes args ret body =
   let drops = drops classes in
+  let flags = ref Cleanup.Names.empty in
+  let edge_updates = edge_updates flags in
   (* A nested block returns only surviving outer bindings, or None when
      control cannot reach its end. Bindings are newest first. *)
   let rec block depth loop pins owners body =
@@ -294,13 +312,13 @@ and plan ?destructor classes args ret body =
         let tail =
           match fallthrough with
           | None -> []
-          | Some state -> back_edge flow state
+          | Some state -> back_edge edge_updates flow state
         in
         if flow.header <> header || flow.revisit_exits then
           solve flow.header flow.exits
         else
           let after = Option.value flow.exits ~default:header in
-          let setup = clears entry (merge header after) in
+          let setup = edge_updates entry (merge header after) in
           (setup, after, test', planned @ tail)
       in
       solve entry None
@@ -323,11 +341,32 @@ and plan ?destructor classes args ret body =
           | Decl decl ->
               let owners, decl = init owners decl in
               next owners (Decl decl)
-          | Destructure ds ->
-              let owners, ds = List.fold_left_map init owners ds in
-              next owners (Destructure ds)
-          | Assn ((OwnerRead (name, _, loc) as lhs), Eq, rhs, (TUnique _ as ty))
-            -> (
+          | Destructure (temporary :: bindings) ->
+              (* Only the initializer consumes the source. Its projections
+                 partition the temporary, which never owns a second copy. *)
+              let owners, temporary = init owners temporary in
+              let discarded, named =
+                List.partition (fun (name, _, _, _) -> name = "_") bindings
+              in
+              let owners =
+                List.fold_left
+                  (fun owners (name, ty, _, _) -> bind depth owners (ty, name))
+                  owners named
+              in
+              let cleanup =
+                List.rev_map
+                  (function
+                    | _, ty, Util.Gpu.Initialized value, _ ->
+                        Cleanup.drop classes ty value
+                    | _ -> assert false)
+                  discarded
+              in
+              walk owners
+                (List.rev_append cleanup
+                   (Destructure (temporary :: named) :: rev))
+                rest
+          | Destructure [] -> invalid_arg "Missing destructuring initializer"
+          | Assn ((OwnerRead (name, _, loc) as lhs), Eq, rhs, ty) -> (
               check_transfer pins loc [ name ];
               (match rhs with
               | Move (OwnerRead (src, _, _), loc) when src = name ->
@@ -343,32 +382,41 @@ and plan ?destructor classes args ret body =
                   let prepare, value = save "replacement" ty rhs in
                   next ~before:(prepare :: cleanup) restored
                     (Assn (lhs, Eq, value, ty)))
-          | Assn (lhs, op, rhs, ty) -> (
+          | Assn (lhs, op, rhs, ty) ->
               let owners, lhs = receiver owners lhs in
               let after, rhs = eval owners rhs in
               check_base after lhs;
-              match lhs with
-              | Proj (base, field, cname, TUnique _) ->
-                  Option.iter
-                    (fun (name, loc, fields) ->
-                      check_transfer pins loc (name :: fields))
-                    (owner_path lhs);
-                  let receiver, obj =
-                    save "receiver" (TRef (RClass cname)) base
-                  in
-                  let prepare, value = save "replacement" ty rhs in
-                  let dest = Proj (obj, field, cname, ty) in
-                  next
-                    ~before:[ receiver; prepare; Cleanup.drop classes ty dest ]
-                    after
-                    (Assn (dest, Eq, value, ty))
-              | _ -> next after (Assn (lhs, op, rhs, ty)))
+              if contains_owner ty then (
+                Option.iter
+                  (fun (name, loc, fields) ->
+                    check_transfer pins loc (name :: fields))
+                  (owner_path lhs);
+                let setup, dest =
+                  match lhs with
+                  | Proj (base, field, cname, _) ->
+                      let receiver, obj =
+                        save "receiver" (TRef (RClass cname)) base
+                      in
+                      ([ receiver ], Proj (obj, field, cname, ty))
+                  | Index (base, index, _, array) ->
+                      let receiver, obj = save "receiver" array base in
+                      let it = TInt (TSigned Ti64) in
+                      let offset, index = save "index" it (Cast (index, it)) in
+                      ([ receiver; offset ], Index (obj, index, ty, array))
+                  | _ -> invalid_arg "Expected an owned field or array element"
+                in
+                let prepare, value = save "replacement" ty rhs in
+                next
+                  ~before:(setup @ [ prepare; Cleanup.drop classes ty dest ])
+                  after
+                  (Assn (dest, Eq, value, ty)))
+              else next after (Assn (lhs, op, rhs, ty))
           | SCall (fn, args, types, ret) ->
               let owners, fn = eval owners fn in
               let owners, args = List.fold_left_map eval owners args in
               let call =
                 match ret with
-                | RetVal (TUnique _ as ty) ->
+                | RetVal ty when contains_owner ty ->
                     Cleanup.drop classes ty (Call (fn, args, types, ty))
                 | _ -> SCall (fn, args, types, ret)
               in
@@ -413,11 +461,16 @@ and plan ?destructor classes args ret body =
               let locals, outer =
                 List.partition (fun o -> o.depth >= flow.body_depth) owners
               in
-              let edge = if stmt = Break then break_edge else back_edge in
+              let edge =
+                if stmt = Break then break_edge edge_updates
+                else back_edge edge_updates
+              in
               stop (drops locals @ edge flow outer @ [ stmt ])
           | If (cond, yes, no) -> (
               let owners, cond = eval owners cond in
-              let yes, no, joined = join (inner owners yes) (inner owners no) in
+              let yes, no, joined =
+                join edge_updates (inner owners yes) (inner owners no)
+              in
               let stmt = If (cond, yes, no) in
               match joined with
               | None -> stop [ stmt ]
@@ -471,4 +524,10 @@ and plan ?destructor classes args ret body =
     | Some cname ->
         bind ~status:Destroying 0 [] (TUnique (TRef (RClass cname)), "this")
   in
-  fst (block 0 None [] (List.fold_left (bind 0) initial args) body)
+  let body =
+    fst (block 0 None [] (List.fold_left (bind 0) initial args) body)
+  in
+  Cleanup.Names.fold
+    (fun name body ->
+      Decl (name, TBool, Util.Gpu.Initialized (Bool true), false) :: body)
+    !flags body

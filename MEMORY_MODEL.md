@@ -41,7 +41,8 @@ fun choose(flag: bool) => Unique<User> {
    construction order for the scopes exited by fallthrough, `return`, `break`
    or `continue`. It also handles owned parameters and discarded results.
    At a join with path-dependent ownership, clear the pointer on the moved
-   path and guard cleanup with a null check.
+   path and guard cleanup with a null check. For a tuple, set a hidden boolean
+   on incoming paths with known ownership and guard cleanup with that flag.
 4. **Preserve evaluation order.** Evaluate a return expression once before
    cleanup and transfer its result to the caller. Evaluate an assignment
    destination once, prepare the replacement, destroy the previous value if
@@ -55,15 +56,17 @@ fun choose(flag: bool) => Unique<User> {
 
 ## Next — extend the same rules in order
 
-1. **Fields and destructors.** Required `Unique` class and scalar-array fields
+1. **Fields and destructors.** Required owned fields
    and user-defined destructors are implemented. The ownership pass generates
    a cleanup function for each concrete class with owned fields or a destructor.
    It calls the optional `fun drop()` while all fields are live, recursively
    destroys owned fields in reverse declaration order, then frees the parent.
    Replacing a field drops its old subtree. Partial moves remain prohibited.
-   Extend cleanup to tuples and arrays of owners. Drop stack array elements without freeing
-   stack storage. Aggregates containing unique owners are move-only. Dispatch
-   interface cleanup through the concrete type's destructor.
+   Tuples and fixed-size arrays containing owners are move-only. Destructuring
+   consumes the tuple and immediately drops discarded owners. Generated helpers
+   destroy elements in reverse order. Stack arrays of owners stay local and
+   release only their elements. Heap arrays also free their storage.
+   Next, dispatch interface cleanup through the concrete type's destructor.
 2. **Shared and weak handles.** Infer `Shared<User>` for
    `let x = shared User { age = 20 };`. Reuse the existing `SHARED` token.
    In `primary`, parse a host allocation. In `vdecl`, keep `shared tile: [u32; 64];`

@@ -182,27 +182,28 @@ let validate_assignment_operator stmt_n op lhs_ty =
 
 let bind_parameter node tc name ty =
   (match (ty, Tctxt.lookup_local_option name tc) with
-  | Typed_ast.TUnique _, Some _ | _, Some (TUnique _, _) ->
+  | ty, Some (prior, _) when contains_owner ty || contains_owner prior ->
       type_error node ("Duplicate owner parameter " ^ name ^ ".")
   | _ -> ());
   Tctxt.add_local tc name (ty, false)
 
 (* Keep the source range on each use of an owner for the ownership pass. *)
 let typed_id loc name ty =
-  if is_unique ty then Typed_ast.OwnerRead (name, ty, loc)
+  if contains_owner ty then Typed_ast.OwnerRead (name, ty, loc)
   else Typed_ast.Id (name, ty)
 
-let unique_local tc name =
-  match Tctxt.lookup_local_option name tc with
-  | Some ((TUnique _ as ty), _) -> Some ty
-  | _ -> None
-
 let owned_receiver = function
-  | Typed_ast.OwnerRead _ | Proj (_, _, _, TUnique _) -> true
+  | Typed_ast.OwnerRead _ -> true
+  | Proj (_, _, _, ty) | TupleProj (_, _, ty) | Index (_, _, ty, _) ->
+      contains_owner ty
   | _ -> false
 
 let bind_iterator tc name ty =
-  if Option.is_some (unique_local tc name.elt) then
+  if
+    Option.fold ~none:false
+      ~some:(fun (ty, _) -> contains_owner ty)
+      (Tctxt.lookup_local_option name.elt tc)
+  then
     type_error name
       ("Unique owner " ^ name.elt ^ " cannot be shadowed by an iterator.");
   Tctxt.add_local tc name.elt (ty, false)
@@ -221,13 +222,17 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       type_error stmt_n "This statement is not supported in GPU functions."
   | Destructure (pattern, annotation, init, const) ->
       let te, ty =
-        type_variable_initializer stmt_n tc annotation (Some init)
+        type_variable_initializer ~local:true stmt_n tc annotation (Some init)
           enclosing_class
       in
       let temporary = fresh_temporary_id "tuple" in
       let rec bind tc pattern value ty =
         match (pattern.elt, ty) with
-        | PBind "_", _ -> (tc, [])
+        | PBind "_", _ ->
+            (* Keep discarded owners until cleanup has been planned. *)
+            if contains_owner ty then
+              (tc, [ ("_", ty, Gpu.Initialized value, true) ])
+            else (tc, [])
         | PBind name, _ ->
             var_exists pattern name tc;
             ( Tctxt.add_local tc name (ty, const),
@@ -264,9 +269,8 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       let tc' = Tctxt.add_local tc i (ty, const) in
       let decl = (i, ty, Gpu.Initialized te, const) in
       let stmt =
-        match ty with
-        | TUnique _ -> Typed_ast.UniqueDecl decl
-        | _ -> Typed_ast.Decl decl
+        if contains_owner ty then Typed_ast.UniqueDecl decl
+        else Typed_ast.Decl decl
       in
       (tc', stmt, false)
   | Decl (Block_shared (name, annotation)) ->
@@ -302,7 +306,8 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         type_call tc { stmt_n with elt = () } f args false enclosing_class
       in
       (match ret with
-      | Typed_ast.RetVoid | RetVal (TUnique _) -> ()
+      | Typed_ast.RetVoid -> ()
+      | RetVal ty when contains_owner ty -> ()
       | RetVal _ -> type_warning stmt_n "Ignoring non-void function");
       (tc, Typed_ast.SCall (typed_callee, typed_args, arg_types, ret), false)
   | If (cond, then_branch, else_branch) ->
@@ -371,6 +376,9 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
             type_error iter_exp
               "For-loop must iterate over an array, string, or iterable class."
       in
+      if contains_owner elem_ty then
+        type_error iter_exp
+          "Iteration would copy an owner. Use an index loop instead.";
       let tc_loop = bind_iterator tc i_node elem_ty in
       let _tc_body, t_body, _body_returns =
         type_block tc_loop frtyp body true enclosing_class
@@ -448,13 +456,15 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
         | ObjInit (name, fields) ->
             type_object_init ~owned:true expected tc init enclosing_class name
               fields
-        | _ -> type_exp ?expected tc init enclosing_class
+        | _ ->
+            type_array ~owned:true ~allow_unique:true enclosing_class expected
+              tc init
       in
       check_unique_target tc e ty;
       (value, Typed_ast.TUnique ty)
   | Move source when allow_unique ->
       let value, ty = type_exp ~allow_unique:true tc source enclosing_class in
-      if not (is_unique ty) then
+      if not (contains_owner ty) then
         type_error source "Expected a unique owner to move.";
       (Typed_ast.Move (value, e.loc), ty)
   | Unique _ | Move _ ->
@@ -482,10 +492,15 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
         | None ->
             List.split
               (List.map
-                 (fun element -> type_exp tc element enclosing_class)
+                 (fun element ->
+                   type_exp ~allow_unique tc element enclosing_class)
                  elements)
       in
+      if List.exists stack_owner types then
+        type_error e "A stack array of owners cannot be stored in a tuple.";
       let ty = Typed_ast.TTuple types in
+      if contains_owner ty && not allow_unique then
+        type_error e "Bind the owning tuple before using it.";
       (Typed_ast.Tuple (values, ty), ty)
   | Bool b ->
       check_expected_ty expected TBool e;
@@ -601,7 +616,7 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
         type_call ?expected tc { e with elt = () } f args true enclosing_class
       in
       match ret with
-      | RetVal (TUnique _) when not allow_unique ->
+      | RetVal ty when contains_owner ty && not allow_unique ->
           type_error e
             "Bind the returned owner or transfer it to a Unique parameter or \
              return."
@@ -783,7 +798,8 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
           check_expected_ty expected ty e;
           (Typed_ast.Index (t_iter, t_idx, ty, iter_ty), ty)
       | ty -> type_error e ("Cannot index type " ^ Printer.show_ty ty))
-  | Array _ -> type_array enclosing_class expected tc e
+  | Array _ ->
+      type_array ~owned:false ~allow_unique enclosing_class expected tc e
   | Cast (ec, t) ->
       let te, e_ty = type_exp tc ec enclosing_class in
       let tty = validate_and_convert_ty e tc t in
@@ -956,7 +972,7 @@ and type_object_projection expected tc projection obj field enclosing_class =
   | Typed_ast.TRef (RClass class_id) -> (
       match Tctxt.lookup_field_option class_id field tc with
       | Some (field_ty, is_const) ->
-          if is_unique field_ty && not (owned_receiver typed_obj) then
+          if contains_owner field_ty && not (owned_receiver typed_obj) then
             type_error projection "An owned field requires a unique receiver.";
           check_expected_ty expected field_ty projection;
           {
@@ -1016,7 +1032,10 @@ and type_exp_as (expected : Typed_ast.ty) (tc : Tctxt.t) (e : Ast.exp node)
          ^ Printer.show_ty actual ^ ".")
   in
   match (e.elt, expected) with
-  | (Unique _ | Move _ | Id _ | Proj _), TUnique _ ->
+  | (Unique _ | Move _ | Id _ | Proj _ | Index _), _
+  | Tuple _, TTuple _
+  | Array _, TRef (RArray _)
+    when contains_owner expected ->
       let te, actual =
         type_exp ~allow_unique:true ~expected tc e enclosing_class
       in
@@ -1033,7 +1052,7 @@ and type_exp_as (expected : Typed_ast.ty) (tc : Tctxt.t) (e : Ast.exp node)
             (Typed_ast.Call (typed_callee, typed_args, arg_types, actual))
             actual
       | RetVoid -> type_error e "A void call cannot be used as an expression.")
-  | _, TUnique _ ->
+  | _, ty when contains_owner ty ->
       type_error e
         "Expected a fresh unique allocation, move or call returning Unique."
   | Int n, Typed_ast.TFloat float_ty ->
@@ -1375,15 +1394,27 @@ and type_method_app (proj : exp) (args : exp node list) (from_exp : bool)
       | _ -> Error "Attempting to call method of non-class type.")
   | _ -> Error "Attemping to call method of non-class type."
 
-and type_array (enclosing_class : id option) (expected : Typed_ast.ty option)
-    (tc : Tctxt.t) (en : exp node) : Typed_ast.exp * Typed_ast.ty =
+and type_array ~owned ~allow_unique (enclosing_class : id option)
+    (expected : Typed_ast.ty option) (tc : Tctxt.t) (en : exp node) :
+    Typed_ast.exp * Typed_ast.ty =
+  let array on_heap element length values =
+    if contains_owner element then (
+      check_array_element en element;
+      if not allow_unique then
+        type_error en "Bind the array of owners before using it.";
+      if on_heap && not owned then
+        type_error en "Use unique to allocate a heap array of owners.";
+      if values = [] && length <> 0 then
+        type_error en "Every array owner must be initialized.");
+    let ty = Typed_ast.TRef (RArray (element, length)) in
+    (Typed_ast.Array (values, ty, on_heap), ty)
+  in
   match (en.elt, expected) with
   | Array ([], _), None ->
       type_error en
         "Could not infer type of empty array. Please provide type annotation."
-  | Array ([], on_heap), Some (TRef (RArray (elt_ty, len))) ->
-      let ty_of_array = Typed_ast.TRef (RArray (elt_ty, len)) in
-      (Typed_ast.Array ([], ty_of_array, on_heap), ty_of_array)
+  | Array ([], on_heap), Some (TRef (RArray (element, length))) ->
+      array on_heap element length []
   | Array ([], _), Some other ->
       type_error en
         ("Expected " ^ Printer.show_ty other ^ " but got empty array.")
@@ -1399,7 +1430,7 @@ and type_array (enclosing_class : id option) (expected : Typed_ast.ty option)
       let th, h_ty =
         match exp_ty with
         | Some ety -> type_exp_as ety tc h enclosing_class
-        | None -> type_exp tc h enclosing_class
+        | None -> type_exp ~allow_unique tc h enclosing_class
       in
       let typed_elems =
         List.map
@@ -1418,8 +1449,7 @@ and type_array (enclosing_class : id option) (expected : Typed_ast.ty option)
             ("Array length mismatch. Expected " ^ Int.to_string elen
            ^ " but got " ^ Int.to_string len)
       | _ -> ());
-      let arr_ty = Typed_ast.(TRef (RArray (h_ty, len))) in
-      (Typed_ast.Array (all_elems, arr_ty, on_heap), arr_ty)
+      array on_heap h_ty len all_elems
   | _ -> type_error en "Somehow reached unreachable state."
 
 and create_default_init (stmt_n : stmt node) (tc : Tctxt.t) = function
@@ -1510,7 +1540,10 @@ and type_lambda_scope (tc : Tctxt.t) enclosing_class (scope : exp node list) =
 and type_variable_initializer ?(local = false) stmt_n tc annotation init
     enclosing_class =
   let annotated_type check_gpu_ty ty =
-    let ty = validate_and_convert_ty ~allow_unique:local stmt_n tc ty in
+    let ty =
+      validate_and_convert_ty ~allow_unique:local ~allow_owned_elements:local
+        stmt_n tc ty
+    in
     if in_device_code tc then check_gpu_ty stmt_n ty;
     ty
   in

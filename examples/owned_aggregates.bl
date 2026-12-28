@@ -1,0 +1,21 @@
+class User {
+    let age: i32;
+}
+
+fun total(users: Unique<[Unique<User>; 2]>) => i32 {
+    return users[0].age + users[1].age;
+}
+
+fun main() => i32 {
+    let first = unique User { age = 20 };
+    let pair: (Unique<User>, i32) = (move first, 21);
+    let (user, age) = move pair;
+
+    // This array stays on the stack. Its element is destroyed on scope exit.
+    let local = [unique User { age = age }];
+
+    // The heap array and both of its elements transfer to total.
+    let users = unique [move user, unique User { age = 0 }];
+    users[1] = unique User { age = local[0].age + 1 };
+    return total(move users);
+}

@@ -134,54 +134,78 @@ let is_scalar = function
   | Typed_ast.(TBool | TInt _ | TFloat _) -> true
   | TRef _ | TTuple _ | TUnique _ -> false
 
-let is_unique = function Typed_ast.TUnique _ -> true | _ -> false
+(* A function signature can mention owners without the function value
+   owning them. Only stored tuple and array elements propagate ownership. *)
+let rec contains_owner = function
+  | Typed_ast.TUnique _ -> true
+  | TTuple ts -> List.exists contains_owner ts
+  | TRef (RArray (element, _)) -> contains_owner element
+  | _ -> false
+
+let stack_owner = function
+  | Typed_ast.TRef (RArray (element, _)) -> contains_owner element
+  | _ -> false
+
+let check_array_element node = function
+  | Typed_ast.TUnique (TRef (RArray _)) ->
+      type_error node "Arrays of independently owned arrays are unsupported."
+  | ty when stack_owner ty ->
+      type_error node "An array of owners must stay in a local binding."
+  | _ -> ()
 
 let has_owned_fields fields =
-  List.exists (fun (_, ty, _, _) -> is_unique ty) fields
+  List.exists (fun (_, ty, _, _) -> contains_owner ty) fields
 
 let check_unique_target tc node = function
   | Typed_ast.TRef (RArray (element, _)) ->
-      if not (is_scalar element) then
-        type_error node "Unique arrays require scalar elements."
+      if not (is_scalar element || contains_owner element) then
+        type_error node "Unique arrays require scalar elements or owners."
   | Typed_ast.TRef (RClass name) -> (
       match Tctxt.lookup_class_option name tc with
       | None -> type_error node "Unique requires a concrete class."
       | Some (fields, _) ->
           List.iter
             (fun (field, ty, _, _) ->
-              if not (is_scalar ty || is_unique ty) then
+              if not (is_scalar ty || contains_owner ty) then
                 type_error node
-                  ("Unique objects require scalar or Unique fields. " ^ name
+                  ("Unique objects require scalar or owned fields. " ^ name
                  ^ "." ^ field ^ " is neither."))
             fields)
   | _ ->
-      type_error node
-        "Unique requires a concrete class or a fixed-size scalar array."
+      type_error node "Unique requires a concrete class or a fixed-size array."
 
-let rec typecheck_ty ?(allow_unique = false) (l : 'a Ast.node) (tc : Tctxt.t)
-    (t : Ast.ty) : unit =
+let rec typecheck_ty ?(allow_unique = false) ?(allow_owned_elements = false)
+    (l : 'a Ast.node) (tc : Tctxt.t) (t : Ast.ty) : unit =
   match t with
   | TUnique inner ->
       if not allow_unique then
         type_error l
           "Unique is only supported on host locals, required class fields, \
            parameters and returns.";
-      typecheck_ty l tc inner;
+      (* A unique array provides its own storage regardless of where the
+         handle lives. Only a direct local may use stack storage. *)
+      typecheck_ty ~allow_unique:true ~allow_owned_elements:true l tc inner;
       check_unique_target tc l (Conversions.convert_ty inner)
   | TParam name ->
       type_error name ("Unresolved type parameter " ^ name.elt ^ ".")
   | TTuple ts ->
       Ast.validate_tuple_arity type_error l ts;
-      List.iter (typecheck_ty l tc) ts
+      List.iter (typecheck_ty ~allow_unique l tc) ts
   | TInt _ | TFloat _ | TBool -> ()
-  | TRef r -> typecheck_rty l tc r
+  | TRef r -> typecheck_rty ~allow_unique ~allow_owned_elements l tc r
 
-and typecheck_rty (l : 'a Ast.node) (tc : Tctxt.t) (r : Ast.ref_ty) : unit =
+and typecheck_rty ~allow_unique ~allow_owned_elements (l : 'a Ast.node)
+    (tc : Tctxt.t) (r : Ast.ref_ty) : unit =
   match r with
   | RString -> ()
-  | RArray (t, sz) ->
-      validate_array_length l sz;
-      typecheck_ty l tc t
+  | RArray (element, size) ->
+      validate_array_length l size;
+      typecheck_ty ~allow_unique l tc element;
+      let element = Conversions.convert_ty element in
+      if contains_owner element && not allow_owned_elements then
+        type_error l
+          "Stack arrays of owners are local-only. Use a unique heap array here.";
+      check_array_element l element
   | RClass c ->
       if
         None = Tctxt.lookup_class_option (resolved_class_name c) tc
@@ -227,10 +251,11 @@ let normalize_nominal_ty (tc : Tctxt.t) ty =
         raise Nominal_generics.New_instances);
       ty
 
-let validate_and_convert_ty ?(allow_unique = false) (node : 'a Ast.node)
-    (tc : Tctxt.t) (ty : Ast.ty) : Typed_ast.ty =
+let validate_and_convert_ty ?(allow_unique = false)
+    ?(allow_owned_elements = false) (node : 'a Ast.node) (tc : Tctxt.t)
+    (ty : Ast.ty) : Typed_ast.ty =
   let ty = normalize_nominal_ty tc ty in
-  typecheck_ty ~allow_unique node tc ty;
+  typecheck_ty ~allow_unique ~allow_owned_elements node tc ty;
   resolve_interface_ty tc (Conversions.convert_ty ty)
 
 let validate_and_convert_ret_ty ?(allow_unique = false) (node : 'a Ast.node)

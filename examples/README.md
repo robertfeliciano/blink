@@ -9,6 +9,7 @@
 | [tuples.bl](tuples.bl) | Pairs, triples, tuple types, nested destructuring, copying, and iteration | 42 |
 | [loops.bl](loops.bl) | While, ranges, steps, foreach, nesting, break, and continue | 42 |
 | [arrays.bl](arrays.bl) | Empty arrays, indexing, mutation, matrices, and nested arrays | 19 |
+| [owned_aggregates.bl](owned_aggregates.bl) | Move an owner through a tuple, destructure it, and use stack and heap arrays of owners | 42 |
 | [unique_arrays.bl](unique_arrays.bl) | Fixed-size heap arrays, ownership transfers, iteration, and automatic cleanup | 42 |
 | [annotations.bl](annotations.bl) | C interop and inline functions and methods | 20 |
 | [collections.bl](collections.bl) | Named imports, standard-library generic lists, circular linked storage, and interface inference | 42 |
@@ -61,8 +62,8 @@ operations and ownership rules.
 Tuple annotations follow the complete pattern: `let (value, position):
 (string, i32) = parseToken(text);`. Omit the annotation to infer both types.
 Each tuple contains two or three elements; patterns can nest and `_` discards
-an element. `const` makes every named binding constant. Tuple values copy their
-elements, with references retaining their normal ownership rules. Read elements
+an element. `const` makes every named binding constant. Tuples containing owners
+require a move. Other tuples copy their elements and preserve reference identity. Read elements
 with constant indices such as `pair[0]`; reassign a mutable tuple as a whole.
 Function types keep their existing parameter-list syntax: `(i32, i32) -> i32`
 takes two arguments, while `((i32, i32)) -> i32` takes one tuple argument.

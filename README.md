@@ -6,7 +6,7 @@ Blink is a small, statically typed language that compiles to native code through
 LLVM. It combines type inference, generic functions, classes and interfaces,
 and explicit lambda captures. Each source file is a module, and `@C` declarations
 let you call C functions directly. Use `unique` for automatic cleanup of heap
-objects, their owned fields, and fixed-size scalar arrays. Allocations made
+objects and fixed-size arrays. Tuples and arrays can own their elements. Allocations made
 with `new` still use manual `free`.
 
 ### Unique ownership
@@ -60,10 +60,10 @@ owns after its locals. If only one branch consumes a value, Blink prevents
 reads until reassignment and frees the object on the path that still owns it.
 
 On the host, `Unique<T>` supports classes with scalar or owned fields and
-fixed-size arrays of scalars. Scalars include booleans, integers, and
+fixed-size arrays of scalars or owners. Scalars include booleans, integers, and
 floating-point values. You cannot copy, manually free, or capture an owner.
-Method calls on an owned receiver, owners inside tuples or array elements,
-and ownership transfers through C or CUDA signatures are unsupported.
+Method calls on an owned receiver and ownership transfers through C or CUDA
+signatures are unsupported.
 
 A loop can move an outer owner into a call or a nested local. For example,
 each iteration here returns ownership to `user` before the next one starts.
@@ -158,10 +158,42 @@ without copying elements. A typed empty literal such as
 Write each element before reading it. Use a space before the opening bracket
 in `unique [1]`. The spelling `unique[1]` indexes a variable named `unique`.
 
-Indexing and `for value in array` leave ownership with the binding. During
+For scalar arrays, indexing and `for value in array` leave ownership with the binding. During
 iteration you can update elements, but Blink rejects moves or replacements
 of the array or any parent that owns it. Ordinary array literals and
 `new` arrays cannot be adopted as owners. See [unique arrays](examples/unique_arrays.bl).
+
+### Owned aggregates
+
+A tuple or fixed-size array containing an owner is itself move-only. You can
+construct elements directly or transfer existing owners into the aggregate.
+
+```blink
+let first = unique User { age = 20 };
+let pair: (Unique<User>, i32) = (move first, 22);
+let (user, age) = move pair;
+let users = unique [move user, unique User { age = age }];
+```
+
+Move the entire binding to transfer it. Destructuring distributes ownership
+to the names in the pattern and immediately destroys owners matched by `_`.
+Reading `users[0].age` leaves ownership in place. Copying or moving an
+individual owner out of a tuple or array is an error.
+
+- `Unique<[Unique<User>; 2]>` owns a heap array and both objects. You can
+  transfer it through a function parameter, return value, or owned field.
+- `[Unique<User>; 2]` uses stack storage. Initialize it with an ordinary
+  literal such as `[unique User { age = 20 }, unique User { age = 22 }]`.
+  You can move it between locals in the same function. It cannot escape
+  through a parameter, result, field, capture, or enclosing aggregate.
+
+Initialize every owner. To visit array elements, use indices such as
+`for i in 0..2 { users[i].age += 1; }`. Replacing `users[i]` evaluates the
+index and replacement once, then destroys the old element. Cleanup visits
+elements from last to first and frees only heap storage. Arrays can contain
+owning tuples. Direct arrays of independently owned arrays are unsupported.
+
+See the [owned aggregates example](examples/owned_aggregates.bl).
 
 ### Language examples
 
@@ -203,11 +235,11 @@ index, such as `point[0]`. Tuple elements are read-only; mutable bindings can be
 reassigned as a whole. Each tuple has two or three elements, and tuples can nest.
 `(x)` remains a grouped expression.
 
-Tuples are values copied on assignment, argument passing, and return. Copying a
-tuple preserves the identity of reference elements; it does not copy or free
-their objects. A tuple itself needs no `free`. Tuples compose with arrays,
-classes, interfaces, generics, aliases, and closures. Existing loops over arrays
-of tuples can destructure their current element inside the body. Function types
+Tuples without owners copy on assignment, argument passing, and return.
+Copying preserves the identity of reference elements. Tuples containing
+owners follow the [move rules](#owned-aggregates). A tuple itself needs no `free`. Tuples compose with arrays,
+classes, interfaces, generics, aliases, and closures. Loops over arrays
+of copyable tuples can destructure their current element inside the body. Function types
 retain their argument-list syntax: `(i32, i32) -> i32` takes two arguments, while
 `((i32, i32)) -> i32` takes one tuple argument.
 
