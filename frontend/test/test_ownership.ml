@@ -343,6 +343,77 @@ let test_signature _ =
   | [ T.Ret (Some (Move (OwnerRead ("x", _, _), _))) ] -> ()
   | _ -> assert_failure "the returned owner must leave without a drop"
 
+let test_borrow_rules _ =
+  let prelude =
+    header
+    ^ {|
+class Parent { let child: Unique<User>; let values: Unique<[i32; 1]>; }
+fun age(x: &User) => i32 { return x.age; }
+fun bump(x: &mut User) { x.age += 1; }
+fun both(x: &mut User, y: &User) {}
+fun two(x: &mut User, y: &mut User) {}
+fun set(x: &mut User, n: i32) { x.age = n; }
+fun consumeAfter(x: &User, y: Unique<User>) {}
+fun update(p: &mut Parent, x: &User) { p.child = make(); }
+fun reset(p: &mut Parent) => i32 { p.child = make(); return 1; }
+|}
+  in
+  check_errors
+    (fun source -> prelude ^ source)
+    [
+      ("fun bad(x: &User) { x.age += 1; }", "read-only borrow");
+      ("fun bad(p: &Parent) { p.child = make(); }", "read-only borrow");
+      ("fun bad(p: &Parent) { p.values[0] = 1; }", "read-only borrow");
+      ("fun bad(p: &Parent) { bump(&mut p.child); }", "read-only borrow");
+      ("fun bad(x: &User) { let y = x; }", "cannot be copied");
+      ("fun bad(x: &mut User) { free x; }", "cannot be freed");
+      ("fun bad(x: &User) { let y = move x; }", "unique owner");
+      ( "fun bad(x: &User) { let f = fn[x]() -> i32 { return x.age; }; }",
+        "cannot be captured" );
+      ( "fun bad(x: &User) => &User { return x; }",
+        "only allowed on function parameters" );
+      ("class Bad { let x: &User; }", "only allowed on function parameters");
+      ("fun bad(x: &mut User) { x.escape(); }", "non-class type");
+      ("@C fun bad(x: &User);", "@C signatures");
+      ("fun bad(x: &i32) {}", "concrete class");
+      ( "fun bad(p: Unique<Parent>) { update(&mut p, &p.child); }",
+        "Conflicting access" );
+      ( "fun bad(p: Unique<Parent>) { p.child.age = reset(&mut p); }",
+        "storage is in use" );
+      ( "fun bad(p: Unique<Parent>) { for x in p.values { reset(&mut p); } }",
+        "storage is in use" );
+    ];
+  check_errors
+    (fun body -> prelude ^ local body)
+    [
+      ("let b = &a;", "call argument");
+      ("age(a);", "borrowed argument");
+      ("bump(&a);", "Expected type &mut");
+      ("let x = new User {}; age(&x);", "unique class instance");
+      ("two(&mut a, &mut a);", "Conflicting access");
+      ("both(&mut a, &a);", "Conflicting access");
+      ("set(&mut a, a.age);", "Conflicting access");
+      ("set(&mut a, age(&a));", "Conflicting access");
+      ("consumeAfter(&a, move a);", "Conflicting access");
+      ("take(move a); bump(&mut a);", "Use of moved owner a");
+      ( "let xs = [move a, make()]; let i = 1; two(&mut xs[0], &mut xs[i]);",
+        "Conflicting access" );
+    ];
+  assert_checked
+    (prelude
+   ^ {|
+fun f(p: Unique<Parent>, q: Unique<Parent>) {
+  update(&mut p, &q.child);
+  let xs = [make(), make()];
+  two(&mut xs[0], &mut xs[1]);
+  let t = (make(), make());
+  both(&mut t[0], &t[1]);
+  bump(&mut p.child);
+  let moved = move p;
+}
+|}
+    )
+
 let test_aggregate_rules _ =
   let prelude = header ^ "type Pair = (Unique<User>, i32); " in
   check_errors
@@ -506,6 +577,7 @@ fun f() => i32 { return bad(unique [42]); }
 let suite =
   "unique locals"
   >::: [
+         "function borrows" >:: test_borrow_rules;
          "owned aggregate rules" >:: test_aggregate_rules;
          "conditional tuple cleanup flag" >:: test_tuple_flags;
          "destructor rules" >:: test_destructors;

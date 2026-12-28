@@ -221,6 +221,7 @@ let resolve graph : (program, diagnostic) result =
       in
       let rec ty = function
         | TUnique t -> TUnique (ty t)
+        | TBorrow (k, t) -> TBorrow (k, ty t)
         | TTuple ts -> TTuple (List.map ty ts)
         | TRef (RClass name) -> TRef (RClass (nominal_name name))
         | TRef (RArray (element, size)) -> TRef (RArray (ty element, size))
@@ -274,6 +275,7 @@ let resolve graph : (program, diagnostic) result =
           | Cast (value, target) -> Cast (recurse value, ty target)
           | Unique value -> Unique (recurse value)
           | Move value -> Move (recurse value)
+          | Borrow (k, value) -> Borrow (k, recurse value)
           | ObjInit (name, fields) ->
               ObjInit
                 ( {

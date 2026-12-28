@@ -11,20 +11,19 @@ fun choose(first: bool) => Unique<User> {
     return move b; // The function frees a.
 }
 
-fun birthday(user: Unique<User>) => Unique<User> {
+fun birthday(user: &mut User) {
     user.age += 1;
-    return move user;
 }
 
-fun age(user: Unique<User>) => i32 {
-    return user.age; // The function saves the age, then frees user.
+fun combinedAge(first: Unique<User>, second: &User) => i32 {
+    return first.age + second.age; // Only first is destroyed here.
 }
 
 fun main() => i32 {
     let first: Unique<User> = choose(true);
+    let second = choose(true);
     for i in 0..2 {
-        // Each iteration gives ownership back before the next move.
-        first = birthday(move first);
+        birthday(&mut first); // The borrow ends before the next iteration.
     }
-    return age(move first) + age(unique User { age = 20 });
+    return combinedAge(move first, &second); // main still destroys second.
 }

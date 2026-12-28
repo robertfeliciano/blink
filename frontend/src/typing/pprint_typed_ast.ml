@@ -43,6 +43,7 @@ and show_ret_ty = function
   | RetVal t -> Printf.sprintf "%s" (show_ty t)
 
 and show_ty = function
+  | TBorrow (k, t) -> Ast.borrow_prefix k ^ show_ty t
   | TUnique t -> "Unique<" ^ show_ty t ^ ">"
   | TTuple ts -> "(" ^ String.concat ", " (List.map show_ty ts) ^ ")"
   | TBool -> "TBool"
@@ -109,6 +110,7 @@ let rec show_exp ?(lvl = 0) = function
   | Null t -> Printf.sprintf "Null(%s)" (show_ref_ty t)
   | Str s -> Printf.sprintf "Str(%S)" s
   | OwnerRead (name, _, _) -> name
+  | Borrow (k, value, _) -> Ast.borrow_prefix k ^ show_exp value
   | Move (value, _) -> "move " ^ show_exp value
   | Id (id, t) -> Printf.sprintf "Id(%s, %s)" id (show_ty t)
   | Gpu_builtin builtin ->

@@ -28,6 +28,9 @@ type sint = Ti8 | Ti16 | Ti32 | Ti64 | Ti128 [@@deriving show]
 type uint = Tu8 | Tu16 | Tu32 | Tu64 | Tu128 [@@deriving show]
 type float_ty = Tf32 | Tf64 [@@deriving show]
 type int_ty = TSigned of sint | TUnsigned of uint [@@deriving show]
+type borrow_kind = ReadOnly | Mutable
+
+let borrow_prefix = function ReadOnly -> "&" | Mutable -> "&mut "
 
 type ty =
   | TBool
@@ -36,6 +39,7 @@ type ty =
   | TRef of ref_ty
   | TParam of id node
   | TUnique of ty
+  | TBorrow of borrow_kind * ty
   | TTuple of ty list
 (* | TOpt of ty *)
 
@@ -126,6 +130,7 @@ type exp =
   | ObjInit of ref_ty node * (id node * exp node) list
   | Unique of exp node
   | Move of exp node
+  | Borrow of borrow_kind * exp node
   | Lambda of exp node list * id list * block (* scope, args, body *)
   | TypedLambda of
       exp node list
@@ -310,6 +315,7 @@ let type_mappers ty =
       | Cast (e, t) -> Cast (exp e, ty t)
       | Unique e -> Unique (exp e)
       | Move e -> Move (exp e)
+      | Borrow (kind, e) -> Borrow (kind, exp e)
       | ObjInit (cn, fields) ->
           let cn =
             match ty (TRef cn.elt) with
@@ -394,7 +400,7 @@ let map_cdecl_types ty (cn : cdecl node) =
 
 let rec exists_type_param predicate = function
   | TTuple ts -> List.exists (exists_type_param predicate) ts
-  | TUnique t -> exists_type_param predicate t
+  | TUnique t | TBorrow (_, t) -> exists_type_param predicate t
   | TParam p -> predicate p
   | TRef (RArray (ty, _)) -> exists_type_param predicate ty
   | TRef (RGeneric (_, args)) -> List.exists (exists_type_param predicate) args
@@ -409,6 +415,7 @@ let rec exists_type_param predicate = function
 let rec substitute_type_params lookup = function
   | TTuple ts -> TTuple (List.map (substitute_type_params lookup) ts)
   | TUnique t -> TUnique (substitute_type_params lookup t)
+  | TBorrow (k, t) -> TBorrow (k, substitute_type_params lookup t)
   | TParam p -> lookup p
   | TRef (RGeneric (name, args)) ->
       TRef (RGeneric (name, List.map (substitute_type_params lookup) args))
@@ -425,6 +432,7 @@ let rec substitute_type_params lookup = function
 
 let rec bind_type_params params = function
   | TUnique t -> TUnique (bind_type_params params t)
+  | TBorrow (k, t) -> TBorrow (k, bind_type_params params t)
   | TTuple ts -> TTuple (List.map (bind_type_params params) ts)
   | TRef (RClass cn) as t -> (
       match unqualified_id cn with
@@ -544,6 +552,7 @@ and show_ret_ty ?(lvl = 0) = function
 and show_ty ?(lvl = 0) = function
   | TTuple ts -> "(" ^ String.concat ", " (List.map (show_ty ~lvl) ts) ^ ")"
   | TUnique t -> "Unique<" ^ show_ty ~lvl t ^ ">"
+  | TBorrow (k, t) -> borrow_prefix k ^ show_ty ~lvl t
   | TParam name -> "TParam(" ^ name.elt ^ ")"
   | TBool -> "TBool"
   | TInt it -> Printf.sprintf "TInt(%s)" (show_int_ty it)
@@ -604,6 +613,7 @@ let rec show_exp ?(lvl = 0) = function
       Printf.sprintf "%sProj(%s, %s)" (indent lvl) (show_node show_exp e) i
   | Unique e ->
       Printf.sprintf "%sUnique(%s)" (indent lvl) (show_node show_exp e)
+  | Borrow (k, e) -> borrow_prefix k ^ show_node show_exp e
   | Move e -> Printf.sprintf "%sMove(%s)" (indent lvl) (show_node show_exp e)
   | ObjInit (cn, fields) ->
       let fields_s =

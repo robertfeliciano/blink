@@ -1,33 +1,8 @@
 open Typing.Typed_ast
 open Typing.Type_util
+open Borrowing
 
-exception Error of string
-
-let error loc msg = raise (Error (Typing.Type_util.format_error loc msg))
-
-(* A nested access keeps its named owner live through the final load or
-   store. Array iteration also pins every owner along the path to the array. *)
-let owner_path exp =
-  let rec path fields = function
-    | OwnerRead (name, _, loc) -> Some (name, loc, fields)
-    | Proj (base, field, _, _) -> path (field :: fields) base
-    | TupleProj (base, index, _) -> path (string_of_int index :: fields) base
-    | Index (base, _, _, _) -> path ("[]" :: fields) base
-    | _ -> None
-  in
-  path [] exp
-
-let check_transfer pins loc path =
-  let rec prefix path iterated =
-    match (path, iterated) with
-    | [], _ -> true
-    | x :: xs, y :: ys -> x = y && prefix xs ys
-    | _ -> false
-  in
-  if List.exists (prefix path) pins then
-    error loc
-      ("Cannot move or replace " ^ String.concat "." path
-     ^ " while iterating over it.")
+exception Error = Borrowing.Error
 
 (* Check concrete expressions in evaluation order. In particular, generic
    inference may type an argument several times without consuming it. *)
@@ -70,13 +45,14 @@ let require_live ?(use = `Read) owners name loc =
         ^ ".")
 
 let check_base owners exp =
-  Option.iter
-    (fun (name, loc, _) -> require_live owners name loc)
-    (owner_path exp)
+  match place exp with
+  | Some { path = name :: _; ty; loc } when contains_owner ty ->
+      require_live owners name loc
+  | _ -> ()
 
 let slot owner = Id (owner.name, owner.ty)
 
-let empty owner =
+let null_value owner =
   match owner.ty with
   | TUnique (TRef ref_ty) | TRef ref_ty -> Null ref_ty
   | _ -> assert false
@@ -110,7 +86,7 @@ let edge_updates flags source target =
           flags := Cleanup.Names.add (flag_name owner) !flags;
           Assn (flag owner, Eq, Bool (owner.status = Live), TBool) :: tail
       | Moved _, Maybe _, _ ->
-          Assn (slot owner, Eq, empty owner, owner.ty) :: tail
+          Assn (slot owner, Eq, null_value owner, owner.ty) :: tail
       | _ -> tail)
     source target []
 
@@ -137,7 +113,7 @@ let drops classes owners =
           let live =
             match owner.ty with
             | TTuple _ -> flag owner
-            | _ -> Bop (Neq, value, empty owner, TBool)
+            | _ -> Bop (Neq, value, null_value owner, TBool)
           in
           If (live, [ Cleanup.drop classes owner.ty value ], []) :: tail)
     owners []
@@ -172,24 +148,30 @@ let break_edge edge_updates loop owners =
 
 (* Expression checking returns the rewritten expression alongside the
    outgoing state. Each lambda has its own parameters, exits and loop scope. *)
-let rec evaluate classes pins ?(allow_move = true) ?(receiver = false) owners
+let rec evaluate classes scope ?(allow_move = true) ?(receiver = false) owners
     exp =
-  let eval owners e = evaluate classes pins ~allow_move owners e in
+  let eval owners e = evaluate classes scope ~allow_move owners e in
   let base owners e =
-    evaluate classes pins ~allow_move ~receiver:true owners e
+    evaluate classes scope ~allow_move ~receiver:true owners e
   in
   let many = List.fold_left_map eval in
+  if not receiver then check_read scope exp;
   let check_projection obj ty message =
     if (not receiver) && contains_owner ty then
-      Option.iter (fun (_, loc, _) -> error loc message) (owner_path obj)
+      Option.iter (fun p -> error p.loc message) (place obj)
   in
   match exp with
+  | OwnerRead (_, TBorrow _, loc) ->
+      if not receiver then
+        error loc "A borrowed parameter cannot be copied or stored.";
+      (owners, exp)
+  | Borrow (_, _, loc) -> error loc "A borrow is only valid as a call argument."
   | OwnerRead (name, _, loc) ->
       require_live ~use:(if receiver then `Read else `Copy) owners name loc;
       (owners, exp)
   | Move (OwnerRead (name, _, _), loc) ->
       require_live ~use:`Move owners name loc;
-      check_transfer pins loc [ name ];
+      check_transfer scope loc [ name ];
       if not allow_move then
         error loc
           "Cannot move an owner in a conditional expression or range bound.";
@@ -198,11 +180,13 @@ let rec evaluate classes pins ?(allow_move = true) ?(receiver = false) owners
       error loc "Cannot partially move an owner. Move the entire binding."
   | Call (fn, args, types, ret) ->
       let owners, fn = eval owners fn in
-      let owners, args = many owners args in
+      let owners, args = call_arguments classes scope ~allow_move owners args in
       (owners, Call (fn, args, types, ret))
   | Index (array, index, ty, iter) ->
       let owners, array = base owners array in
-      let owners, index = eval owners index in
+      let owners, index =
+        evaluate classes (protect scope array) ~allow_move owners index
+      in
       check_base owners array;
       check_projection array ty
         "Cannot copy or move an array element out of its owner.";
@@ -253,11 +237,13 @@ let rec evaluate classes pins ?(allow_move = true) ?(receiver = false) owners
       (owners, ObjInit (name, fields))
   | Conditional (cond, yes, no, t) ->
       let owners, cond = eval owners cond in
-      let branch e = snd (evaluate classes pins ~allow_move:false owners e) in
+      let branch e = snd (evaluate classes scope ~allow_move:false owners e) in
       (owners, Conditional (cond, branch yes, branch no, t))
   | Lambda (captures, args, ret, body) ->
       List.iter
         (function
+          | OwnerRead (_, TBorrow _, loc) ->
+              error loc "A borrowed parameter cannot be captured."
           | OwnerRead (name, _, loc) ->
               error loc ("Unique owner " ^ name ^ " cannot be captured.")
           | _ -> ())
@@ -267,15 +253,22 @@ let rec evaluate classes pins ?(allow_move = true) ?(receiver = false) owners
   | Bool _ | Int _ | Float _ | Char _ | Str _ | Id _ | Null _ | Gpu_builtin _ ->
       (owners, exp)
 
+and call_arguments classes scope ~allow_move owners args =
+  Borrowing.arguments
+    (fun scope receiver -> evaluate classes scope ~allow_move ~receiver)
+    scope owners args
+
 and plan ?destructor classes args ret body =
   let drops = drops classes in
   let flags = ref Cleanup.Names.empty in
   let edge_updates = edge_updates flags in
   (* A nested block returns only surviving outer bindings, or None when
      control cannot reach its end. Bindings are newest first. *)
-  let rec block depth loop pins owners body =
-    let eval owners exp = evaluate classes pins owners exp in
-    let receiver owners exp = evaluate classes pins ~receiver:true owners exp in
+  let rec block depth loop scope owners body =
+    let eval owners exp = evaluate classes scope owners exp in
+    let receiver owners exp =
+      evaluate classes scope ~receiver:true owners exp
+    in
     let init owners ((name, ty, storage, fixed) as decl) =
       match storage with
       | Util.Gpu.Initialized e ->
@@ -283,8 +276,8 @@ and plan ?destructor classes args ret body =
           (owners, (name, ty, Util.Gpu.Initialized e, fixed))
       | Block_shared -> (owners, decl)
     in
-    let inner owners b = block (depth + 1) loop pins owners b in
-    let iteration ?test ?(body_pins = pins) entry body =
+    let inner owners b = block (depth + 1) loop scope owners b in
+    let iteration ?test ?(body_scope = scope) entry body =
       (* Replan from the original tree whenever an incoming state widens.
          Only the stable pass contributes statements to the typed program. *)
       let rec solve header exits =
@@ -293,7 +286,7 @@ and plan ?destructor classes args ret body =
           | Some (Bool true) -> (exits, test)
           | Some condition ->
               let after, condition =
-                evaluate classes pins ~allow_move:false header condition
+                evaluate classes scope ~allow_move:false header condition
               in
               (Some (incoming exits after), Some condition)
           | None -> (Some (incoming exits header), None)
@@ -307,7 +300,7 @@ and plan ?destructor classes args ret body =
           }
         in
         let planned, fallthrough =
-          block (depth + 1) (Some flow) body_pins header body
+          block (depth + 1) (Some flow) body_scope header body
         in
         let tail =
           match fallthrough with
@@ -367,7 +360,7 @@ and plan ?destructor classes args ret body =
                 rest
           | Destructure [] -> invalid_arg "Missing destructuring initializer"
           | Assn ((OwnerRead (name, _, loc) as lhs), Eq, rhs, ty) -> (
-              check_transfer pins loc [ name ];
+              check_transfer scope loc [ name ];
               (match rhs with
               | Move (OwnerRead (src, _, _), loc) when src = name ->
                   error loc ("Cannot move owner " ^ name ^ " into itself.")
@@ -384,13 +377,14 @@ and plan ?destructor classes args ret body =
                     (Assn (lhs, Eq, value, ty)))
           | Assn (lhs, op, rhs, ty) ->
               let owners, lhs = receiver owners lhs in
-              let after, rhs = eval owners rhs in
+              let target = place lhs in
+              Option.iter check_write target;
+              let after, rhs =
+                evaluate classes (protect scope lhs) owners rhs
+              in
               check_base after lhs;
               if contains_owner ty then (
-                Option.iter
-                  (fun (name, loc, fields) ->
-                    check_transfer pins loc (name :: fields))
-                  (owner_path lhs);
+                Option.iter (fun p -> check_transfer scope p.loc p.path) target;
                 let setup, dest =
                   match lhs with
                   | Proj (base, field, cname, _) ->
@@ -413,7 +407,9 @@ and plan ?destructor classes args ret body =
               else next after (Assn (lhs, op, rhs, ty))
           | SCall (fn, args, types, ret) ->
               let owners, fn = eval owners fn in
-              let owners, args = List.fold_left_map eval owners args in
+              let owners, args =
+                call_arguments classes scope ~allow_move:true owners args
+              in
               let call =
                 match ret with
                 | RetVal ty when contains_owner ty ->
@@ -500,12 +496,8 @@ and plan ?destructor classes args ret body =
               next ~before after (For (i, start, finish, incl, step, ty, body))
           | ForEach (i, values, ty, b) ->
               let entry, values = receiver owners values in
-              let body_pins =
-                match owner_path values with
-                | Some (name, _, fields) -> (name :: fields) :: pins
-                | None -> pins
-              in
-              let setup, after, _, body = iteration ~body_pins entry b in
+              let body_scope = iterate scope values in
+              let setup, after, _, body = iteration ~body_scope entry b in
               let before, values =
                 if setup = [] && entry = owners then ([], values)
                 else
@@ -525,7 +517,8 @@ and plan ?destructor classes args ret body =
         bind ~status:Destroying 0 [] (TUnique (TRef (RClass cname)), "this")
   in
   let body =
-    fst (block 0 None [] (List.fold_left (bind 0) initial args) body)
+    fst
+      (block 0 None Borrowing.empty (List.fold_left (bind 0) initial args) body)
   in
   Cleanup.Names.fold
     (fun name body ->

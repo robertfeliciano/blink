@@ -110,6 +110,8 @@ let validate_c_signature node annotations typed_args typed_ret =
     let has predicate =
       in_signature predicate (List.map fst typed_args) typed_ret
     in
+    if has is_borrow then
+      type_error node "Borrows are not supported in @C signatures.";
     if has (function TUnique _ -> true | _ -> false) then
       type_error node "Unique ownership is not supported in @C signatures.";
     if has (function TTuple _ -> true | _ -> false) then
@@ -127,9 +129,9 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
   validate_c_signature fn annotations args' frtyp';
   if
     enclosing_class = None && fname = "main"
-    && (List.exists (fun (ty, _) -> contains_owner ty) args'
+    && (List.exists (fun (ty, _) -> tracked_binding ty) args'
        || match frtyp' with RetVal ty -> contains_owner ty | RetVoid -> false)
-  then type_error fn "main cannot receive or return a unique owner.";
+  then type_error fn "main cannot receive or return an owner or borrow.";
   let execution_space =
     match enclosing_class with
     | Some _ -> Gpu.Host
@@ -850,7 +852,7 @@ let create_generic_ctxt nominals tc fns pns =
     | TTuple ts ->
         Ast.validate_tuple_arity type_error node ts;
         List.iter (validate_ty node) ts
-    | TUnique t -> validate_ty node t
+    | TUnique t | TBorrow (_, t) -> validate_ty node t
     | TParam _ -> ()
     | TRef (RGeneric (name, args)) ->
         ignore (Nominal_generics.template nominals name args);

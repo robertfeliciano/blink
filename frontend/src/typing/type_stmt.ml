@@ -28,7 +28,8 @@ let check_gpu_scalar node ty =
 
 let is_gpu_storage_scalar = function
   | Typed_ast.(
-      TInt (TSigned Ti128 | TUnsigned Tu128) | TRef _ | TTuple _ | TUnique _) ->
+      ( TInt (TSigned Ti128 | TUnsigned Tu128)
+      | TRef _ | TTuple _ | TUnique _ | TBorrow _ )) ->
       false
   | TBool | TInt _ | TFloat _ -> true
 
@@ -182,14 +183,14 @@ let validate_assignment_operator stmt_n op lhs_ty =
 
 let bind_parameter node tc name ty =
   (match (ty, Tctxt.lookup_local_option name tc) with
-  | ty, Some (prior, _) when contains_owner ty || contains_owner prior ->
+  | ty, Some (prior, _) when tracked_binding ty || tracked_binding prior ->
       type_error node ("Duplicate owner parameter " ^ name ^ ".")
   | _ -> ());
-  Tctxt.add_local tc name (ty, false)
+  Tctxt.add_local tc name (ty, is_borrow ty)
 
 (* Keep the source range on each use of an owner for the ownership pass. *)
 let typed_id loc name ty =
-  if contains_owner ty then Typed_ast.OwnerRead (name, ty, loc)
+  if tracked_binding ty then Typed_ast.OwnerRead (name, ty, loc)
   else Typed_ast.Id (name, ty)
 
 let owned_receiver = function
@@ -201,7 +202,7 @@ let owned_receiver = function
 let bind_iterator tc name ty =
   if
     Option.fold ~none:false
-      ~some:(fun (ty, _) -> contains_owner ty)
+      ~some:(fun (ty, _) -> tracked_binding ty)
       (Tctxt.lookup_local_option name.elt tc)
   then
     type_error name
@@ -396,6 +397,7 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         let te, ety = type_exp tc en enclosing_class in
         match ety with
         | Typed_ast.TRef _ | TUnique _ -> te
+        | TBorrow _ -> type_error en "A borrowed parameter cannot be freed."
         (* Other values live on the stack and are not suited for deletion. *)
         | _ -> type_error en "Expected reference type for freeing!"
       in
@@ -467,6 +469,7 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
       if not (contains_owner ty) then
         type_error source "Expected a unique owner to move.";
       (Typed_ast.Move (value, e.loc), ty)
+  | Borrow _ -> type_error e "A borrow is only valid as a call argument."
   | Unique _ | Move _ ->
       type_error e
         "A unique value requires an owning local, field, parameter or return \
@@ -847,11 +850,7 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
       | None -> type_error e "Must specify variable type for untyped lambda.")
   | TypedLambda (scope, args, rhs_ret, body) -> (
       let tc', t_scope = type_lambda_scope tc enclosing_class scope in
-      let rhs_args =
-        List.map
-          (fun (i, t) -> (i, validate_and_convert_ty ~allow_unique:true e tc t))
-          args
-      in
+      let rhs_args = List.map (fun (i, t) -> (i, parameter_ty e tc t)) args in
       let rhs_ret =
         validate_and_convert_ret_ty ~allow_unique:true e tc rhs_ret
       in
@@ -964,7 +963,8 @@ and type_projection (expected : Typed_ast.ty option) (tc : Tctxt.t)
 (* Unwrap ownership only while following a projection or indexing a receiver. *)
 and type_receiver tc obj enclosing_class =
   let value, ty = type_exp tc obj enclosing_class in
-  (value, match ty with TUnique target -> target | _ -> ty)
+  ( value,
+    match ty with TUnique target | TBorrow (_, target) -> target | _ -> ty )
 
 and type_object_projection expected tc projection obj field enclosing_class =
   let typed_obj, obj_ty = type_receiver tc obj enclosing_class in
@@ -1080,7 +1080,7 @@ and request_generic tc node fn bindings : Generics.instance =
   try
     Generics.request
       ~implements:(fun c i -> Tctxt.implements c i tc)
-      ~convert_ty:(validate_and_convert_ty ~allow_unique:true node tc)
+      ~convert_ty:(parameter_ty node tc)
       ~convert_ret_ty:(validate_and_convert_ret_ty ~allow_unique:true node tc)
       state node fn bindings
   with Generics.CannotInfer (_, message) ->
@@ -1241,6 +1241,8 @@ and type_generic_app expected tc node (fn : Ast.fdecl Ast.node) args from_exp
   in
   let rec infer_actual en =
     match en.elt with
+    | Borrow (kind, source) ->
+        snd (type_borrow tc enclosing_class en kind source)
     | Array (es, _) -> (
         match List.find_opt (fun e -> not (needs_context e)) es with
         | Some e ->
@@ -1280,15 +1282,12 @@ and type_generic_app expected tc node (fn : Ast.fdecl Ast.node) args from_exp
             try
               let expected_ty =
                 if Generics.unresolved !bindings ty then None
-                else
-                  Some
-                    (validate_and_convert_ty ~allow_unique:true en tc
-                       (Generics.subst_ty !bindings ty))
+                else Some (parameter_ty en tc (Generics.subst_ty !bindings ty))
               in
               let actual =
                 match expected_ty with
                 | Some ty when default ->
-                    type_exp_as ty tc en enclosing_class |> snd
+                    type_argument tc enclosing_class ty en |> snd
                 | _ -> infer_actual en
               in
               Some actual
@@ -1325,6 +1324,29 @@ and type_generic_app expected tc node (fn : Ast.fdecl Ast.node) args from_exp
         ret )
   | Error message -> type_error node message
 
+and type_borrow tc enclosing_class arg kind source =
+  let value, ty = type_exp tc source enclosing_class in
+  let target =
+    match ty with
+    | Typed_ast.TUnique (TRef (RClass _) as t) | TBorrow (_, t) -> t
+    | _ ->
+        type_error source
+          "Borrow a unique class instance or a borrowed parameter."
+  in
+  (Typed_ast.Borrow (kind, value, arg.loc), Typed_ast.TBorrow (kind, target))
+
+and type_argument tc enclosing_class expected arg =
+  match (expected, arg.elt) with
+  | Typed_ast.TBorrow _, Borrow (kind, source) ->
+      let value, ty = type_borrow tc enclosing_class arg kind source in
+      check_expected_ty (Some expected) ty arg;
+      (value, ty)
+  | TBorrow (kind, _), _ ->
+      type_error arg
+        ("Expected a borrowed argument. Use " ^ Ast.borrow_prefix kind
+       ^ "object.")
+  | _ -> type_exp_as expected tc arg enclosing_class
+
 and type_func_app (args : exp node list) (ftyp : Typed_ast.ty) (from_exp : bool)
     (tc : Tctxt.t) (enclosing_class : id option) :
     (Typed_ast.ty list * Typed_ast.exp list * Typed_ast.ret_ty, string) result =
@@ -1344,7 +1366,7 @@ and type_func_app (args : exp node list) (ftyp : Typed_ast.ty) (from_exp : bool)
           map2_exact
             (fun expected_ty arg ->
               let typed_arg, _ =
-                type_exp_as expected_ty tc arg enclosing_class
+                type_argument tc enclosing_class expected_ty arg
               in
               typed_arg)
             parameter_types args
@@ -1453,6 +1475,8 @@ and type_array ~owned ~allow_unique (enclosing_class : id option)
   | _ -> type_error en "Somehow reached unreachable state."
 
 and create_default_init (stmt_n : stmt node) (tc : Tctxt.t) = function
+  | Typed_ast.TBorrow _ ->
+      type_error stmt_n "Borrowed values cannot be default initialized."
   | Typed_ast.TUnique _ ->
       type_error stmt_n "A Unique binding requires an initializer."
   | Typed_ast.TTuple ts as ty ->

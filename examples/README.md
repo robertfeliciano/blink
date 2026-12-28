@@ -17,7 +17,7 @@
 | [classes/unique.bl](classes/unique.bl) | Owner reassignment, reinitialization after a move, and automatic cleanup | 42 |
 | [classes/unique_fields.bl](classes/unique_fields.bl) | Nested owned fields, replacement, and recursive cleanup | 42 |
 | [classes/destructor.bl](classes/destructor.bl) | A destructor releases reservations on replacement and scope exit | 42 |
-| [classes/unique_transfer.bl](classes/unique_transfer.bl) | Owning parameters, conditional returns, and repeated moves in a loop | 42 |
+| [classes/unique_transfer.bl](classes/unique_transfer.bl) | Borrowed and owning parameters, conditional returns, and caller cleanup | 42 |
 | [classes/arrays.bl](classes/arrays.bl) | Array fields and arrays of objects | 7 |
 | [classes/nested.bl](classes/nested.bl) | Nested objects and default field initializers | 44 |
 

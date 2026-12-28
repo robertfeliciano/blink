@@ -64,6 +64,29 @@ let invalid_programs =
 let test_valid_program source _ = ignore (parse_exn source)
 let test_invalid_program source _ = assert_parse_error source
 
+let test_borrow_prefix _ =
+  let functions, _, _, _ =
+    partition_declarations
+      (parse_exn "fun f(a: &User, b: &mut User) { g(&a, &mut b, x & mut); }")
+  in
+  let fn = (List.hd functions).elt in
+  let args =
+    match fn.body with
+    | [ { elt = SCall (_, args); _ } ] -> args
+    | _ -> assert_failure "Expected a call"
+  in
+  match (fn.args, args) with
+  | ( [ (TBorrow (ReadOnly, _), "a"); (TBorrow (Mutable, _), "b") ],
+      [
+        { elt = Borrow (ReadOnly, _); _ };
+        { elt = Borrow (Mutable, _); loc };
+        { elt = Bop (BAnd, _, { elt = Id "mut"; _ }); _ };
+      ] ) ->
+      assert_equal ("", (1, 39), (1, 45)) loc
+  | _ ->
+      assert_failure
+        "Borrow prefixes must preserve bitwise & and contextual mut"
+
 let test_char_literals _ =
   let prefix = "const letter': char = " in
   let start = String.length prefix + 1 in
@@ -503,6 +526,7 @@ let suite =
   >::: [
          "valid programs" >::: valid_tests;
          "invalid programs" >::: invalid_tests;
+         "borrow prefixes and bitwise and" >:: test_borrow_prefix;
          "character literals and source ranges" >:: test_char_literals;
          "invalid character literals" >:: test_invalid_char_literals;
          "shared declaration and source ranges" >:: test_shared_declaration;

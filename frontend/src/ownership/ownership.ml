@@ -4,7 +4,7 @@ let check_program
     (Prog (level, functions, classes, protos, globals, interfaces)) =
   let cleanup = Cleanup.collect classes in
   (* Field defaults and annotation arguments can contain lambda bodies. *)
-  let expression e = snd (Analysis.evaluate cleanup [] [] e) in
+  let expression e = snd (Analysis.evaluate cleanup Borrowing.empty [] e) in
   let annotations =
     List.map (fun (name, args) -> (name, Option.map (List.map expression) args))
   in

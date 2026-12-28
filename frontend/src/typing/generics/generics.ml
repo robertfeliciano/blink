@@ -61,7 +61,7 @@ let check_tuple_arity node args actual = check_arity node "Tuple" args actual
 let rec match_ty ~convert_ty ~nominals ~implementations ?(fill = false) node
     bindings ty actual =
   match (ty, actual) with
-  | TUnique t, T.TUnique actual ->
+  | TBorrow (_, t), T.TBorrow (_, actual) | TUnique t, T.TUnique actual ->
       match_ty ~convert_ty ~nominals ~implementations ~fill node bindings t
         actual
   | TTuple ts, T.TTuple actual ->
@@ -142,7 +142,7 @@ let match_patterns ~nominals ~implementations ~convert_ty node bindings ty
         (convert_ty (subst_ty !callback_bindings callback_ty))
     else
       match (ty, callback_ty) with
-      | TUnique t, TUnique u -> match_pair t u
+      | TBorrow (_, t), TBorrow (_, u) | TUnique t, TUnique u -> match_pair t u
       | TTuple ts, TTuple us ->
           check_tuple_arity node ts us;
           List.iter2 match_pair ts us
@@ -237,6 +237,7 @@ let prototype_matches (pn : proto node) (fn : fdecl node) =
   let canonical params =
     let rec ty = function
       | TUnique t -> TUnique (ty t)
+      | TBorrow (k, t) -> TBorrow (k, ty t)
       | TTuple ts -> TTuple (List.map ty ts)
       | TParam p ->
           let rec index n = function

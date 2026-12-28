@@ -1090,6 +1090,48 @@ fun main() => i32 {
 let unique_fixtures =
   [
     {
+      name = "borrowed-parameters";
+      source =
+        {|let drops = 0;
+class User {
+    let age: i32;
+    fun drop() { drops += 1; }
+}
+class Family {
+    let a: Unique<User>;
+    let b: Unique<User>;
+}
+fun age(u: &User) => i32 { return u.age; }
+fun birthday(u: &mut User) { u.age += 1; }
+fun forward(u: &mut User) => i32 {
+    birthday(&mut u);
+    return age(&u);
+}
+fun sum(a: &User, b: &User) => i32 { return a.age + b.age; }
+fun inspect<T>(x: &T) {}
+fun update(a: &mut User, b: &User) { a.age += b.age; }
+fun change(f: &mut Family) {
+    update(&mut f.a, &f.b);
+    f.b = unique User { age = age(&f.a) };
+}
+fun run() => i32 {
+    let u = unique User { age = 18 };
+    inspect(&u);
+    birthday(&mut u);
+    if forward(&mut u) != 20 or drops != 0 { return 1; }
+    let f = unique Family { a = move u, b = unique User { age = 1 } };
+    change(&mut f);
+    if drops != 1 { return 2; }
+    return sum(&f.a, &f.a);
+}
+fun main() => i32 {
+    let result = run();
+    if drops != 3 { return 3; }
+    return result;
+}|};
+      expected_exit = 42;
+    };
+    {
       name = "unique-function-values";
       source =
         {|class User { let age = 40; }

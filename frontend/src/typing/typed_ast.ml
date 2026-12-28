@@ -10,6 +10,7 @@ type ty =
   | TFloat of float_ty
   | TRef of ref_ty
   | TUnique of ty
+  | TBorrow of Ast.borrow_kind * ty
   | TTuple of ty list
 
 and ref_ty =
@@ -78,6 +79,7 @@ type exp =
   | Id of id * ty
   | OwnerRead of id * ty * Util.Range.t
   | Move of exp * Util.Range.t
+  | Borrow of Ast.borrow_kind * exp * Util.Range.t
   | Gpu_builtin of Util.Gpu.builtin
   | Call of exp * exp list * ty list * ty
   | Bop of binop * exp * exp * ty

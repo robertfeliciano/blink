@@ -132,7 +132,7 @@ let validate_array_length node size =
 
 let is_scalar = function
   | Typed_ast.(TBool | TInt _ | TFloat _) -> true
-  | TRef _ | TTuple _ | TUnique _ -> false
+  | TRef _ | TTuple _ | TUnique _ | TBorrow _ -> false
 
 (* A function signature can mention owners without the function value
    owning them. Only stored tuple and array elements propagate ownership. *)
@@ -141,6 +141,9 @@ let rec contains_owner = function
   | TTuple ts -> List.exists contains_owner ts
   | TRef (RArray (element, _)) -> contains_owner element
   | _ -> false
+
+let is_borrow = function Typed_ast.TBorrow _ -> true | _ -> false
+let tracked_binding ty = contains_owner ty || is_borrow ty
 
 let stack_owner = function
   | Typed_ast.TRef (RArray (element, _)) -> contains_owner element
@@ -177,6 +180,7 @@ let check_unique_target tc node = function
 let rec typecheck_ty ?(allow_unique = false) ?(allow_owned_elements = false)
     (l : 'a Ast.node) (tc : Tctxt.t) (t : Ast.ty) : unit =
   match t with
+  | TBorrow _ -> type_error l "Borrows are only allowed on function parameters."
   | TUnique inner ->
       if not allow_unique then
         type_error l
@@ -212,9 +216,19 @@ and typecheck_rty ~allow_unique ~allow_owned_elements (l : 'a Ast.node)
         && None = Tctxt.lookup_interface_option (resolved_class_name c) tc
       then type_error c "class undefined"
   | RFun (tl, rt) ->
-      List.iter (typecheck_ty ~allow_unique:true l tc) tl;
+      List.iter (typecheck_parameter l tc) tl;
       typecheck_ret_ty l tc rt
   | RGeneric _ -> type_error l "Generic class types are not supported."
+
+and typecheck_parameter node tc = function
+  | TBorrow (_, target) -> (
+      typecheck_ty node tc target;
+      match Conversions.convert_ty target with
+      | Typed_ast.TRef (RClass name)
+        when Option.is_some (Tctxt.lookup_class_option name tc) ->
+          ()
+      | _ -> type_error node "A borrow requires a concrete class parameter.")
+  | ty -> typecheck_ty ~allow_unique:true node tc ty
 
 and typecheck_ret_ty (l : 'a Ast.node) (tc : Tctxt.t) (rt : Ast.ret_ty) : unit =
   match rt with
@@ -265,14 +279,16 @@ let validate_and_convert_ret_ty ?(allow_unique = false) (node : 'a Ast.node)
   | RetVal ty ->
       Typed_ast.RetVal (validate_and_convert_ty ~allow_unique node tc ty)
 
+let parameter_ty node tc ty =
+  let ty = normalize_nominal_ty tc ty in
+  typecheck_parameter node tc ty;
+  resolve_interface_ty tc (Conversions.convert_ty ty)
+
 let validate_and_convert_signature (node : 'a Ast.node) (tc : Tctxt.t)
     (args : (Ast.ty * id) list) (ret_ty : Ast.ret_ty) :
     (Typed_ast.ty * id) list * Typed_ast.ret_ty =
   let typed_args =
-    List.map
-      (fun (ty, id) ->
-        (validate_and_convert_ty ~allow_unique:true node tc ty, id))
-      args
+    List.map (fun (ty, id) -> (parameter_ty node tc ty, id)) args
   in
   (typed_args, validate_and_convert_ret_ty ~allow_unique:true node tc ret_ty)
 
@@ -373,6 +389,7 @@ let is_integer (t : Typed_ast.ty) : bool =
 
 let rec equal_ty (t1 : Typed_ast.ty) (t2 : Typed_ast.ty) : bool =
   match (t1, t2) with
+  | TBorrow (k, a), TBorrow (l, b) -> k = l && equal_ty a b
   | TUnique a, TUnique b -> equal_ty a b
   | TTuple ts, TTuple us -> lists_equal_exact equal_ty ts us
   | TBool, TBool -> true
@@ -570,5 +587,6 @@ let is_const en =
   | TypedLambda _ ->
       true
   | Id _ | Call _ | Launch _ | Bop _ | Uop _ | Index _ | Cast _ | Proj _
-  | ObjInit _ | Unique _ | Move _ | Null | Lambda _ | Conditional _ ->
+  | ObjInit _ | Unique _ | Move _ | Borrow _ | Null | Lambda _ | Conditional _
+    ->
       false

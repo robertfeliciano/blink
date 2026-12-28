@@ -54,6 +54,15 @@ fun choose(flag: bool) => Unique<User> {
    `backend/{include,src}/bridge/`. Emit planned cleanup before LLVM terminators
    in `backend/src/codegen/`. Keep ownership decisions in the frontend.
 
+## Call-scoped borrowing
+
+Host function parameters support `&T` and `&mut T` for concrete classes.
+The caller keeps ownership. A borrow covers the remaining argument
+evaluations and the call, including nested calls. Shared reads can overlap.
+A mutable borrow excludes overlapping accesses. The ownership pass checks
+these paths before lowering borrows to the existing class pointer.
+Borrowed references cannot escape through storage, results, or captures.
+
 ## Next — extend the same rules in order
 
 1. **Fields and destructors.** Required owned fields
@@ -92,9 +101,8 @@ fun choose(flag: bool) => Unique<User> {
 
 ## Eventually — stronger guarantees
 
-- Consider read-only, `mut` and `move` parameter modes. Start with non-escaping
-  access and prevent owner invalidation during calls. Revisit general borrow
-  checking, lifetime inference and partial moves separately.
+- Consider implicit method receivers separately from explicit function
+  borrows. Revisit general lifetime inference and partial moves separately.
 - Explore linear handles for resources requiring explicit completion,
   `defer` for scoped actions and contracts or refinement types for bounds
   and collection invariants. Define C and CUDA ownership contracts before

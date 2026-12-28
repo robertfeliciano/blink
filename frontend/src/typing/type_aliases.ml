@@ -35,6 +35,7 @@ let expand (Prog (directives, declarations)) =
   let complete = Hashtbl.create (Hashtbl.length aliases) in
   let rec ty stack = function
     | TUnique t -> TUnique (ty stack t)
+    | TBorrow (k, t) -> TBorrow (k, ty stack t)
     | TTuple ts -> TTuple (List.map (ty stack) ts)
     | TRef (RClass name) as t -> (
         match Hashtbl.find_opt aliases (show_qualified_name name) with

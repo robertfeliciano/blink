@@ -83,8 +83,42 @@ function and does not affect other iterations. A `while` condition can
 consume an owner even when the body never runs. Moves in the upper bound
 of a range and in the arms of a conditional expression remain unsupported.
 
-See [local moves](examples/classes/unique.bl) and
-[transfers across calls](examples/classes/unique_transfer.bl).
+See [local moves](examples/classes/unique.bl).
+
+### Borrowed function parameters
+
+Use `&User` for read-only access or `&mut User` to let a function update a
+unique instance. The caller keeps ownership throughout the call.
+
+```blink
+class User { let age: i32; }
+
+fun age(user: &User) => i32 { return user.age; }
+fun birthday(user: &mut User) { user.age += 1; }
+
+fun main() => i32 {
+    let user = unique User { age = 40 };
+    birthday(&mut user);
+    birthday(&mut user);
+    return age(&user); // The caller still owns user and destroys it here.
+}
+```
+
+Each borrow lasts from argument evaluation until the call returns.
+Multiple readers may share an object. A mutable borrow needs exclusive
+access, including while later arguments are evaluated. For example,
+`update(&mut parent, &parent.child)` is rejected because the function
+could replace the child while the second argument still refers to it.
+Distinct owned fields and different literal array indices can be borrowed
+separately. Blink treats a dynamic index as potentially overlapping any
+element of that array.
+
+A function can pass a parameter on with `&user` or, for a mutable parameter,
+`&mut user`. It cannot store, return, capture, free, or move the borrow.
+Borrowing applies to concrete class instances owned by `Unique`, including
+objects in fields, tuples, and arrays. Whole arrays, unmanaged `new`
+allocations, and implicit method receivers are outside this feature.
+See [borrowing and transferring ownership](examples/classes/unique_transfer.bl).
 
 ### Owned class fields
 

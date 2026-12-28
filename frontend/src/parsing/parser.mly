@@ -71,7 +71,7 @@ let loc (startpos:Lexing.position) (endpos:Lexing.position) (elt:'a) : 'a node =
 %token NOT       /* not */
 %token LET       /* let */
 %token NEW       /* new */
-%token UNIQUE MOVE
+%token UNIQUE MOVE MUT
 %token CONST     /* const */
 %token SHARED    /* shared */
 %token TYPE      /* type */
@@ -314,7 +314,12 @@ arg_list:
    Types
    ----------------------- *)
 
+borrow_prefix:
+  | AMP { ReadOnly }
+  | AMP MUT { Mutable }
+
 ty:
+  | kind=borrow_prefix t=ty { TBorrow (kind, t) }
   | ti=int_ty { TInt ti }
   | r=ref_ty {
       match r with
@@ -443,6 +448,8 @@ expression(op):
       { u }
 
 unary:
+  | kind=borrow_prefix source=lhs
+      { loc $startpos $endpos (Borrow (kind, source)) }
   | MOVE source=lhs
       { loc $startpos $endpos (Move source) }
   | u=uop e=unary
