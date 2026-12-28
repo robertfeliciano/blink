@@ -12,7 +12,8 @@ Character literals use single quotes, as in `'A'`, `'\n'`, and `'\xff'`.
 255 and compare with integers using Blink's usual numeric promotion, so
 `'A' == 65` is true. A literal contains one printable ASCII character or one
 escape. The supported escapes are `\n`, `\r`, `\t`, `\\`, `\'`, `\"`, `\0`,
-and `\xHH`, where `HH` is exactly two hexadecimal digits.
+and `\xHH`, where `HH` is exactly two hexadecimal digits. See
+[the runnable character example](examples/chars.bl).
 
 Top-level type aliases give existing types readable names:
 `type Callback = (i32) -> i32;`, `type Counts = [i32; 4];`, and

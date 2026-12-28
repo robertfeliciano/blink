@@ -1,0 +1,15 @@
+@C fun putchar(value: i32) => i32;
+
+fun uppercase(letter: char) => char {
+    if letter >= 'a' and letter <= 'z' {
+        return letter - ('a' - 'A');
+    }
+    return letter;
+}
+
+fun main() => i32 {
+    for letter in ['b', 'l', 'i', 'n', 'k', '!', '\n'] {
+        if putchar(uppercase(letter)) < 0 { return 1; }
+    }
+    return 0;
+}

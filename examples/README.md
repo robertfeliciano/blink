@@ -3,6 +3,7 @@
 | File | Topic | Exit code |
 | --- | --- | --- |
 | [basics.bl](basics.bl) | Types, inference, casts, operators, conditionals, and ternaries | 42 |
+| [chars.bl](chars.bl) | Character literals, ASCII case conversion, and output with `putchar` | 0 |
 | [functions.bl](functions.bl) | Parameters, nested calls, and recursion | 42 |
 | [type_aliases.bl](type_aliases.bl) | Transparent aliases for scalars, callbacks, arrays, and generic classes | 42 |
 | [tuples.bl](tuples.bl) | Pairs, triples, tuple types, nested destructuring, copying, and iteration | 42 |
@@ -25,13 +26,15 @@
   [fields.bl](interfaces/fields.bl) demonstrates interface field access and
   [generic.bl](interfaces/generic.bl) demonstrates generic contracts and inference (exit `42`).
 
-Run from the repository root. Programs return their result as the process exit code:
+Run examples from the repository root:
 
 ```sh
 ./compile -O0 examples/loops.bl
 ./new_output.o
 echo $?
 ```
+
+The character example prints `BLINK!` followed by a newline.
 
 The module example also needs the standard library root:
 
