@@ -7,6 +7,14 @@ LLVM. It combines type inference, generic functions, classes and interfaces,
 and explicit lambda captures. Each source file is a module, and `@C` declarations
 let you call C functions directly. Memory management is explicit with `free`.
 
+Character literals use single quotes, as in `'A'`, `'\n'`, and `'\xff'`.
+`char` is another spelling for `u8`. Character literals have values from 0 to
+255 and compare with integers using Blink's usual numeric promotion, so
+`'A' == 65` is true. A literal contains one printable ASCII character or one
+escape. The supported escapes are `\n`, `\r`, `\t`, `\\`, `\'`, `\"`, `\0`,
+and `\xHH`, where `HH` is exactly two hexadecimal digits. See
+[the runnable character example](examples/chars.bl).
+
 Top-level type aliases give existing types readable names:
 `type Callback = (i32) -> i32;`, `type Counts = [i32; 4];`, and
 `type IntList = LinkedList<i32>;` (after importing `LinkedList`). Aliases are
@@ -45,9 +53,13 @@ of tuples can destructure their current element inside the body. Function types
 retain their argument-list syntax: `(i32, i32) -> i32` takes two arguments, while
 `((i32, i32)) -> i32` takes one tuple argument.
 
-Tuple equality and ordering, tuple globals, tuples in C ABI signatures,
-destructuring assignment, and destructuring directly in a loop header are not
-supported. See [the tuple example](examples/tuples.bl).
+Module-level declarations such as `const point = (10, 20);` support tuples
+of booleans, numbers, strings, and nested tuples of those types. Their
+initializers follow the usual compile-time rules for globals.
+
+Tuple equality and ordering, tuples in C ABI signatures, destructuring
+assignment, and destructuring directly in a loop header are unsupported. See
+[the tuple example](examples/tuples.bl).
 
 ```blink
 import println from std.io;

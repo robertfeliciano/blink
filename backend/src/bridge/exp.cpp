@@ -119,6 +119,13 @@ static std::vector<std::shared_ptr<Stmt>> convert_conditional_block(value v) {
     return out;
 }
 
+static EInt make_int_literal(IntTy int_ty) {
+    Ty ty;
+    ty.tag    = TyTag::TInt;
+    ty.int_ty = std::make_unique<IntTy>(int_ty);
+    return EInt{.int_ty = std::make_unique<IntTy>(int_ty), .u = 0, .ty = std::move(ty)};
+}
+
 Exp convert_exp(value v) {
     Exp result;
 
@@ -139,20 +146,19 @@ Exp convert_exp(value v) {
             value       maybe_int_ty = Field(v, 1);
 
             auto int_ty = convert_int_ty(maybe_int_ty);
-
-            Ty ty;
-            ty.tag    = TyTag::TInt;
-            ty.int_ty = std::make_unique<IntTy>(int_ty);
-
-            EInt ei;
-            ei.int_ty = std::make_unique<IntTy>(int_ty);
-            ei.ty     = std::move(ty);
+            auto ei     = make_int_literal(int_ty);
 
             if (int_ty.tag == IntTyTag::Signed)
                 ei.s = string_to_i128(maybe_z);
             else
                 ei.u = string_to_u128(maybe_z);
 
+            result.val = std::move(ei);
+            break;
+        }
+        case Constants::EXP_Char: { // Char of char (an immediate byte code)
+            auto ei    = make_int_literal(IntTy{.tag = IntTyTag::Unsigned, .uint = Uint::Tu8});
+            ei.u       = Int_val(Field(v, 0));
             result.val = std::move(ei);
             break;
         }

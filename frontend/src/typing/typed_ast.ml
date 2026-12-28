@@ -71,6 +71,7 @@ type aop =
 type exp =
   | Bool of bool
   | Int of Z.t * int_ty
+  | Char of char
   | Float of float * float_ty
   | Str of string
   | Id of id * ty

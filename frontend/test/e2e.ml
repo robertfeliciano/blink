@@ -2,6 +2,29 @@ open OUnit2
 
 type fixture = { name : string; source : string; expected_exit : int }
 
+let char_fixture =
+  {
+    name = "character-literals";
+    source =
+      {|const high: char = '\xff';
+const code: i32 = high;
+const next = 'A' + 1;
+
+fun after(letter: char, value: i32) => bool { return letter > value; }
+
+fun main() => i32 {
+  let letter = '\x80';
+  let ascii: u8 = 'A';
+  let zero: char;
+  if not after(letter, -1) or not after(high, letter) { return 1; }
+  if letter <= ascii or high != 255 or code != 255 { return 2; }
+  if '\n' != 10 or zero != '\0' or next != 'B' { return 3; }
+  let pair = (0, 42);
+  return pair['\x01'];
+}|};
+    expected_exit = 42;
+  }
+
 let fixtures =
   [
     {
@@ -1432,6 +1455,30 @@ fun main() => i32 {
 let tuple_fixtures =
   [
     {
+      name = "tuple-globals";
+      source =
+        {|const point = (10, 20);
+const alias = detail;
+const detail: ((string, char), f32, i32) = (("shared", '\xff'), 0.25, seed + 2);
+const seed = 40;
+let current = alias;
+let zero: ((i32, bool), f64);
+
+fun update() { current = (("updated", 'A'), 1.0, 0); }
+
+fun main() => i32 {
+  if point[0] != 10 or point[1] != 20 { return 1; }
+  if zero[0][0] != 0 or zero[0][1] or zero[1] != 0.0 { return 2; }
+  if alias[0][0] != detail[0][0] or current[0][0] != detail[0][0] { return 3; }
+  if detail[0][1] != 255 or detail[1] != 0.25 { return 4; }
+  let saved = current;
+  update();
+  if current[0][1] != 'A' or saved[0][1] != 255 { return 5; }
+  return saved[2];
+}|};
+      expected_exit = 42;
+    };
+    {
       name = "tuple-preludes-preserve-surrounding-expression-order";
       source =
         {|let trace = 0;
@@ -1890,6 +1937,11 @@ let suite =
                       >:: test_fixture ~optimization fixture)
                     [ "-O0"; "-O2" ])
                 tuple_fixtures;
+         "character native execution"
+         >::: List.map
+                (fun optimization ->
+                  optimization >:: test_fixture ~optimization char_fixture)
+                [ "-O0"; "-O2" ];
          "native execution" >::: executable_tests;
        ]
 

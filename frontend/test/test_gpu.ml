@@ -397,6 +397,9 @@ let launch_errors =
     ( "zero grid",
       launch_source "kernel<<<0, 1>>>(42);",
       "grid dimension must be a positive u32" );
+    ( "zero character grid",
+      launch_source {|kernel<<<'\0', 1>>>(42);|},
+      "grid dimension must be a positive u32" );
     ( "negative block",
       launch_source "kernel<<<1, -1>>>(42);",
       "block dimension must be a positive u32" );

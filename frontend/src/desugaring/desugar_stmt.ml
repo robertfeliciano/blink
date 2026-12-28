@@ -238,21 +238,23 @@ and desugar_launch_dimensions (dimensions : Typed.launch_dimensions) =
   let x, y, z = dimensions.axes in
   (setup, (input, List.map lower_axis [ x; y; z ]))
 
-and desugar_vdecl (id, ty, storage, is_const) : D.stmt list * D.vdecl =
+and desugar_vdecl ?(constant = false) (id, ty, storage, is_const) :
+    D.stmt list * D.vdecl =
   let setup, storage =
     match storage with
     | Util.Gpu.Initialized exp ->
-        let setup, value = desugar_exp ~rhs_assn:true exp in
+        let setup, value = desugar_exp ~constant ~rhs_assn:true exp in
         (setup, Util.Gpu.Initialized value)
     | Block_shared -> ([], Block_shared)
   in
   (setup, (id, convert_ty ty, storage, is_const))
 
-and desugar_exp ?(rhs_assn = false) ?(lvalue = false) (e : Typed.exp) :
-    D.stmt list * D.exp =
+and desugar_exp ?(rhs_assn = false) ?(lvalue = false) ?(constant = false)
+    (e : Typed.exp) : D.stmt list * D.exp =
   match e with
   | Bool b -> ([], D.Bool b)
   | Int (i, ity) -> ([], D.Int (Z.to_string i, convert_int_ty ity))
+  | Char c -> ([], D.Char c)
   | Float (f, fty) -> ([], D.Float (f, convert_float_ty fty))
   | Null t -> ([], D.Null (TRef (convert_ref_ty t)))
   | Str s -> ([], D.Str s)
@@ -297,18 +299,16 @@ and desugar_exp ?(rhs_assn = false) ?(lvalue = false) (e : Typed.exp) :
             (setup, D.Index (receiver, index, convert_ty ty))
         | _ -> desugar_error "Index expression lost an operand.")
   | Tuple (elems, ty) ->
-      let setup, elems =
-        List.split
-          (List.map
-             (fun element ->
-               let setup, value = desugar_exp element in
-               let ty = expression_ty value in
-               let name = gensym "tuple_element" in
-               ( setup @ [ D.local_decl (name, ty, value, true) ],
-                 D.Id (name, ty) ))
-             elems)
+      let lower_element element =
+        let setup, value = desugar_exp ~constant element in
+        if constant then (setup, value)
+        else
+          let ty = expression_ty value in
+          let name = gensym "tuple_element" in
+          (setup @ [ D.local_decl (name, ty, value, true) ], D.Id (name, ty))
       in
-      (List.concat setup, D.Tuple (elems, convert_ty ty))
+      let setup, elems = List.map lower_element elems |> flatten in
+      (setup, D.Tuple (elems, convert_ty ty))
   | TupleProj (value, index, ty) ->
       let ss, value = desugar_exp value in
       (ss, D.TupleProj (value, index, convert_ty ty))

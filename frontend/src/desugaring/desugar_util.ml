@@ -29,6 +29,7 @@ let gensym sfx =
 let expression_ty = function
   | D.Bool _ -> D.TBool
   | Int (_, int_ty) -> D.TInt int_ty
+  | Char _ -> D.TInt (TUnsigned Tu8)
   | Float (_, float_ty) -> D.TFloat float_ty
   | Str _ -> D.TRef RString
   | ObjInit (name, _) -> D.TRef (RClass name)

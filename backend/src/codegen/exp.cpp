@@ -3,6 +3,17 @@
 #include <cstdio>
 #include <util/debug.h>
 
+static llvm::StructType* tupleLiteralType(Generator& gen, const ETuple& tuple) {
+    if (tuple.ty.tag != TyTag::TTuple || tuple.elements.size() != tuple.ty.elements.size())
+        throw std::runtime_error("Tuple literal does not match its declared tuple type");
+    return llvm::cast<llvm::StructType>(gen.typeGen.codegenValueTy(tuple.ty));
+}
+
+static void checkTupleElementType(llvm::StructType* type, unsigned index, Value* element) {
+    if (!element || element->getType() != type->getElementType(index))
+        throw std::runtime_error("Tuple element does not match its declared type");
+}
+
 llvm::Constant* ExpToLLVisitor::codegenConstant(const Exp& e) {
     return std::visit(
         [&](const auto& node) -> llvm::Constant* {
@@ -12,6 +23,16 @@ llvm::Constant* ExpToLLVisitor::codegenConstant(const Exp& e) {
                 return llvm::cast<llvm::Constant>((*this)(node));
             } else if constexpr (std::is_same_v<T, EId>) {
                 return gen.declVisitor.codegenGlobalInitializer(node.id);
+            } else if constexpr (std::is_same_v<T, ETuple>) {
+                auto*                        type = tupleLiteralType(gen, node);
+                std::vector<llvm::Constant*> elements;
+                elements.reserve(node.elements.size());
+                for (unsigned i = 0; i < node.elements.size(); ++i) {
+                    auto* element = codegenConstant(*node.elements[i]);
+                    checkTupleElementType(type, i, element);
+                    elements.push_back(element);
+                }
+                return llvm::ConstantStruct::get(type, elements);
             } else {
                 throw std::runtime_error("Global initializer must be a literal or constant global reference");
             }
@@ -609,14 +630,11 @@ Value* ExpToLLVisitor::operator()(const EInterfaceProj& e) {
 }
 
 Value* ExpToLLVisitor::operator()(const ETuple& e) {
-    if (e.ty.tag != TyTag::TTuple || e.elements.size() != e.ty.elements.size())
-        throw std::runtime_error("Tuple literal does not match its declared tuple type");
-    auto*  type   = llvm::cast<llvm::StructType>(gen.typeGen.codegenValueTy(e.ty));
+    auto*  type   = tupleLiteralType(gen, e);
     Value* result = llvm::UndefValue::get(type);
     for (unsigned i = 0; i < e.elements.size(); ++i) {
         Value* element = gen.codegenExp(*e.elements[i]);
-        if (!element || element->getType() != type->getElementType(i))
-            throw std::runtime_error("Tuple element does not match its declared type");
+        checkTupleElementType(type, i, element);
         result = gen.builder->CreateInsertValue(result, element, {i}, "tuple_value");
     }
     return result;

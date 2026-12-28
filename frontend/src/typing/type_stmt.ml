@@ -144,7 +144,6 @@ let type_integer_constant ?(description = "Constant expression result") node
      ^ Printer.show_ty ty ^ ".")
 
 let rec launch_integer_constant = function
-  | Typed_ast.Int (value, _) -> Some value
   | Typed_ast.Cast (value, TInt int_ty) ->
       Option.map
         (fun n ->
@@ -152,7 +151,7 @@ let rec launch_integer_constant = function
           | Typed_ast.TSigned ty -> Z.signed_extract n 0 (sint_width ty)
           | Typed_ast.TUnsigned ty -> Z.extract n 0 (uint_width ty))
         (launch_integer_constant value)
-  | _ -> None
+  | value -> integer_literal_value value
 
 let validate_assignment_operator stmt_n op lhs_ty =
   let require_number () =
@@ -442,6 +441,10 @@ and type_exp ?(expected : Typed_ast.ty option) (tc : Tctxt.t) (e : Ast.exp node)
       | _ ->
           let inferred_ty = infer_integer_ty i e in
           (Typed_ast.Int (i, inferred_ty), TInt inferred_ty))
+  | Char c ->
+      let ty = Typed_ast.(TInt (TUnsigned Tu8)) in
+      check_expected_ty expected ty e;
+      (Typed_ast.Char c, ty)
   | Float f ->
       let target_ty =
         match expected with
@@ -709,9 +712,9 @@ and type_exp ?(expected : Typed_ast.ty option) (tc : Tctxt.t) (e : Ast.exp node)
       match iter_ty with
       | Typed_ast.TTuple types ->
           let value =
-            match t_idx with
-            | Typed_ast.Int (value, _) -> value
-            | _ ->
+            match integer_literal_value t_idx with
+            | Some value -> value
+            | None ->
                 type_error e_idx
                   "Tuple index must be a compile-time integer expression."
           in

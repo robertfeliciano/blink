@@ -1122,6 +1122,21 @@ fun main() => i32 {
 }|}
                );
              ];
+           native "global imported tuple values"
+             [
+               ( "state.bl",
+                 {|export const base = (20, "shared"); export let current = base;|}
+               );
+               ( "main.bl",
+                 {|import state;
+const copy = state.base;
+fun main() => i32 {
+  if copy[1] != state.base[1] or state.current[0] != 20 { return 1; }
+  state.current = (22, copy[1]);
+  return state.current[0] + state.base[0];
+}|}
+               );
+             ];
            native "global diamond shared storage"
              [
                ( "state.bl",
