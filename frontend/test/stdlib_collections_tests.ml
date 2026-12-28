@@ -1,7 +1,6 @@
 open OUnit2
 open Native_test_support
 
-let compiler = executable_path "../src/blink.exe"
 let stdlib_root = executable_path "../../../../runtime/stdlib"
 
 let imports =
@@ -34,21 +33,18 @@ let invariant =
 |}
 
 let command optimization =
-  String.concat " "
-    (List.map Filename.quote
-       [ compiler; optimization; "-stdlib-root"; stdlib_root; "main.bl" ])
+  compiler_command
+    ~options:[ optimization; "-stdlib-root"; stdlib_root ]
+    "main.bl"
 
 let native name source expected_exit =
-  List.map
-    (fun optimization ->
-      name ^ optimization >:: fun context ->
+  at_both_levels name (fun optimization context ->
       in_temp_dir ~prefix:"blink-collections" context (fun () ->
           Core.Out_channel.write_all "main.bl"
             ~data:(imports ^ invariant ^ source);
           assert_success_silently "stdlib collections compilation"
             (command optimization);
           compile_and_run ~expected_exit))
-    [ "-O0"; "-O2" ]
 
 let fixtures =
   [
@@ -308,12 +304,7 @@ let type_error name source expected =
   name >:: fun context ->
   in_temp_dir ~prefix:"blink-collections-types" context (fun () ->
       Core.Out_channel.write_all "main.bl" ~data:(imports ^ source);
-      assert_exit_code 1
-        (command "-O0" ^ " > compiler.stdout 2> compiler.stderr");
-      let message = Core.In_channel.read_all "compiler.stderr" in
-      assert_bool message (Core.String.is_substring message ~substring:expected);
-      assert_bool "failed compilation emits no IR"
-        (not (Sys.file_exists "new_output.ll")))
+      assert_compiler_error ~expected:[ expected ] (command "-O0"))
 
 let suite =
   "stdlib collections"

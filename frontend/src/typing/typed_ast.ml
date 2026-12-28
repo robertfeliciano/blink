@@ -9,6 +9,7 @@ type ty =
   | TInt of int_ty
   | TFloat of float_ty
   | TRef of ref_ty
+  | TUnique of ty
   | TTuple of ty list
 
 and ref_ty =
@@ -75,6 +76,8 @@ type exp =
   | Float of float * float_ty
   | Str of string
   | Id of id * ty
+  | OwnerRead of id * ty * Util.Range.t
+  | Move of id * ty * Util.Range.t
   | Gpu_builtin of Util.Gpu.builtin
   | Call of exp * exp list * ty list * ty
   | Bop of binop * exp * exp * ty
@@ -106,6 +109,8 @@ and stmt =
   | Assn of exp * aop * exp * ty
   | Destructure of vdecl list
   | Decl of vdecl (* includes whether it was declared as constant or not *)
+  | UniqueDecl of vdecl
+  | Drop of exp list
   | Ret of exp option
   | SCall of
       exp

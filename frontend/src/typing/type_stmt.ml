@@ -22,12 +22,13 @@ let var_exists stmt_n i tc =
   | Some _ -> type_error stmt_n ("Variable " ^ i ^ " already exists.")
   | None -> ()
 
-let check_gpu_scalar node = function
-  | Typed_ast.(TBool | TInt _ | TFloat _) -> ()
-  | _ -> type_error node "GPU functions support only scalar values."
+let check_gpu_scalar node ty =
+  if not (is_scalar ty) then
+    type_error node "GPU functions support only scalar values."
 
 let is_gpu_storage_scalar = function
-  | Typed_ast.(TInt (TSigned Ti128 | TUnsigned Tu128) | TRef _ | TTuple _) ->
+  | Typed_ast.(
+      TInt (TSigned Ti128 | TUnsigned Tu128) | TRef _ | TTuple _ | TUnique _) ->
       false
   | TBool | TInt _ | TFloat _ -> true
 
@@ -179,11 +180,16 @@ let validate_assignment_operator stmt_n op lhs_ty =
       require_integer ()
   | AtEq -> type_error stmt_n "Assignment operator AtEq is not supported."
 
-let destructuring_id = ref 0
+let bind_parameter node tc name ty =
+  (match (ty, Tctxt.lookup_local_option name tc) with
+  | Typed_ast.TUnique _, Some _ | _, Some (TUnique _, _) ->
+      type_error node ("Duplicate owner parameter " ^ name ^ ".")
+  | _ -> ());
+  Tctxt.add_local tc name (ty, false)
 
-let fresh_destructuring_id () =
-  incr destructuring_id;
-  "%tuple_" ^ string_of_int !destructuring_id
+let bind_iterator tc name ty =
+  Ownership.reject_owner tc name name.elt "cannot be shadowed by an iterator.";
+  Tctxt.add_local tc name.elt (ty, false)
 
 let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
     (frtyp : Typed_ast.ret_ty) (stmt_n : stmt node) (in_loop : bool) :
@@ -202,7 +208,7 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         type_variable_initializer stmt_n tc annotation (Some init)
           enclosing_class
       in
-      let temporary = fresh_destructuring_id () in
+      let temporary = fresh_temporary_id "tuple" in
       let rec bind tc pattern value ty =
         match (pattern.elt, ty) with
         | PBind "_", _ -> (tc, [])
@@ -236,10 +242,17 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
   | Decl (Ordinary (i, annotation, init, const)) ->
       var_exists stmt_n i tc;
       let te, ty =
-        type_variable_initializer stmt_n tc annotation init enclosing_class
+        type_variable_initializer ~local:true stmt_n tc annotation init
+          enclosing_class
       in
       let tc' = Tctxt.add_local tc i (ty, const) in
-      (tc', Typed_ast.Decl (i, ty, Gpu.Initialized te, const), false)
+      let decl = (i, ty, Gpu.Initialized te, const) in
+      let stmt =
+        match ty with
+        | TUnique _ -> Typed_ast.UniqueDecl decl
+        | _ -> Typed_ast.Decl decl
+      in
+      (tc', stmt, false)
   | Decl (Block_shared (name, annotation)) ->
       require_gpu_context tc stmt_n "Shared storage";
       var_exists name name.elt tc;
@@ -268,13 +281,21 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         | None, RetVoid -> None
       in
       (tc, Typed_ast.Ret te_opt, true)
-  | SCall (f, args) ->
+  | SCall (f, args) -> (
       let typed_callee, arg_types, typed_args, ret =
         type_call tc { stmt_n with elt = () } f args false enclosing_class
       in
-      if ret <> Typed_ast.RetVoid then
-        type_warning stmt_n "Ignoring non-void function";
-      (tc, Typed_ast.SCall (typed_callee, typed_args, arg_types, ret), false)
+      match ret with
+      | Typed_ast.RetVal (TUnique _ as ty) ->
+          let result =
+            Typed_ast.Call (typed_callee, typed_args, arg_types, ty)
+          in
+          (tc, Typed_ast.Drop [ result ], false)
+      | _ ->
+          if ret <> Typed_ast.RetVoid then
+            type_warning stmt_n "Ignoring non-void function";
+          (tc, Typed_ast.SCall (typed_callee, typed_args, arg_types, ret), false)
+      )
   | If (cond, then_branch, else_branch) ->
       let tcond, _ = type_exp_as Typed_ast.TBool tc cond enclosing_class in
       let _tc_then, t_then, if_ret =
@@ -314,7 +335,7 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
             (ts, s_ty)
         | None -> (default_step start_ty stmt_n, start_ty)
       in
-      let tc_loop = Tctxt.add_local tc i_node.elt (start_ty, false) in
+      let tc_loop = bind_iterator tc i_node start_ty in
       let _tc_body, t_body, _body_returns =
         type_block tc_loop frtyp body true enclosing_class
       in
@@ -339,20 +360,23 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
             type_error iter_exp
               "For-loop must iterate over an array, string, or iterable class."
       in
-      let tc_loop = Tctxt.add_local tc i_node.elt (elem_ty, false) in
+      let tc_loop = bind_iterator tc i_node elem_ty in
       let _tc_body, t_body, _body_returns =
         type_block tc_loop frtyp body true enclosing_class
       in
       (tc, Typed_ast.ForEach (i_node.elt, titer, iter_ty, t_body), false)
   | Break ->
       if not in_loop then type_error stmt_n "break can only be used inside loop"
-      else (tc, Typed_ast.Break, false)
+      else (tc, Typed_ast.Break, true)
   | Continue ->
       if not in_loop then
         type_error stmt_n "continue can only be used inside loop"
-      else (tc, Typed_ast.Continue, false)
+      else (tc, Typed_ast.Continue, true)
   | Free ens ->
       let type_free_exp en =
+        (match en.elt with
+        | Id name -> Ownership.reject_owner tc en name "is freed automatically."
+        | _ -> ());
         let te, ety = type_exp tc en enclosing_class in
         match ety with
         | Typed_ast.TRef _ -> te
@@ -373,6 +397,7 @@ and type_lvalue (tc : Tctxt.t) (lhs : Ast.exp node)
           type_error lhs (id ^ " is read-only.")
       | None, Some (_, true) ->
           type_error lhs "Attempting to assign to a constant binding."
+      | None, Some ((TUnique _ as ty), false) -> (Typed_ast.Id (id, ty), ty)
       | None, Some _ -> type_exp tc lhs enclosing_class
       | None, None -> type_error lhs ("variable " ^ id ^ " is not defined"))
   | Proj (obj, field) -> (
@@ -400,10 +425,24 @@ and type_lvalue (tc : Tctxt.t) (lhs : Ast.exp node)
       (value, ty)
   | _ -> type_error lhs "cannot assign to this expression"
 
-and type_exp ?(expected : Typed_ast.ty option) (tc : Tctxt.t) (e : Ast.exp node)
-    (enclosing_class : id option) : Typed_ast.exp * Typed_ast.ty =
+and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
+    (tc : Tctxt.t) (e : Ast.exp node) (enclosing_class : id option) :
+    Typed_ast.exp * Typed_ast.ty =
   let { elt = e'; loc = _ } = e in
   match e' with
+  | Unique ({ elt = ObjInit _; _ } as obj) when allow_unique ->
+      if in_device_code tc then type_error e "Unique ownership is host-only.";
+      let value, ty = type_exp tc obj enclosing_class in
+      check_unique_class tc e ty;
+      (value, Typed_ast.TUnique ty)
+  | Move { elt = Id name; _ } when allow_unique -> (
+      match Ownership.lookup tc name with
+      | Some ty -> (Typed_ast.Move (name, ty, e.loc), ty)
+      | None ->
+          type_error e ("Cannot move " ^ name ^ ": expected a unique owner."))
+  | Unique _ | Move _ ->
+      type_error e
+        "A unique value requires an owning local, parameter or return type."
   | Launch launch ->
       ignore (type_launch tc { e with elt = () } launch enclosing_class);
       type_error e "A void kernel launch cannot be used as a value."
@@ -493,6 +532,8 @@ and type_exp ?(expected : Typed_ast.ty option) (tc : Tctxt.t) (e : Ast.exp node)
       check_expected_ty expected instance.ty e;
       (Typed_ast.Id (instance.fn.elt.fname, instance.ty), instance.ty)
   | Id i -> (
+      Ownership.reject_owner tc e i
+        "cannot be copied or passed as a reference. Use move to transfer it.";
       reject_gpu_function_value tc enclosing_class i e;
       let handle_global_or_field i t tc e enclosing_class =
         match enclosing_class with
@@ -550,6 +591,10 @@ and type_exp ?(expected : Typed_ast.ty option) (tc : Tctxt.t) (e : Ast.exp node)
         type_call ?expected tc { e with elt = () } f args true enclosing_class
       in
       match ret with
+      | RetVal (TUnique _) when not allow_unique ->
+          type_error e
+            "Bind the returned owner or transfer it to a Unique parameter or \
+             return."
       | RetVal rt ->
           check_expected_ty expected rt e;
           (Typed_ast.Call (typed_callee, typed_args, arg_types, rt), rt)
@@ -758,8 +803,7 @@ and type_exp ?(expected : Typed_ast.ty option) (tc : Tctxt.t) (e : Ast.exp node)
       (projection.exp, projection.ty)
   | Lambda (scope, arg_ids, body) -> (
       (* TODO get better node for errors from parser *)
-      let local_tc, t_scope = type_lambda_scope tc enclosing_class scope in
-      let tc' = { tc with locals = local_tc } in
+      let tc', t_scope = type_lambda_scope tc enclosing_class scope in
       match expected with
       | Some t ->
           let arg_types, ret =
@@ -776,12 +820,15 @@ and type_exp ?(expected : Typed_ast.ty option) (tc : Tctxt.t) (e : Ast.exp node)
           create_typed_lambda e tc' new_args ret body enclosing_class t_scope
       | None -> type_error e "Must specify variable type for untyped lambda.")
   | TypedLambda (scope, args, rhs_ret, body) -> (
-      let local_tc, t_scope = type_lambda_scope tc enclosing_class scope in
-      let tc' = { tc with locals = local_tc } in
+      let tc', t_scope = type_lambda_scope tc enclosing_class scope in
       let rhs_args =
-        List.map (fun (i, t) -> (i, validate_and_convert_ty e tc t)) args
+        List.map
+          (fun (i, t) -> (i, validate_and_convert_ty ~allow_unique:true e tc t))
+          args
       in
-      let rhs_ret = validate_and_convert_ret_ty e tc rhs_ret in
+      let rhs_ret =
+        validate_and_convert_ret_ty ~allow_unique:true e tc rhs_ret
+      in
       match expected with
       | Some t ->
           let lhs_arg_types, lhs_ret =
@@ -884,7 +931,16 @@ and type_projection (expected : Typed_ast.ty option) (tc : Tctxt.t)
       type_object_projection expected tc projection obj field enclosing_class
 
 and type_object_projection expected tc projection obj field enclosing_class =
-  let typed_obj, obj_ty = type_exp tc obj enclosing_class in
+  (* A field access is the only non-consuming use of a unique local.
+     Methods could expose or free their receiver. *)
+  let typed_obj, obj_ty =
+    match obj.elt with
+    | Id name -> (
+        match Ownership.lookup tc name with
+        | Some (TUnique ty) -> (Typed_ast.OwnerRead (name, ty, obj.loc), ty)
+        | _ -> type_exp tc obj enclosing_class)
+    | _ -> type_exp tc obj enclosing_class
+  in
   match obj_ty with
   | Typed_ast.TRef (RClass class_id) -> (
       match Tctxt.lookup_field_option class_id field tc with
@@ -947,6 +1003,11 @@ and type_exp_as (expected : Typed_ast.ty) (tc : Tctxt.t) (e : Ast.exp node)
          ^ Printer.show_ty actual ^ ".")
   in
   match (e.elt, expected) with
+  | (Unique _ | Move _), TUnique _ ->
+      let te, actual = type_exp ~allow_unique:true tc e enclosing_class in
+      promote te actual
+  | Id name, TUnique _ when Option.is_some (Ownership.lookup tc name) ->
+      type_error e ("Use move " ^ name ^ " to transfer this owner.")
   | Id i, _ when Option.is_some (Tctxt.lookup_generic_option i tc) ->
       type_exp ~expected tc e enclosing_class
   | Call (f, args), _ -> (
@@ -959,6 +1020,9 @@ and type_exp_as (expected : Typed_ast.ty) (tc : Tctxt.t) (e : Ast.exp node)
             (Typed_ast.Call (typed_callee, typed_args, arg_types, actual))
             actual
       | RetVoid -> type_error e "A void call cannot be used as an expression.")
+  | _, TUnique _ ->
+      type_error e
+        "Expected a fresh unique allocation, move or call returning Unique."
   | Int n, Typed_ast.TFloat float_ty ->
       let te, _actual = type_exp tc e enclosing_class in
       if int_is_exactly_representable_in_float_ty n float_ty then
@@ -984,8 +1048,8 @@ and request_generic tc node fn bindings : Generics.instance =
   try
     Generics.request
       ~implements:(fun c i -> Tctxt.implements c i tc)
-      ~convert_ty:(validate_and_convert_ty node tc)
-      ~convert_ret_ty:(validate_and_convert_ret_ty node tc)
+      ~convert_ty:(validate_and_convert_ty ~allow_unique:true node tc)
+      ~convert_ret_ty:(validate_and_convert_ret_ty ~allow_unique:true node tc)
       state node fn bindings
   with Generics.CannotInfer (_, message) ->
     raise (Generics.CannotInfer (node.loc, message))
@@ -1148,7 +1212,7 @@ and type_generic_app expected tc node (fn : Ast.fdecl Ast.node) args from_exp
             let ty = Typed_ast.TRef (RArray (elt_ty, List.length es)) in
             type_exp_as ty tc en enclosing_class |> snd
         | None -> type_exp tc en enclosing_class |> snd)
-    | _ -> type_exp tc en enclosing_class |> snd
+    | _ -> type_exp ~allow_unique:true tc en enclosing_class |> snd
   in
   let rec infer default ty en =
     match (ty, en.elt) with
@@ -1180,7 +1244,7 @@ and type_generic_app expected tc node (fn : Ast.fdecl Ast.node) args from_exp
                 if Generics.unresolved !bindings ty then None
                 else
                   Some
-                    (validate_and_convert_ty en tc
+                    (validate_and_convert_ty ~allow_unique:true en tc
                        (Generics.subst_ty !bindings ty))
               in
               let actual =
@@ -1340,6 +1404,8 @@ and type_array (enclosing_class : id option) (expected : Typed_ast.ty option)
   | _ -> type_error en "Somehow reached unreachable state."
 
 and create_default_init (stmt_n : stmt node) (tc : Tctxt.t) = function
+  | Typed_ast.TUnique _ ->
+      type_error stmt_n "A Unique binding requires an initializer."
   | Typed_ast.TTuple ts as ty ->
       Typed_ast.Tuple (List.map (create_default_init stmt_n tc) ts, ty)
   | Typed_ast.TBool -> Typed_ast.Bool false
@@ -1374,29 +1440,37 @@ and create_default_init (stmt_n : stmt node) (tc : Tctxt.t) = function
 and type_block (tc : Tctxt.t) (frtyp : Typed_ast.ret_ty)
     (stmts : stmt node list) (in_loop : bool) (enclosing_class : id option) :
     Tctxt.t * Typed_ast.stmt list * bool =
-  let tc_new, rev_stmts, does_ret =
+  let tc_new, rev_stmts, terminated =
     List.fold_left
-      (fun (tc_acc, tstmts, does_ret) s ->
-        if does_ret then
-          type_error s "Dead code, function already returns before this.";
-        let tc', tstmt, ret =
+      (fun (tc_acc, tstmts, terminated) s ->
+        if terminated then
+          type_error s "Dead code, control already leaves this block.";
+        let tc', tstmt, stop =
           type_stmt enclosing_class tc_acc frtyp s in_loop
         in
-        (tc', tstmt :: tstmts, ret))
+        (tc', tstmt :: tstmts, stop))
       (tc, [], false) stmts
   in
-  (tc_new, List.rev rev_stmts, does_ret)
+  (tc_new, List.rev rev_stmts, terminated)
 
 and create_typed_lambda (lambda_node : exp node) (tc : Tctxt.t)
     (args : (id * Typed_ast.ty) list) (ret : Typed_ast.ret_ty) (body : block)
     (enclosing_class : id option) (scope : Typed_ast.exp list) =
   let ltc =
-    List.fold_left (fun tc' (i, t) -> Tctxt.add_local tc' i (t, false)) tc args
+    List.fold_left
+      (fun tc' (i, t) -> bind_parameter lambda_node tc' i t)
+      tc args
   in
   let _, t_body, does_ret = type_block ltc ret body false enclosing_class in
   check_body_return_completeness lambda_node ret ~does_ret ~body_kind:"lambda";
   let lambda_typ = Typed_ast.(TRef (RFun (List.map snd args, ret))) in
-  let t_lambda = Typed_ast.Lambda (scope, args, ret, t_body) in
+  let t_lambda =
+    Typed_ast.Lambda
+      ( scope,
+        args,
+        ret,
+        Ownership.plan (List.map (fun (id, ty) -> (ty, id)) args) ret t_body )
+  in
   (t_lambda, lambda_typ)
 
 and type_lambda_scope (tc : Tctxt.t) enclosing_class (scope : exp node list) =
@@ -1406,6 +1480,7 @@ and type_lambda_scope (tc : Tctxt.t) enclosing_class (scope : exp node list) =
         let { elt = v; loc = _ } = en in
         match v with
         | Id i -> (
+            Ownership.reject_owner tc en i "cannot be captured.";
             reject_gpu_function_value tc enclosing_class i en;
             check_shared_global_access tc en i;
             match Tctxt.lookup_option i tc with
@@ -1417,11 +1492,13 @@ and type_lambda_scope (tc : Tctxt.t) enclosing_class (scope : exp node list) =
         | _ -> type_error en "Only support ids for lambda scope now.")
       ([], []) scope
   in
-  (locals', scope')
+  (* A lambda has its own exits, independent of the defining function. *)
+  ({ tc with locals = locals' }, scope')
 
-and type_variable_initializer stmt_n tc annotation init enclosing_class =
+and type_variable_initializer ?(local = false) stmt_n tc annotation init
+    enclosing_class =
   let annotated_type check_gpu_ty ty =
-    let ty = validate_and_convert_ty stmt_n tc ty in
+    let ty = validate_and_convert_ty ~allow_unique:local stmt_n tc ty in
     if in_device_code tc then check_gpu_ty stmt_n ty;
     ty
   in
@@ -1430,7 +1507,7 @@ and type_variable_initializer stmt_n tc annotation init enclosing_class =
   | Some ty, None ->
       let ty = annotated_type check_gpu_scalar ty in
       (create_default_init stmt_n tc ty, ty)
-  | None, Some en -> type_exp tc en enclosing_class
+  | None, Some en -> type_exp ~allow_unique:local tc en enclosing_class
   | Some ty, Some en ->
       let ty = annotated_type (check_gpu_value tc) ty in
       let te, _ = type_exp_as ty tc en enclosing_class in

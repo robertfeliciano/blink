@@ -1,4 +1,5 @@
 open OUnit2
+open Native_test_support
 
 type fixture = { name : string; source : string; expected_exit : int }
 
@@ -453,8 +454,7 @@ let generic_fixtures =
       name = "bounded-generics-preserve-concrete-and-interface-dispatch";
       source =
         Core.In_channel.read_all
-          (Native_test_support.executable_path
-             "../../../test/fixtures/generic_constraints.bl");
+          (executable_path "../../../test/fixtures/generic_constraints.bl");
       expected_exit = 42;
     };
     {
@@ -675,22 +675,326 @@ fun main() => i32 { consume(1); consume("hello"); return identity(40) + count; }
     };
   ]
 
-let test_fixture ?(optimization = "-O0") ?(check_ir = fun _ -> ()) fixture
-    test_context =
-  let compiler = Native_test_support.executable_path "../src/blink.exe" in
-  Native_test_support.in_temp_dir
+let test_fixture ?(optimization = "-O0") ?(check_ir = fun _ -> ())
+    ?(run = compile_and_run) fixture test_context =
+  in_temp_dir
     ~prefix:("blink-" ^ fixture.name ^ "-")
     test_context
     (fun () ->
       Core.Out_channel.write_all "program.bl" ~data:fixture.source;
-      let compile_command =
-        Printf.sprintf "%s %s %s" (Filename.quote compiler) optimization
-          (Filename.quote "program.bl")
-      in
-      Native_test_support.assert_success_silently "Blink compiler"
-        compile_command;
+      assert_success_silently "Blink compiler"
+        (compiler_command ~options:[ optimization ] "program.bl");
       check_ir (Core.In_channel.read_all "new_output.ll");
-      Native_test_support.compile_and_run ~expected_exit:fixture.expected_exit)
+      run ~expected_exit:fixture.expected_exit)
+
+let unique_fixture =
+  {
+    name = "unique-cleanup";
+    source =
+      {|class Item { let tag: i32; }
+let calls = 0;
+fun move(n: i32) => i32 { calls += 1; return n; }
+fun finish() {
+  let last = unique Item { tag = 8 };
+}
+fun pick(stop: bool) => i32 {
+  let original = unique Item { tag = 1 };
+  let outer = move original;
+  if stop {
+    let result = unique Item { tag = 2 };
+    return move(result.tag + outer.tag);
+  }
+  for n in 0..3 {
+    let item = unique Item { tag = n + 3 };
+    if n == 0 {
+      let nested = unique Item { tag = 9 };
+      continue;
+    }
+    if n == 2 { break; }
+    outer.tag += item.tag;
+  }
+  for n in [6,7] {
+    let item = unique Item { tag = n };
+    if n == 6 { continue; } else { break; }
+  }
+  finish();
+  return outer.tag;
+}
+fun main() => i32 {
+  if pick(true) != 3 or calls != 1 { return 1; }
+  if pick(false) != 5 { return 2; }
+  return 42;
+}|};
+    expected_exit = 42;
+  }
+
+let transfer_fixture =
+  {
+    name = "unique-parameter-and-result";
+    source =
+      {|class User { let age: i32; }
+type Owner = Unique<User>;
+fun make(age: i32) => Owner { return unique User { age = age }; }
+fun pass<T>(v: Unique<T>) => Unique<T> { return move v; }
+fun choose(flag: bool) => Unique<User> {
+  let a: Owner = make(20);
+  let b = unique User { age = 22 };
+  if flag { return move a; }
+  return move b;
+}
+fun read(value: Owner) => i32 { return value.age; }
+fun sum(age: i32, value: Owner) => i32 { return age + value.age; }
+fun take(value: Owner) { value.age += 1; }
+fun maybe(a: Owner, b: Owner, n: i32) {
+  if n == 0 { take(move a); }
+  else { if n == 1 { take(move a); } }
+}
+fun main() => i32 {
+  let first: Unique<User> = pass(choose(true));
+  let second = choose(false);
+  let answer = read(move first) + read(move second);
+  pass(make(3));
+  take(unique User { age = 4 });
+  maybe(make(6), make(70), 0);
+  maybe(make(8), make(90), 1);
+  maybe(make(10), make(11), 2);
+  let last = make(12);
+  if sum(last.age, move last) != 24 { return 1; }
+  return answer;
+}|};
+    expected_exit = 42;
+  }
+
+let reassignment_fixture =
+  {
+    name = "unique-reassignment";
+    source =
+      {|class Item { let tag: i32; }
+type Owner = Unique<Item>;
+let calls = 0;
+fun make(n: i32) => Owner {
+  calls += 1;
+  return unique Item { tag = n };
+}
+fun take(x: Owner) {}
+fun read(x: Owner) => i32 { return x.tag; }
+fun refresh(x: Owner) => Owner {
+  x = unique Item { tag = x.tag + 1 };
+  return move x;
+}
+fun branch(flag: bool) {
+  let a = unique Item { tag = 1 };
+  if flag { take(move a); }
+  take(unique Item { tag = 2 });
+  a = unique Item { tag = 3 };
+  take(move a);
+}
+fun repeat(n: i32) {
+  let a = unique Item { tag = 4 };
+  for i in read(move a)..n {
+    a = unique Item { tag = i + 1 };
+    continue;
+  }
+  a = unique Item { tag = 7 };
+  for j in [read(move a), 8] {
+    a = unique Item { tag = j + 1 };
+  }
+}
+fun main() => i32 {
+  branch(true);
+  branch(false);
+  repeat(4);
+  repeat(6);
+  let a: Owner = make(17);
+  a = make(a.tag + 1);
+  let b = move a;
+  a = unique Item { tag = 19 };
+  b = move a;
+  b = refresh(move b);
+  a = make(b.tag + 2);
+  if calls != 3 { return 1; }
+  return a.tag + b.tag;
+}|};
+    expected_exit = 42;
+  }
+
+let loop_ownership_fixture =
+  {
+    name = "unique-loop-transfers";
+    source =
+      {|class Item { let tag: i32; }
+type Owner = Unique<Item>;
+fun make(n: i32) => Owner { return unique Item { tag = n }; }
+fun take(item: Owner) {}
+fun read(item: Owner) => i32 { return item.tag; }
+fun bump(item: Owner) => Owner {
+  item.tag += 1;
+  return move item;
+}
+fun check(item: Owner) => bool { return item.tag < 12; }
+fun leave(flag: bool) {
+  let item = make(1);
+  while flag {
+    let local = move item;
+    break;
+  }
+  take(make(2));
+  item = make(3);
+}
+fun consumeTest(stop: bool) {
+  let item = make(10);
+  let next = 11;
+  while check(move item) {
+    item = make(next);
+    if stop { break; }
+    next += 1;
+    continue;
+  }
+}
+fun cycle() {
+  let item = make(4);
+  for i in 0..3 {
+    item = make(i + 5);
+    if i != 1 { take(move item); continue; }
+  }
+  take(make(8));
+}
+fun bounds() => i32 {
+  let stride = make(1);
+  let bound = make(3);
+  let sum = 0;
+  for i in stride.tag..bound.tag by read(move stride) {
+    sum += i;
+    bound = make(2);
+    continue;
+  }
+  return sum;
+}
+fun main() => i32 {
+  cycle();
+  if bounds() != 1 { return 1; }
+  leave(true);
+  leave(false);
+  consumeTest(true);
+  consumeTest(false);
+  let user = make(36);
+  for i in 0..3 {
+    let local = move user;
+    user = bump(move local);
+    if i == 1 { continue; }
+  }
+  for i in [1, 2] {
+    while true {
+      user = bump(move user);
+      break;
+    }
+    if i == 1 { continue; }
+    user = bump(move user);
+  }
+  return user.tag;
+}|};
+    expected_exit = 42;
+  }
+
+let unique_fixtures =
+  [
+    {
+      name = "unique-function-values";
+      source =
+        {|class User { let age = 40; }
+type Owner = Unique<User>;
+fun inc(a: Owner) => Owner {
+  a.age += 1;
+  return move a;
+}
+fun main() => i32 {
+  let f: (Owner) -> Owner = inc;
+  let g = fn(x: Owner) -> Owner { x.age += 1; return move x; };
+  let h: (Owner) -> i32 = fn(v) { return v.age; };
+  let age = h(g(f(unique User {})));
+  free f, g, h;
+  return age;
+}|};
+      expected_exit = 42;
+    };
+    {
+      name = "unique-closure-and-specialization";
+      source =
+        {|class Box<T> { let value: T; }
+fun read<T>(x: T) => T {
+  let item = unique Box<T> { value = x };
+  return item.value;
+}
+fun main() => i32 {
+  let outer = unique Box<i32> { value = 20 };
+  let f: () -> i32 = fn() {
+    let outer = unique Box<i32> { value = read(22) };
+    const result = move outer;
+    return result.value;
+  };
+  let answer = f();
+  free f;
+  return outer.value + answer;
+}|};
+      expected_exit = 42;
+    };
+    {
+      name = "unique-nested-ranges";
+      source =
+        {|class Point { let x: i32; }
+fun main() => i32 {
+  let total = 0;
+  for i in 4..0 by -2 {
+    let a = unique Point { x = i };
+    for j in 0..3 {
+      let b = unique Point { x = j };
+      if j == 0 { continue; }
+      total += a.x * b.x;
+      break;
+    }
+    continue;
+  }
+  if total == 6 { return 42; }
+  return 1;
+}|};
+      expected_exit = 42;
+    };
+  ]
+
+(* At O0 each allocation survives. Observe its tag just before the real
+   free to check order and multiplicity across early exits and fallthrough. *)
+let test_drop_order fixture expected =
+  let run ~expected_exit =
+    Core.Out_channel.write_all "observe.c"
+      ~data:
+        {|#include <stdio.h>
+void __real_free(void *);
+void __wrap_free(void *p) {
+  printf("%d ", *(int *)p);
+  __real_free(p);
+}
+|};
+    link_native ~inputs:[ "observe.c"; "-Wl,--wrap=free" ] ();
+    assert_exit_code expected_exit "timeout 10 ./program > tags";
+    assert_equal ~printer:Fun.id expected (Core.In_channel.read_all "tags")
+  in
+  test_fixture ~run fixture
+
+let test_rejection ?options ~expected source test_context =
+  in_temp_dir ~prefix:"blink-rejection-" test_context (fun () ->
+      Core.Out_channel.write_all "program.bl" ~data:source;
+      assert_compiler_error ~expected (compiler_command ?options "program.bl"))
+
+let test_move_diagnostic =
+  test_rejection ~options:[ "-check-only" ]
+    ~expected:
+      [ "program.bl:5:10"; "Use of moved owner a"; "program.bl[4.11-4.17]" ]
+    {|class User { let age = 20; }
+fun main() => i32 {
+  let a = unique User {};
+  let b = move a;
+  return a.age;
+}|}
 
 let test_heap_array test_context =
   let fixture =
@@ -724,29 +1028,13 @@ fun main() => i32 {
             (Core.String.is_substring ir ~substring:"alloca [3 x i32]"))
       in
       test_fixture ~optimization ~check_ir fixture test_context)
-    [ "-O0"; "-O2" ]
+    optimization_levels
 
-let test_underapplication (name, source) test_context =
-  let compiler = Native_test_support.executable_path "../src/blink.exe" in
-  Native_test_support.in_temp_dir
-    ~prefix:("blink-arity-" ^ name ^ "-")
-    test_context
-    (fun () ->
-      Core.Out_channel.write_all "program.bl" ~data:source;
-      let command =
-        Printf.sprintf "%s program.bl > compiler.stdout 2> compiler.stderr"
-          (Filename.quote compiler)
-      in
-      Native_test_support.assert_exit_code 1 command;
-      let diagnostic = Core.In_channel.read_all "compiler.stderr" in
-      assert_bool
-        ("expected an arity diagnostic, got: " ^ diagnostic)
-        (Core.String.is_substring diagnostic
-           ~substring:"invalid number of arguments");
-      assert_bool "arity diagnostic identifies the source file"
-        (Core.String.is_substring diagnostic ~substring:"program.bl");
-      assert_bool "type errors must stop before LLVM emission"
-        (not (Sys.file_exists "new_output.ll")))
+let test_underapplication name =
+  name
+  >:: test_rejection
+        ~expected:[ "invalid number of arguments"; "program.bl" ]
+        (List.assoc name Call_arity_fixtures.underapplication)
 
 let generic_interface_fixtures =
   [
@@ -1811,43 +2099,33 @@ let optimization_source =
    }"
 
 let test_optimization_levels test_context =
-  let compiler = Native_test_support.executable_path "../src/blink.exe" in
-  Native_test_support.in_temp_dir ~prefix:"blink-optimization-" test_context
-    (fun () ->
+  in_temp_dir ~prefix:"blink-optimization-" test_context (fun () ->
       Core.Out_channel.write_all "program.bl" ~data:optimization_source;
-      let compile flag =
-        let command =
-          Printf.sprintf "%s %s %s" (Filename.quote compiler) flag
-            (Filename.quote "program.bl")
-        in
-        Native_test_support.assert_success_silently
-          (if Core.String.is_empty flag then "Blink compiler default" else flag)
-          command;
+      let compile options =
+        assert_success_silently "Blink compiler"
+          (compiler_command ~options "program.bl");
         let ir = Core.In_channel.read_all "new_output.ll" in
-        Native_test_support.compile_and_run ~expected_exit:23;
+        compile_and_run ~expected_exit:23;
         ir
       in
-      let default_ir = compile "" in
-      let o0_ir = compile "-O0" in
+      let default_ir = compile [] in
+      let o0_ir = compile [ "-O0" ] in
       assert_equal ~msg:"the default must be exactly -O0" default_ir o0_ir;
       assert_bool "-O0 should preserve stack allocations"
         (Core.String.is_substring o0_ir ~substring:"alloca");
       Core.List.iter [ "-O1"; "-O2"; "-O3" ] ~f:(fun level ->
-          let ir = compile level in
+          let ir = compile [ level ] in
           assert_bool
             (Printf.sprintf "%s should run the standard optimizing pipeline"
                level)
             (not (Core.String.is_substring ir ~substring:"alloca"))))
 
 let test_conflicting_optimization_levels test_context =
-  let compiler = Native_test_support.executable_path "../src/blink.exe" in
-  Native_test_support.in_temp_dir ~prefix:"blink-optimization-error-"
-    test_context (fun () ->
+  in_temp_dir ~prefix:"blink-optimization-error-" test_context (fun () ->
       Core.Out_channel.write_all "program.bl" ~data:optimization_source;
       let command =
-        Printf.sprintf "%s -O1 -O2 %s > command.stdout 2> command.stderr"
-          (Filename.quote compiler)
-          (Filename.quote "program.bl")
+        compiler_command ~options:[ "-O1"; "-O2" ] "program.bl"
+        ^ " > command.stdout 2> command.stderr"
       in
       match Core_unix.system command with
       | Error (`Exit_non_zero _) -> ()
@@ -1857,32 +2135,29 @@ let test_conflicting_optimization_levels test_context =
                "conflicting optimization levels should fail, got: %s"
                (Core_unix.Exit_or_signal.to_string_hum status)))
 
-let test_inline_function test_context =
-  let compiler = Native_test_support.executable_path "../src/blink.exe" in
-  Native_test_support.in_temp_dir ~prefix:"blink-inline-" test_context
-    (fun () ->
-      let source =
-        "inline fun add_two(value: i32) => i32 {\n\
-        \  let result = value + 2;\n\
-        \  return result;\n\
-         }\n\
-         fun main() => i32 { return add_two(40); }"
-      in
-      Core.Out_channel.write_all "program.bl" ~data:source;
-      let command =
-        Printf.sprintf "%s -O0 %s" (Filename.quote compiler)
-          (Filename.quote "program.bl")
-      in
-      Native_test_support.assert_success_silently "inline function compiler"
-        command;
-      let ir = Core.In_channel.read_all "new_output.ll" in
-      assert_bool "the O0 always-inliner should remove the call"
-        (not (Core.String.is_substring ir ~substring:"call i32 @add_two"));
-      assert_bool "the fully inlined internal function should be removed"
-        (not
-           (Core.String.is_substring ir
-              ~substring:"define internal i32 @add_two"));
-      Native_test_support.compile_and_run ~expected_exit:42)
+let test_inline_function =
+  let source =
+    "inline fun add_two(value: i32) => i32 {\n\
+    \  let result = value + 2;\n\
+    \  return result;\n\
+     }\n\
+     fun main() => i32 { return add_two(40); }"
+  in
+  let check_ir ir =
+    assert_bool "the O0 always-inliner should remove the call"
+      (not (Core.String.is_substring ir ~substring:"call i32 @add_two"));
+    assert_bool "the fully inlined internal function should be removed"
+      (not
+         (Core.String.is_substring ir ~substring:"define internal i32 @add_two"))
+  in
+  test_fixture ~check_ir { name = "inline"; source; expected_exit = 42 }
+
+let native_fixtures fixtures =
+  List.concat_map
+    (fun fixture ->
+      at_both_levels fixture.name (fun optimization ->
+          test_fixture ~optimization fixture))
+    fixtures
 
 let suite =
   let executable_tests =
@@ -1897,51 +2172,65 @@ let suite =
                 >:: test_conflicting_optimization_levels;
               ];
          "inline function" >:: test_inline_function;
+         "unique drop order"
+         >:: test_drop_order unique_fixture "2 1 9 3 4 5 6 7 8 5 ";
+         "unique transfer drop order"
+         >:: test_drop_order transfer_fixture
+               "22 20 20 22 3 5 7 70 9 90 11 10 12 ";
+         "unique optimized transfers"
+         >:: test_fixture ~optimization:"-O2" transfer_fixture;
+         "unique optimized" >:: test_fixture ~optimization:"-O2" unique_fixture;
+         "unique replacement drop order"
+         >:: test_drop_order reassignment_fixture
+               ("1 2 3 2 1 3 " (* both sides of the branch *)
+              ^ "4 7 8 9 4 5 6 7 8 9 " (* zero and two range iterations *)
+              ^ "17 18 19 20 22 ");
+         "unique optimized reassignment"
+         >:: test_fixture ~optimization:"-O2" reassignment_fixture;
+         "unique loop drop order"
+         >:: test_drop_order loop_ownership_fixture
+               ("4 5 6 7 8 " (* mixed continue and fallthrough *)
+              ^ "1 3 2 " (* start and step once, upper bound twice *)
+              ^ "1 2 3 2 1 3 " (* break and zero iterations *)
+              ^ "10 11 10 11 12 " (* consuming tests with both exits *) ^ "42 "
+               );
+         "unique optimized loops"
+         >:: test_fixture ~optimization:"-O2" loop_ownership_fixture;
+         "loop use after continue under check-only"
+         >:: test_rejection ~options:[ "-check-only" ]
+               ~expected:
+                 [
+                   "program.bl:4:9";
+                   "Use of possibly moved owner a";
+                   "program.bl[5.10-5.16]";
+                 ]
+               {|class User { let age = 20; }
+fun take(x: Unique<User>) {}
+fun f(a: Unique<User>) {
+  while a.age > 0 {
+    take(move a);
+    continue;
+  }
+}|};
+         "self-move diagnostic under check-only"
+         >:: test_rejection ~options:[ "-check-only" ]
+               ~expected:[ "program.bl:3:7"; "Cannot move owner a into itself" ]
+               "class User {}\nfun f(a: Unique<User>) {\n  a = move a;\n}";
+         "move diagnostic under check-only" >:: test_move_diagnostic;
+         "unique native execution" >::: native_fixtures unique_fixtures;
          "heap array escapes function" >:: test_heap_array;
          "calls require all arguments"
-         >::: List.map
-                (fun ((name, _) as fixture) ->
-                  name >:: test_underapplication fixture)
+         >::: List.map test_underapplication
                 (* The typing suite owns the arity matrix. These cases
                    check CLI diagnostics and that failure prevents IR emission. *)
-                (List.map
-                   (fun name ->
-                     (name, List.assoc name Call_arity_fixtures.underapplication))
-                   [
-                     "named-value-zero-expression"; "named-void-zero-statement";
-                   ]);
+                [ "named-value-zero-expression"; "named-void-zero-statement" ];
          "interface runtime dispatch"
-         >::: List.concat_map
-                (fun fixture ->
-                  List.map
-                    (fun optimization ->
-                      fixture.name ^ optimization
-                      >:: test_fixture ~optimization fixture)
-                    [ "-O0"; "-O2" ])
-                (interface_fixtures @ generic_interface_fixtures);
-         "generic native execution"
-         >::: List.concat_map
-                (fun fixture ->
-                  List.map
-                    (fun optimization ->
-                      fixture.name ^ optimization
-                      >:: test_fixture ~optimization fixture)
-                    [ "-O0"; "-O2" ])
-                generic_fixtures;
-         "tuple native execution"
-         >::: List.concat_map
-                (fun fixture ->
-                  List.map
-                    (fun optimization ->
-                      fixture.name ^ optimization
-                      >:: test_fixture ~optimization fixture)
-                    [ "-O0"; "-O2" ])
-                tuple_fixtures;
+         >::: native_fixtures (interface_fixtures @ generic_interface_fixtures);
+         "generic native execution" >::: native_fixtures generic_fixtures;
+         "tuple native execution" >::: native_fixtures tuple_fixtures;
          "character native execution"
-         >::: List.map
-                (fun optimization ->
-                  optimization >:: test_fixture ~optimization char_fixture)
-                [ "-O0"; "-O2" ];
+         >::: at_both_levels "" (fun optimization ->
+             test_fixture ~optimization char_fixture);
          "native execution" >::: executable_tests;
        ]
 

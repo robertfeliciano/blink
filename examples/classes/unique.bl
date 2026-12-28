@@ -1,0 +1,15 @@
+class User {
+    let age: i32;
+}
+
+fun main() => i32 {
+    let first = unique User { age = 20 };
+    let current = move first;
+    // Reading first.age here would be a compile-time error.
+    // Read the old age before Blink frees the previous object.
+    current = unique User { age = current.age + 1 };
+    first = unique User { age = 21 }; // Reinitialize the moved binding.
+
+    // Cleanup follows reverse binding order, even after reassignment.
+    return first.age + current.age;
+}

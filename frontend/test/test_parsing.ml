@@ -1,22 +1,6 @@
 open OUnit2
+open Frontend_test_support
 open Ast
-
-let parse source = Parsing.Parse.parse_prog (Lexing.from_string source)
-
-let parse_exn source =
-  match parse source with
-  | Ok program -> program
-  | Error error ->
-      assert_failure
-        (Printf.sprintf "expected parsing to succeed:\n%s"
-           (Core.Error.to_string_hum error))
-
-let assert_parse_error source =
-  match parse source with
-  | Error _ -> ()
-  | Ok program ->
-      assert_failure
-        (Printf.sprintf "expected parsing to fail, got:\n%s" (show_prog program))
 
 let valid_programs =
   [

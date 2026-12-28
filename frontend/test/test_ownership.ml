@@ -1,0 +1,257 @@
+open OUnit2
+open Frontend_test_support
+open Ast
+module T = Typing.Typed_ast
+module D = Desugaring.Desugared_ast
+
+let test_prefixes _ =
+  let program =
+    parse_exn
+      "fun main() {\n\
+       let a = unique User {};\n\
+       let b = move /* transfer */ a;\n\
+       let x = move(1);\n\
+       }"
+  in
+  let functions, _, _, _ = partition_declarations program in
+  let init = function
+    | { elt = Decl (Ordinary (_, _, Some value, _)); _ } -> value
+    | _ -> assert_failure "expected initialized local"
+  in
+  let main = (List.hd functions).elt in
+  match List.map init main.body with
+  | [
+   { elt = Unique { elt = ObjInit _; _ }; loc };
+   { elt = Move { elt = Id "a"; loc = src }; _ };
+   { elt = Call ({ elt = Id "move"; _ }, _); _ };
+  ] ->
+      assert_equal ("", (2, 9), (2, 23)) loc;
+      assert_equal ("", (3, 29), (3, 30)) src
+  | _ -> assert_failure (show_prog program)
+
+let header =
+  {|class User {
+  let age: i32 = 20;
+  fun escape() => User { return this; }
+}
+fun consume(x: User) {}
+fun take(x: Unique<User>) {}
+fun read(x: Unique<User>) => i32 { return x.age; }
+fun make() => Unique<User> { return unique User {}; }
+fun pair(x: Unique<User>, y: Unique<User>) {}
+fun later(x: Unique<User>, value: i32) {}
+|}
+
+let cuda_header = "enable cuda;\n" ^ header
+
+let test_host_and_device _ =
+  assert_program_type_checks
+    (cuda_header
+   ^ "@device fun helper() {} fun test() { let a = unique User {}; a.age += 1; \
+      }")
+
+let local body = "fun test() { let a = unique User {}; " ^ body ^ " }"
+
+let test_owner_errors _ =
+  List.iter
+    (fun (body, diagnostic) ->
+      assert_program_type_error ~filename:"ownership.bl"
+        ~expected:[ diagnostic ]
+        (header ^ local body))
+    [
+      ("while true { take(move a); }", "Use of possibly moved owner a");
+      ( "while true { let b = move a; break; } take(move a);",
+        "Use of moved owner a" );
+      ("for i in 0..a.age { take(move a); }", "Use of possibly moved owner a");
+      ( "for i in [1,2] { take(move a); if i == 1 { continue; } a = make(); }",
+        "Use of possibly moved owner a" );
+      ( "while true { while true { take(move a); break; } continue; }",
+        "Use of possibly moved owner a" );
+      ( "for i in 0..2 { take(move a); break; } take(move a);",
+        "Use of possibly moved owner a" );
+      ("let b = make(); a = b;", "Use move b");
+      ("const b = move a; b = make();", "constant binding");
+      ("a += make();", "requires a numeric target");
+      ("let b = make(); b = move a; take(move a);", "Use of moved owner a");
+      ("take(move a); a = unique User { age = a.age };", "Use of moved owner a");
+      ( "take(move a); if true { a = make(); } take(move a);",
+        "Use of possibly moved owner a" );
+      ( "take(move a); while false { a = make(); } take(move a);",
+        "Use of possibly moved owner a" );
+    ]
+
+let test_loop_transfers _ =
+  List.iter
+    (fun body -> assert_program_type_checks (header ^ local body))
+    [
+      "while a.age > 0 { take(move a); a = make(); } take(move a);";
+      "take(move a); while true { a = make(); break; } take(move a);";
+      "for i in 0..3 { if i == 1 { take(move a); return; } } take(move a);";
+      "for i in [1,2] { if i == 1 { let b = move a; a = move b; continue; } } \
+       take(move a);";
+    ]
+
+let rejected =
+  let cases =
+    [
+      ("implicit argument", "take(a);");
+      ("implicit annotated copy", "let b: Unique<User> = a;");
+      ("call after move", "take(move a); take(move a);");
+      ("double argument", "pair(move a, move a);");
+      ("later argument", "later(move a, a.age);");
+      ("conditional use", "if true { take(move a); } let age = a.age;");
+      ("conditional move", "if true { take(move a); } take(move a);");
+      ("store after transfer", "a.age = read(move a);");
+      ("non-owning return slot", "let b: User = make();");
+      ("uninitialized", "let b: Unique<User>;");
+      ("manual adoption", "let b: Unique<User> = new User {};");
+      ("null adoption", "let b: Unique<User> = null;");
+      ("free returned owner", "free make();");
+      ("discard into tuple", "let t = (make(), 1);");
+      ("nested owner", "let b: Unique<Unique<User>> = move a;");
+      ("copy", "let b = a;");
+      ("raw alias", "let b: User = a;");
+      ("typed transfer", "let b: User = move a;");
+      ("assignment", "a = new User {};");
+      ("free", "free a;");
+      ("double move", "let b = move a; let c = move a;");
+      ("read after move", "let b = move a; let c = a.age;");
+      ("write after move", "let b = move a; a.age += 1;");
+      ("free after move", "let b = move a; free a;");
+      ("branch transfer", "if true { let b = move a; } take(move a);");
+      ("loop shadow", "for a in 0..3 {}");
+      ("unmanaged move", "let b = new User {}; let c = move b;");
+      ("call", "consume(a);");
+      ("method", "let b = a.escape();");
+      ("temporary argument", "consume(unique User {});");
+      ("moved argument", "consume(move a);");
+      ("capture", "let f: () -> i32 = fn[a]() { return a.age; };");
+      ("tuple", "let pair = (a, 1);");
+      ("array", "let items = [a];");
+      ("temporary projection", "let age = (unique User {}).age;");
+    ]
+  in
+  let locals = List.map (fun (name, body) -> (name, local body)) cases in
+  let other =
+    [
+      ( "implicit return",
+        "fun test(x: Unique<User>) => Unique<User> { return x; }" );
+      ("unmanaged return", "fun test() => Unique<User> { return new User {}; }");
+      ("unmanaged argument", "fun test(x: User) { take(x); }");
+      ( "mismatched owner",
+        "class Other {} fun test(x: Unique<Other>) { take(move x); }" );
+      ( "mismatched replacement",
+        "class Other {} fun f(x: Unique<User>) { x = unique Other {}; }" );
+      ("prototype mismatch", "fun f(x: Unique<User>); fun f(x: User) {}");
+      ("duplicate parameters", "fun f(x: Unique<User>, x: Unique<User>) {}");
+      ( "captured parameter",
+        "fun f(x: Unique<User>) { let cb: () -> i32 = fn[x]() { return x.age; \
+         }; }" );
+      ("C argument", "@C fun f(x: Unique<User>);");
+      ("C result", "@C fun f() => Unique<User>;");
+      ("C callback", "@C fun f(cb: (Unique<User>) -> i32);");
+      ("device parameter", "@device fun f(x: Unique<User>) {}");
+      ("main signature", "fun main(x: Unique<User>) => i32 { return x.age; }");
+      ("tuple signature", "fun f(x: (Unique<User>, i32)) {}");
+      ("owner field", "class Holder { let x: Unique<User>; }");
+      ("scalar", "type Bad = Unique<i32>;");
+      ( "invalid alias after inference",
+        "class Bad { let s = \"text\"; } type Owner = Unique<Bad>;" );
+      ("return", "fun test() => User { let a = unique User {}; return a; }");
+      ( "moved return",
+        "fun test() => User { let a = unique User {}; return move a; }" );
+      ("global", "let a = unique User {};");
+      ("field", "class Box { let u = unique User {}; }");
+      ( "reference field",
+        "class Box { let u = new User {}; } fun test() { let b = unique Box \
+         {}; }" );
+      ( "array field",
+        "class Box { let xs = [1,2]; } fun test() { let b = unique Box {}; }" );
+      ("device", "@device fun test() { let a = unique User {}; }");
+    ]
+  in
+  List.map
+    (fun (name, source) ->
+      name >:: fun _ ->
+      assert_program_type_error ~filename:"ownership.bl" (cuda_header ^ source))
+    (locals @ other)
+
+let user_class = "class User { let age: i32 = 1; }\n"
+
+let test_lowering _ =
+  let typed =
+    type_program_exn
+      (user_class
+     ^ {|fun read() => i32 {
+  let a = unique User {};
+  let b = move a;
+  let c = unique User {};
+  return b.age + c.age;
+}|}
+      )
+  in
+  let (D.Prog (_, functions, _, _, _, _)) =
+    get_ok (Desugaring.Desugar.desugar_prog typed)
+  in
+  let body = (List.hd functions).body in
+  match List.rev body with
+  | D.Ret (Some (Id (result, _)))
+    :: D.Free [ Id ("c", _); Id ("b", _) ]
+    :: D.Decl (temp, _, Util.Gpu.Initialized (Bop _), true)
+    :: _ ->
+      assert_equal result temp
+  | _ -> assert_failure (Desugaring.Pprint_desugared_ast.show_block body)
+
+let test_lexical_scopes _ =
+  let typed =
+    type_program_exn
+      (user_class
+     ^ {|fun test() {
+  let a = unique User {};
+  while true {
+    let b = unique User {};
+    if a.age == 0 { let c = unique User {}; continue; }
+    break;
+  }
+  let b = move a;
+}|}
+      )
+  in
+  let (T.Prog (_, functions, _, _, _, _)) = typed in
+  match (List.hd functions).body with
+  | [ UniqueDecl _; While (_, body); UniqueDecl _; Drop [ Id ("b", _) ] ] -> (
+      match body with
+      | [ UniqueDecl _; If (_, branch, []); Drop [ Id ("b", _) ]; Break ] -> (
+          match branch with
+          | [ UniqueDecl _; Drop [ Id ("c", _); Id ("b", _) ]; Continue ] -> ()
+          | _ -> assert_failure "continue must drop c, then b")
+      | _ -> assert_failure "break must only drop b")
+  | _ -> assert_failure (Typing.Pprint_typed_ast.show_typed_program typed)
+
+let test_signature _ =
+  let typed =
+    type_program_exn
+      (header
+     ^ "fun forward(x: Unique<User>) => Unique<User> { return move x; }")
+  in
+  let (T.Prog (_, fns, _, _, _, _)) = typed in
+  let fn = List.find (fun (fn : T.fdecl) -> fn.fname = "forward") fns in
+  let ty = T.TUnique (TRef (RClass "User")) in
+  assert_equal [ (ty, "x") ] fn.args;
+  assert_equal (T.RetVal ty) fn.frtyp;
+  match fn.body with
+  | [ T.Ret (Some (Move ("x", _, _))) ] -> ()
+  | _ -> assert_failure "the returned owner must leave without a drop"
+
+let suite =
+  "unique locals"
+  >::: [
+         "explicit signature and transfer" >:: test_signature;
+         "contextual prefixes and locations" >:: test_prefixes;
+         "evaluate before reverse cleanup" >:: test_lowering;
+         "loop exits and name reuse" >:: test_lexical_scopes;
+         "host locals with CUDA enabled" >:: test_host_and_device;
+         "loop ownership transfers" >:: test_loop_transfers;
+         "invalid owner uses" >:: test_owner_errors;
+         "invalid ownership" >::: rejected;
+       ]

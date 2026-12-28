@@ -5,7 +5,86 @@
 Blink is a small, statically typed language that compiles to native code through
 LLVM. It combines type inference, generic functions, classes and interfaces,
 and explicit lambda captures. Each source file is a module, and `@C` declarations
-let you call C functions directly. Memory management is explicit with `free`.
+let you call C functions directly. Use `unique` for automatic cleanup of local
+objects with scalar fields. Allocations made with `new` still use manual `free`.
+
+### Unique ownership
+
+`Unique<T>` gives a local or parameter sole ownership of a heap object.
+Use `unique` to allocate it and `move` to transfer a named owner.
+
+```blink
+class User { let age: i32; }
+
+fun birthday(user: Unique<User>) => Unique<User> {
+    user.age += 1;
+    return move user;
+}
+
+fun main() => i32 {
+    let first: Unique<User> = unique User { age = 41 };
+    let current = birthday(move first);
+    return current.age;
+}
+```
+
+The caller loses access to `first` when it calls `birthday`. The function
+transfers the same object back to the caller. Blink infers `Unique<User>` for
+`current`, saves the returned age, and frees the object. Fresh allocations and
+owning call results can go directly into a binding, argument, or return.
+Discarding an owning call result frees it immediately.
+
+A mutable local or parameter can take a fresh allocation, an explicit move,
+or a call result of the same owner type. Assignment evaluates the right-hand
+side once, frees the old object if the destination still owns it, then stores
+the replacement.
+
+```blink
+let a = unique User { age = 20 };
+a = unique User { age = a.age + 1 }; // Read the age before freeing the old object.
+let b = move a;
+a = birthday(move b);               // Reinitialize a. Now b is empty.
+a = birthday(move a);               // The call takes and returns the object.
+```
+
+A moved binding can receive a new value. Reading it or moving it again
+requires a live value on every path. An unconditional assignment restores
+that guarantee after a conditional move. Assigning only inside a loop may
+leave the binding empty if the loop never runs. Blink rejects direct
+self-moves (`a = move a`) and reassignment of `const` bindings.
+
+Blink frees live owners in reverse binding order on normal block exit,
+`return`, `break`, and `continue`. A function frees any parameters it still
+owns after its locals. If only one branch consumes a value, Blink prevents
+reads until reassignment and frees the object on the path that still owns it.
+
+Owners currently support host classes with boolean, integer, and floating-point
+fields. You can read fields and write mutable ones. You cannot copy, manually
+free, or capture an owner. Method calls on an owned receiver, owned
+fields and arrays, and transfers through C or CUDA signatures are unsupported.
+
+A loop can move an outer owner into a call or a nested local. For example,
+each iteration here returns ownership to `user` before the next one starts.
+
+```blink
+let user = unique User { age = 32 };
+for i in 0..10 {
+    user = birthday(move user);
+}
+return user.age; // 42
+```
+
+Blink checks every path to the next iteration, including `continue`. If a
+path leaves a binding empty, assign a new value before reading or moving it
+again. A `break` affects ownership after the loop. A `return` exits the
+function and does not affect other iterations. A `while` condition can
+consume an owner even when the body never runs. Moves in the upper bound
+of a range and in the arms of a conditional expression remain unsupported.
+
+See [local moves](examples/classes/unique.bl) and
+[transfers across calls](examples/classes/unique_transfer.bl).
+
+### Language examples
 
 Character literals use single quotes, as in `'A'`, `'\n'`, and `'\xff'`.
 `char` is another spelling for `u8`. Character literals have values from 0 to

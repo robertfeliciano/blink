@@ -181,6 +181,7 @@ let template state name args =
       template
 
 let rec normalize ?(chain = []) state = function
+  | TUnique t -> TUnique (normalize ~chain state t)
   | TTuple ts -> TTuple (List.map (normalize ~chain state) ts)
   | TRef (RGeneric (name, args)) ->
       let owner = template state name args in

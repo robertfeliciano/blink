@@ -94,21 +94,26 @@ let type_annotations (tc : Tctxt.t) =
       (i.elt, e'))
 
 let validate_c_signature node annotations typed_args typed_ret =
-  let rec contains_tuple = function
-    | Typed_ast.TTuple _ -> true
-    | TRef (RArray (ty, _)) -> contains_tuple ty
-    | TRef (RFun (args, ret)) ->
-        List.exists contains_tuple args || contains_ret ret
+  let rec contains predicate ty =
+    predicate ty
+    ||
+    match ty with
+    | Typed_ast.TTuple ts -> List.exists (contains predicate) ts
+    | TRef (RArray (ty, _)) -> contains predicate ty
+    | TRef (RFun (args, ret)) -> in_signature predicate args ret
     | _ -> false
-  and contains_ret = function
-    | RetVoid -> false
-    | RetVal ty -> contains_tuple ty
+  and in_signature predicate args ret =
+    List.exists (contains predicate) args
+    || match ret with RetVoid -> false | RetVal ty -> contains predicate ty
   in
-  if
-    has_annotation "C" annotations
-    && (List.exists (fun (ty, _) -> contains_tuple ty) typed_args
-       || contains_ret typed_ret)
-  then type_error node "Tuples are not supported in @C signatures."
+  if has_annotation "C" annotations then (
+    let has predicate =
+      in_signature predicate (List.map fst typed_args) typed_ret
+    in
+    if has (function TUnique _ -> true | _ -> false) then
+      type_error node "Unique ownership is not supported in @C signatures.";
+    if has (function TTuple _ -> true | _ -> false) then
+      type_error node "Tuples are not supported in @C signatures.")
 
 let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
     Typed_ast.fdecl =
@@ -120,6 +125,10 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
   in
   let args', frtyp' = validate_and_convert_signature fn tc args frtyp in
   validate_c_signature fn annotations args' frtyp';
+  if
+    enclosing_class = None && fname = "main"
+    && Ownership.unique_signature args' frtyp'
+  then type_error fn "main cannot receive or return a unique owner.";
   let execution_space =
     match enclosing_class with
     | Some _ -> Gpu.Host
@@ -131,7 +140,7 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
     match frtyp' with RetVoid -> () | RetVal ty -> check_gpu_scalar fn ty);
   let body_context =
     List.fold_left
-      (fun acc (ty, id) -> add_local acc id (ty, false))
+      (fun acc (ty, id) -> bind_parameter fn acc id ty)
       { tc with execution_space }
       args'
   in
@@ -152,7 +161,7 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
     frtyp = frtyp';
     fname;
     args = args';
-    body = typed_body;
+    body = Ownership.plan args' frtyp' typed_body;
     inline;
   }
 
@@ -251,9 +260,11 @@ let create_proto_ctxt (tc : Tctxt.t) (pns : proto node list) : Tctxt.t =
               (Printf.sprintf "Function prototype with name %s already defined."
                  pn.elt.fname)
         | None ->
-            let func_type =
-              validate_and_convert_function_ty pn tc pn.elt.args pn.elt.frtyp
+            let args, ret =
+              validate_and_convert_signature pn tc pn.elt.args pn.elt.frtyp
             in
+            validate_c_signature pn pn.elt.annotations args ret;
+            let func_type = Typed_ast.TRef (RFun (List.map fst args, ret)) in
             let externally_defined = has_annotation "C" pn.elt.annotations in
             let new_tc =
               Tctxt.set_proto tc pn.elt.fname (func_type, externally_defined)
@@ -832,6 +843,7 @@ let create_generic_ctxt nominals tc fns pns =
     | TTuple ts ->
         Ast.validate_tuple_arity type_error node ts;
         List.iter (validate_ty node) ts
+    | TUnique t -> validate_ty node t
     | TParam _ -> ()
     | TRef (RGeneric (name, args)) ->
         ignore (Nominal_generics.template nominals name args);
@@ -936,16 +948,6 @@ let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
   in
   let interfaces = Ast.interface_declarations prog in
   let interface_ctxt = create_interface_ctxt class_names interfaces in
-  (* Validate alias targets even when unused, using the same rules as every
-     source annotation. Generic targets have already been specialized. *)
-  let (Prog (_, declarations)) = prog in
-  List.iter
-    (fun item ->
-      match item.elt.declaration with
-      | TypeAlias alias ->
-          typecheck_ty alias.elt.target interface_ctxt alias.elt.target.elt
-      | _ -> ())
-    declarations;
   Hashtbl.iter
     (fun _ (instance : Nominal_generics.instance) ->
       List.iter
@@ -973,6 +975,17 @@ let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
   (* Field defaults may call module functions too. Collect every function header
      before checking initializers, just as we do before checking function bodies. *)
   let fc, classes_with_fields = create_class_ctxt fc cns in
+  (* Validate even unused aliases after field inference, when Unique
+     targets can be checked against the complete class layout. *)
+  let (Prog (_, declarations)) = prog in
+  List.iter
+    (fun item ->
+      match item.elt.declaration with
+      | TypeAlias alias ->
+          typecheck_ty ~allow_unique:true alias.elt.target fc
+            alias.elt.target.elt
+      | _ -> ())
+    declarations;
   validate_impl_fields fc cns;
   let typed_classes =
     List.map

@@ -1,5 +1,6 @@
 open OUnit2
 open Module_test_support
+open Test_support
 open Ast
 
 let helper = ([ "helper" ], "export fun answer() => i32 { return 42; }")
@@ -637,13 +638,9 @@ fun main() => i32 {
                  );
                ]
            in
-           match Typing.Type.type_prog program with
-           | Ok _ ->
-               assert_failure
-                 "Nominally different C parameter types must conflict"
-           | Error error ->
-               assert_contains ~substring:"Conflicting @C signatures"
-                 (Core.Error.to_string_hum error) );
+           assert_diagnostic
+             [ "Conflicting @C signatures" ]
+             (Frontend_test_support.type_error_message program) );
          ( "non-default constructor signature" >:: fun _ ->
            let program =
              resolved
@@ -654,13 +651,9 @@ fun main() => i32 {
                  main "let b: helper.Box; return b.value;";
                ]
            in
-           match Typing.Type.type_prog program with
-           | Ok _ ->
-               assert_failure
-                 "A default initializer cannot supply constructor arguments"
-           | Error error ->
-               assert_contains ~substring:"must take no arguments"
-                 (Core.Error.to_string_hum error) );
+           assert_diagnostic
+             [ "must take no arguments" ]
+             (Frontend_test_support.type_error_message program) );
          ( "C signatures conflict" >:: fun _ ->
            let program =
              resolved
@@ -672,14 +665,9 @@ fun main() => i32 {
                  );
                ]
            in
-           match Typing.Type.type_prog program with
-           | Ok _ -> assert_failure "Expected C signature conflict"
-           | Error error ->
-               let message = Core.Error.to_string_hum error in
-               assert_contains ~substring:"Conflicting @C signatures for puts"
-                 message;
-               assert_contains ~substring:"right.bl" message;
-               assert_contains ~substring:"left.bl" message );
+           assert_diagnostic
+             [ "Conflicting @C signatures for puts"; "right.bl"; "left.bl" ]
+             (Frontend_test_support.type_error_message program) );
          ( "nominal mismatch uses readable names" >:: fun _ ->
            let program =
              resolved
@@ -691,15 +679,10 @@ fun main() => i32 {
                     left.Box = new right.Box { value = 42 }; return 0; }" );
                ]
            in
-           match Typing.Type.type_prog program with
-           | Ok _ -> assert_failure "Expected distinct nominal types"
-           | Error error ->
-               let message =
-                 Modules.Module_symbols.display_names
-                   (Core.Error.to_string_hum error)
-               in
-               assert_contains ~substring:"left.Box" message;
-               assert_contains ~substring:"right.Box" message );
+           assert_diagnostic
+             [ "left.Box"; "right.Box" ]
+             (Frontend_test_support.type_error_message program
+             |> Modules.Module_symbols.display_names) );
          rejects "private function" "private"
            [
              ([ "helper" ], "fun answer() => i32 { return 42; }");

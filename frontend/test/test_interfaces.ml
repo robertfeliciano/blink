@@ -1,47 +1,22 @@
 open OUnit2
+open Frontend_test_support
 module DA = Desugaring.Desugared_ast
 
-let parse_exn source =
-  let lexbuf = Lexing.from_string source in
-  lexbuf.lex_curr_p <-
-    { lexbuf.lex_curr_p with pos_fname = "interface-fixture.bl" };
-  match Parsing.Parse.parse_prog lexbuf with
-  | Ok program -> program
-  | Error error -> assert_failure (Core.Error.to_string_hum error)
-
-let type_exn source =
-  match Typing.Type.type_prog (parse_exn source) with
-  | Ok program -> program
-  | Error error -> assert_failure (Core.Error.to_string_hum error)
-
-let positive name source = name >:: fun _ -> ignore (type_exn source)
+let filename = "interface-fixture.bl"
+let parse_exn = parse_exn ~filename
+let type_exn source = type_program_exn ~filename source
+let positive = accepts ~filename
 
 let negative ?(line = 1) name expected source =
   name >:: fun _ ->
-  match Typing.Type.type_prog (parse_exn source) with
-  | Error error ->
-      let message = Core.Error.to_string_hum error in
-      List.iter
-        (fun substring ->
-          assert_bool
-            (Printf.sprintf "expected %S in diagnostic:\n%s" substring message)
-            (Core.String.is_substring message ~substring))
-        [
-          "Type Error:";
-          expected;
-          Printf.sprintf "interface-fixture.bl:%d:" line;
-        ]
-  | Ok _ -> assert_failure "expected interface type checking to fail"
+  assert_program_type_error ~filename
+    ~expected:[ expected; Printf.sprintf "%s:%d:" filename line ]
+    source
 
 let contract = "interface I { fun value(input: i32) => i32; }\n"
 
 let implementation =
   "class C impl I { fun value(other: i32) => i32 { return other; } }\n"
-
-let rejects_syntax source =
-  match Parsing.Parse.parse_prog (Lexing.from_string source) with
-  | Error _ -> ()
-  | Ok _ -> assert_failure ("expected invalid interface syntax: " ^ source)
 
 let field_suite =
   "interface fields"
@@ -76,7 +51,7 @@ let field_suite =
            | _ -> assert_failure "expected an interface declaration" );
          ( "fields need explicit types, no initializers, and precede methods"
          >:: fun _ ->
-           List.iter rejects_syntax
+           List.iter assert_parse_error
              [
                "interface I { let count; }";
                "interface I { const count; }";
@@ -158,9 +133,8 @@ fun write(item: I) => void { item.count = 42; }
              (List.map
                 (fun (field : Typing.Typed_ast.ifield) -> field.fconst)
                 typed_fields);
-           match Desugaring.Desugar.desugar_prog typed with
-           | Error error -> assert_failure (Core.Error.to_string_hum error)
-           | Ok (DA.Prog (_, functions, _, _, _, [ interface ])) ->
+           match get_ok (Desugaring.Desugar.desugar_prog typed) with
+           | DA.Prog (_, functions, _, _, _, [ interface ]) ->
                assert_equal [ "count"; "label" ]
                  (List.map
                     (fun (field : DA.ifield) -> field.fieldName)
@@ -197,7 +171,7 @@ fun write(item: I) => void { item.count = 42; }
                       | DA.Assn (DA.InterfaceProj (_, 0, _), _, _) -> true
                       | _ -> false)
                     (body "write"))
-           | Ok _ -> assert_failure "expected one lowered interface" );
+           | _ -> assert_failure "expected one lowered interface" );
        ]
 
 let suite =
@@ -224,13 +198,7 @@ let suite =
                  ((List.hd interface.elt.protos).loc <> Util.Range.norange)
            | _ -> assert_failure "expected one exported interface" );
          ( "interface bodies contain prototypes" >:: fun _ ->
-           match
-             Parsing.Parse.parse_prog
-               (Lexing.from_string
-                  "interface I { fun value() => i32 { return 1; } }")
-           with
-           | Error _ -> ()
-           | Ok _ -> assert_failure "interface method bodies must be rejected"
+           assert_parse_error "interface I { fun value() => i32 { return 1; } }"
          );
          positive "matching signatures ignore parameter names"
            (contract ^ implementation);
@@ -353,9 +321,8 @@ fun main() => i32 {
   return callback(2);
 }|}
            in
-           match Desugaring.Desugar.desugar_prog typed with
-           | Error error -> assert_failure (Core.Error.to_string_hum error)
-           | Ok (DA.Prog (_, functions, classes, _, _, _)) ->
+           match get_ok (Desugaring.Desugar.desugar_prog typed) with
+           | DA.Prog (_, functions, classes, _, _, _) ->
                let class_named name =
                  List.find
                    (fun (class_ : DA.cdecl) -> class_.cname = name)
@@ -421,19 +388,17 @@ fun main() => i32 {
              (Core.String.is_substring
                 (Typing.Pprint_typed_ast.show_typed_program typed)
                 ~substring:"interface I");
-           match Desugaring.Desugar.desugar_prog typed with
-           | Error error -> assert_failure (Core.Error.to_string_hum error)
-           | Ok
-               (DA.Prog
-                  ( _,
-                    functions,
-                    [
-                      ({ cname = "C"; impls = [ { iname = "I"; methods } ]; _ }
-                       as class_);
-                    ],
-                    _,
-                    _,
-                    [ { iname = "I"; protos; fields = [] } ] )) -> (
+           match get_ok (Desugaring.Desugar.desugar_prog typed) with
+           | DA.Prog
+               ( _,
+                 functions,
+                 [
+                   ({ cname = "C"; impls = [ { iname = "I"; methods } ]; _ } as
+                    class_);
+                 ],
+                 _,
+                 _,
+                 [ { iname = "I"; protos; fields = [] } ] ) -> (
                let printed_class =
                  Desugaring.Pprint_desugared_ast.show_cdecl class_
                in
@@ -487,7 +452,7 @@ fun main() => i32 {
                | _ ->
                    assert_failure
                      "expected explicit concrete-to-interface conversion")
-           | Ok _ ->
+           | _ ->
                assert_failure "expected interface and implementation metadata"
          );
        ]

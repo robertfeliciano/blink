@@ -1,0 +1,30 @@
+class User {
+    let age: i32;
+}
+
+fun choose(first: bool) => Unique<User> {
+    let a = unique User { age = 20 };
+    let b = unique User { age = 22 };
+    if first {
+        return move a; // The function frees b.
+    }
+    return move b; // The function frees a.
+}
+
+fun birthday(user: Unique<User>) => Unique<User> {
+    user.age += 1;
+    return move user;
+}
+
+fun age(user: Unique<User>) => i32 {
+    return user.age; // The function saves the age, then frees user.
+}
+
+fun main() => i32 {
+    let first: Unique<User> = choose(true);
+    for i in 0..2 {
+        // Each iteration gives ownership back before the next move.
+        first = birthday(move first);
+    }
+    return age(move first) + age(unique User { age = 20 });
+}

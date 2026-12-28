@@ -3,12 +3,7 @@ open Ast
 module Loader = Modules.Module_loader
 module Model = Modules.Module_model
 
-let parse source =
-  let lexbuf = Lexing.from_string source in
-  lexbuf.lex_curr_p <- { lexbuf.lex_curr_p with pos_fname = "input.bl" };
-  match Parsing.Parse.parse_prog_diagnostic lexbuf with
-  | Ok program -> program
-  | Error error -> assert_failure error.message
+let parse = Frontend_test_support.parse_exn ~filename:"input.bl"
 
 let import name =
   match program_imports (parse ("import " ^ name ^ ";")) with
@@ -243,11 +238,7 @@ let test_syntax _ =
       assert_equal [ true; true; false ]
         (List.map (fun d -> Option.is_some d.elt.export_loc) rest)
   | _ -> assert_failure "imports and declarations");
-  List.iter
-    (fun source ->
-      match Parsing.Parse.parse_prog (Lexing.from_string source) with
-      | Error _ -> ()
-      | Ok _ -> assert_failure ("unexpectedly accepted: " ^ source))
+  List.iter Frontend_test_support.assert_parse_error
     [
       "import ;";
       "import a.;";
@@ -281,16 +272,8 @@ let test_syntax _ =
 
 let test_qualified_uses _ =
   List.iter
-    (fun source ->
-      let program = parse source in
-      match Typing.Type.type_prog program with
-      | Ok _ -> assert_failure "unresolved class name reached typing"
-      | Error error ->
-          assert_bool
-            (Core.Error.to_string_hum error)
-            (Core.String.is_substring
-               (Core.Error.to_string_hum error)
-               ~substring:"Qualified class names"))
+    (Frontend_test_support.assert_program_type_error ~filename:"input.bl"
+       ~expected:[ "Qualified class names" ])
     [
       "fun f(x: geo.Circle) {}";
       "fun f() { let x = new geo.Circle { radius = 1 }; }";

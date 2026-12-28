@@ -35,6 +35,7 @@ type ty =
   | TFloat of float_ty
   | TRef of ref_ty
   | TParam of id node
+  | TUnique of ty
   | TTuple of ty list
 (* | TOpt of ty *)
 
@@ -123,6 +124,8 @@ type exp =
   | Array of exp node list * bool (* elements, on_heap *)
   | Cast of exp node * ty
   | ObjInit of ref_ty node * (id node * exp node) list
+  | Unique of exp node
+  | Move of exp node
   | Lambda of exp node list * id list * block (* scope, args, body *)
   | TypedLambda of
       exp node list
@@ -305,6 +308,8 @@ let type_mappers ty =
       | Index (e1, e2) -> Index (exp e1, exp e2)
       | Array (es, on_heap) -> Array (List.map exp es, on_heap)
       | Cast (e, t) -> Cast (exp e, ty t)
+      | Unique e -> Unique (exp e)
+      | Move e -> Move (exp e)
       | ObjInit (cn, fields) ->
           let cn =
             match ty (TRef cn.elt) with
@@ -389,6 +394,7 @@ let map_cdecl_types ty (cn : cdecl node) =
 
 let rec exists_type_param predicate = function
   | TTuple ts -> List.exists (exists_type_param predicate) ts
+  | TUnique t -> exists_type_param predicate t
   | TParam p -> predicate p
   | TRef (RArray (ty, _)) -> exists_type_param predicate ty
   | TRef (RGeneric (_, args)) -> List.exists (exists_type_param predicate) args
@@ -402,6 +408,7 @@ let rec exists_type_param predicate = function
 
 let rec substitute_type_params lookup = function
   | TTuple ts -> TTuple (List.map (substitute_type_params lookup) ts)
+  | TUnique t -> TUnique (substitute_type_params lookup t)
   | TParam p -> lookup p
   | TRef (RGeneric (name, args)) ->
       TRef (RGeneric (name, List.map (substitute_type_params lookup) args))
@@ -417,6 +424,7 @@ let rec substitute_type_params lookup = function
   | ty -> ty
 
 let rec bind_type_params params = function
+  | TUnique t -> TUnique (bind_type_params params t)
   | TTuple ts -> TTuple (List.map (bind_type_params params) ts)
   | TRef (RClass cn) as t -> (
       match unqualified_id cn with
@@ -535,6 +543,7 @@ and show_ret_ty ?(lvl = 0) = function
 
 and show_ty ?(lvl = 0) = function
   | TTuple ts -> "(" ^ String.concat ", " (List.map (show_ty ~lvl) ts) ^ ")"
+  | TUnique t -> "Unique<" ^ show_ty ~lvl t ^ ">"
   | TParam name -> "TParam(" ^ name.elt ^ ")"
   | TBool -> "TBool"
   | TInt it -> Printf.sprintf "TInt(%s)" (show_int_ty it)
@@ -593,6 +602,9 @@ let rec show_exp ?(lvl = 0) = function
         (show_ty ~lvl:(lvl + 1) t)
   | Proj (e, i) ->
       Printf.sprintf "%sProj(%s, %s)" (indent lvl) (show_node show_exp e) i
+  | Unique e ->
+      Printf.sprintf "%sUnique(%s)" (indent lvl) (show_node show_exp e)
+  | Move e -> Printf.sprintf "%sMove(%s)" (indent lvl) (show_node show_exp e)
   | ObjInit (cn, fields) ->
       let fields_s =
         String.concat ";\n"

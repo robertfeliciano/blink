@@ -16,15 +16,29 @@ let program lexbuf =
   let module I = Parser.MenhirInterpreter in
   let pending = ref [] in
   let last = ref (lexbuf.Lexing.lex_curr_p, lexbuf.lex_curr_p) in
+  let read () =
+    match !pending with
+    | token :: rest ->
+        pending := rest;
+        token
+    | [] ->
+        let token = Lexer.read lexbuf in
+        (token, lexbuf.lex_start_p, lexbuf.lex_curr_p)
+  in
   let next checkpoint =
-    let token, start, stop =
-      match !pending with
-      | token :: rest ->
-          pending := rest;
-          token
-      | [] ->
-          let token = Lexer.read lexbuf in
-          (token, lexbuf.lex_start_p, lexbuf.lex_curr_p)
+    let token, start, stop = read () in
+    (* Ownership prefixes need a following name. Keep ordinary identifiers,
+       including calls such as move(point, amount), intact. *)
+    let token =
+      match token with
+      | Parser.IDENT (("move" | "unique") as name) -> (
+          let lookahead = read () in
+          pending := lookahead :: !pending;
+          match lookahead with
+          | Parser.IDENT _, _, _ ->
+              if String.equal name "move" then Parser.MOVE else Parser.UNIQUE
+          | _ -> token)
+      | _ -> token
     in
     let suffix =
       match token with

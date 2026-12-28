@@ -1,4 +1,5 @@
 open OUnit2
+open Frontend_test_support
 open Ast
 module Ts = Typing.Type_stmt
 module Tc = Typing.Tctxt
@@ -23,41 +24,6 @@ let assert_type_error thunk =
 
 let type_exp ?expected ?(tc = Tc.empty) expression =
   Ts.type_exp ?expected tc (mk_node expression) None
-
-let parse_exn source =
-  match Parsing.Parse.parse_prog (Lexing.from_string source) with
-  | Ok program -> program
-  | Error error ->
-      assert_failure
-        (Printf.sprintf "test fixture did not parse: %s"
-           (Core.Error.to_string_hum error))
-
-let string_starts_with ~prefix value =
-  let prefix_length = String.length prefix in
-  String.length value >= prefix_length
-  && String.sub value 0 prefix_length = prefix
-
-let assert_program_type_error source =
-  match Typing.Type.type_prog (parse_exn source) with
-  | Error error ->
-      let message = Core.Error.to_string_hum error in
-      assert_bool
-        ("expected a Type Error, got: " ^ message)
-        (string_starts_with ~prefix:"Type Error:" message)
-  | Ok program ->
-      assert_failure
-        (Printf.sprintf "expected type checking to fail, got:\n%s"
-           (Typing.Pprint_typed_ast.show_typed_program program))
-
-let type_program_exn source =
-  match Typing.Type.type_prog (parse_exn source) with
-  | Ok program -> program
-  | Error error ->
-      assert_failure
-        (Printf.sprintf "expected type checking to succeed: %s"
-           (Core.Error.to_string_hum error))
-
-let assert_program_type_checks source = ignore (type_program_exn source)
 
 let test_literal_types _ =
   let _, int_ty = type_exp (Int (Z.of_int 1)) in
@@ -927,42 +893,14 @@ fun main() => i32 {
     ]
 
 let test_global_cycle_diagnostic _ =
-  match
-    Typing.Type.type_prog
-      (parse_exn "const first = second; const second = first;")
-  with
-  | Ok _ -> assert_failure "expected cyclic globals to fail"
-  | Error error ->
-      let message = Core.Error.to_string_hum error in
-      List.iter
-        (fun name ->
-          assert_bool
-            ("cycle diagnostic should identify " ^ name)
-            (Core.String.is_substring message ~substring:name))
-        [ "first"; "second" ]
+  assert_program_type_error ~expected:[ "first"; "second" ]
+    "const first = second; const second = first;"
 
 let test_global_initializer_error_range _ =
-  let lexbuf =
-    Lexing.from_string "const zero = 0;\nconst value = 10 /\n    zero;"
-  in
-  lexbuf.lex_curr_p <- { lexbuf.lex_curr_p with pos_fname = "global.bl" };
-  let ast =
-    match Parsing.Parse.parse_prog lexbuf with
-    | Ok program -> program
-    | Error error -> assert_failure (Core.Error.to_string_hum error)
-  in
-  match Typing.Type.type_prog ast with
-  | Ok _ -> assert_failure "expected division by a constant zero to fail"
-  | Error error ->
-      let message = Core.Error.to_string_hum error in
-      List.iter
-        (fun substring ->
-          assert_bool
-            ("expected initializer diagnostic to contain " ^ substring)
-            (Core.String.is_substring message ~substring))
-        [
-          "Error at global.bl:3:5:"; "Division by zero in constant expression.";
-        ]
+  assert_program_type_error ~filename:"global.bl"
+    ~expected:
+      [ "Error at global.bl:3:5:"; "Division by zero in constant expression." ]
+    "const zero = 0;\nconst value = 10 /\n    zero;"
 
 let generic_identity = "fun identity<T>(value: T) => T { return value; } "
 
@@ -1103,7 +1041,7 @@ let test_generic_instances _ =
   let instances program =
     let (Typed.Prog (_, fns, _, _, _, _)) = program in
     List.filter
-      (fun (fn : Typed.fdecl) -> string_starts_with ~prefix:"_BLG" fn.fname)
+      (fun (fn : Typed.fdecl) -> Core.String.is_prefix fn.fname ~prefix:"_BLG")
       fns
   in
   let fns = instances (type_program_exn source) in
@@ -1119,28 +1057,13 @@ let test_generic_expansion_limit _ =
   let source =
     "fun grow<T>(value: T) { grow([value, value]); } fun main() { grow(1); }"
   in
-  match Typing.Type.type_prog (parse_exn source) with
-  | Error error ->
-      assert_bool "expanding recursion reports its limit"
-        (Core.String.is_substring
-           (Core.Error.to_string_hum error)
-           ~substring:"specialization limit")
-  | Ok _ -> assert_failure "unbounded specialization should be rejected"
+  assert_program_type_error ~expected:[ "specialization limit" ] source
 
 let test_generic_diagnostic _ =
-  match
-    Typing.Type.type_prog
-      (parse_exn
-         "fun twice<T>(value: T) => T { return value + value; } fun main() { \
-          twice(\"hello\"); }")
-  with
-  | Error error ->
-      let msg = Core.Error.to_string_hum error in
-      List.iter
-        (fun substring ->
-          assert_bool msg (Core.String.is_substring msg ~substring))
-        [ "While specializing"; "twice<string>"; "requested at" ]
-  | Ok _ -> assert_failure "expected invalid specialization"
+  assert_program_type_error
+    ~expected:[ "While specializing"; "twice<string>"; "requested at" ]
+    "fun twice<T>(value: T) => T { return value + value; } fun main() { \
+     twice(\"hello\"); }"
 
 let suite =
   "Typing"
@@ -1206,14 +1129,9 @@ let suite =
          >::: List.map
                 (fun (name, source) ->
                   name >:: fun _ ->
-                  match Typing.Type.type_prog (parse_exn source) with
-                  | Error error ->
-                      let message = Core.Error.to_string_hum error in
-                      assert_bool
-                        ("expected an arity error, got: " ^ message)
-                        (Core.String.is_substring message
-                           ~substring:"invalid number of arguments")
-                  | Ok _ -> assert_failure "underapplication was accepted")
+                  assert_program_type_error
+                    ~expected:[ "invalid number of arguments" ]
+                    source)
                 Call_arity_fixtures.underapplication;
          "const assignment" >:: test_const_assignment_rejected;
          "const field assignment" >:: test_const_field_assignment_rejected;

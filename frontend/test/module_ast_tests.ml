@@ -1,12 +1,7 @@
 open OUnit2
 open Ast
 
-let parse source =
-  let lexbuf = Lexing.from_string source in
-  lexbuf.lex_curr_p <- { lexbuf.lex_curr_p with pos_fname = "module.bl" };
-  match Parsing.Parse.parse_prog lexbuf with
-  | Ok program -> program
-  | Error error -> assert_failure (Core.Error.to_string_hum error)
+let parse = Frontend_test_support.parse_exn ~filename:"module.bl"
 
 let declarations_source =
   "@C fun puts(text: string) => i32;\n\
@@ -57,9 +52,7 @@ let test_partition_and_export _ =
       assert_bool "printer must show explicit exports"
         (Core.String.is_prefix (show_top_level top) ~prefix:"export "))
     exported;
-  match Typing.Type.type_prog program with
-  | Error error -> assert_failure (Core.Error.to_string_hum error)
-  | Ok _ -> ()
+  ignore (Frontend_test_support.get_ok (Typing.Type.type_prog program))
 
 let test_exported_global_location _ =
   let program = parse "export const answer: i32 = 42;\nlet counter: i32;" in
@@ -123,14 +116,9 @@ let test_located_import _ =
   assert_bool "program printer must include imports"
     (Core.String.is_substring (show_prog program)
        ~substring:"import std.io as console;");
-  match Typing.Type.type_prog program with
-  | Ok _ -> assert_failure "unresolved imports must not be silently ignored"
-  | Error error ->
-      let message = Core.Error.to_string_hum error in
-      assert_bool "diagnostic must identify unresolved imports"
-        (Core.String.is_substring message ~substring:"Imports must be resolved");
-      assert_bool "diagnostic must identify the importing source"
-        (Core.String.is_substring message ~substring:"module.bl")
+  Test_support.assert_diagnostic
+    [ "Imports must be resolved"; "module.bl" ]
+    (Frontend_test_support.type_error_message program)
 
 let test_named_imports _ =
   List.iter

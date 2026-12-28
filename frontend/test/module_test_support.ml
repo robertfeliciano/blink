@@ -1,25 +1,10 @@
 open OUnit2
-
-let contains text substring =
-  let rec loop index =
-    index + String.length substring <= String.length text
-    && (String.sub text index (String.length substring) = substring
-       || loop (index + 1))
-  in
-  loop 0
-
-let assert_contains ~substring text =
-  assert_bool
-    (Printf.sprintf "Expected %S in:\n%s" substring text)
-    (contains text substring)
+open Test_support
 
 let parse_module (id, text) : Modules.Module_model.source =
   let filename = String.concat "/" id ^ ".bl" in
-  let lexbuf = Lexing.from_string text in
-  lexbuf.lex_curr_p <- { lexbuf.lex_curr_p with pos_fname = filename };
-  match Parsing.Parse.parse_prog_diagnostic lexbuf with
-  | Ok program -> { id; filename; program }
-  | Error diagnostic -> assert_failure diagnostic.message
+  let program = Frontend_test_support.parse_exn ~filename text in
+  { id; filename; program }
 
 let resolve sources =
   let graph : Modules.Module_model.graph =
@@ -40,9 +25,8 @@ let assert_resolution_error ~substring sources =
   | Error diagnostic -> assert_contains ~substring diagnostic.message
 
 let assert_types sources =
-  match Typing.Type.type_prog (resolved sources) with
-  | Ok _ -> ()
-  | Error error -> assert_failure (Core.Error.to_string_hum error)
+  ignore
+    (Frontend_test_support.get_ok (Typing.Type.type_prog (resolved sources)))
 
 let write_sources root files =
   let rec mkdir directory =

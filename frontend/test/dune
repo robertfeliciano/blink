@@ -3,10 +3,16 @@
  (wrapped false)
  (modules call_arity_fixtures))
 
+(library
+ (name frontend_test_support)
+ (modules frontend_test_support)
+ (libraries test_support blink.parsing blink.typing blink.ast ounit2 core))
+
 (test
  (name module_loader_tests)
  (modules module_loader_tests)
  (libraries
+  frontend_test_support
   blink.modules
   blink.ast
   blink.parsing
@@ -18,12 +24,20 @@
 (test
  (name module_ast_tests)
  (modules module_ast_tests)
- (libraries blink.modules blink.ast blink.parsing blink.typing ounit2 core))
+ (libraries
+  test_support
+  frontend_test_support
+  blink.modules
+  blink.ast
+  blink.parsing
+  blink.typing
+  ounit2
+  core))
 
 (library
  (name test_support)
  (wrapped false)
- (modules native_test_support)
+ (modules test_support native_test_support)
  (libraries ounit2 core core_unix))
 
 (test
@@ -36,11 +50,13 @@
   test_gpu
   test_type_aliases
   test_tuples
+  test_ownership
   test_desugaring
   test_interfaces
   test_generic_classes
   test_generic_interfaces)
  (libraries
+  frontend_test_support
   blink.parsing
   blink.desugaring
   blink.typing
@@ -77,6 +93,8 @@
  (wrapped false)
  (modules module_test_support)
  (libraries
+  frontend_test_support
+  test_support
   blink.modules
   blink.ast
   blink.parsing
@@ -89,6 +107,8 @@
  (name module_resolver_tests)
  (modules module_resolver_tests)
  (libraries
+  frontend_test_support
+  test_support
   module_test_support
   blink.modules
   blink.ast

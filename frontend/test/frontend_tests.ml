@@ -7,6 +7,7 @@ let suite =
          Test_gpu.suite;
          Test_type_aliases.suite;
          Test_tuples.suite;
+         Test_ownership.suite;
          Test_typing.suite;
          Test_desugaring.suite;
          Test_interfaces.suite;

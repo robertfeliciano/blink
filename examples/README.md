@@ -12,6 +12,8 @@
 | [annotations.bl](annotations.bl) | C interop and inline functions and methods | 20 |
 | [collections.bl](collections.bl) | Named imports, standard-library generic lists, circular linked storage, and interface inference | 42 |
 | [classes/main.bl](classes/main.bl) | Fields, defaults, mutation, and method calls | 52 |
+| [classes/unique.bl](classes/unique.bl) | Owner reassignment, reinitialization after a move, and automatic cleanup | 42 |
+| [classes/unique_transfer.bl](classes/unique_transfer.bl) | Owning parameters, conditional returns, and repeated moves in a loop | 42 |
 | [classes/arrays.bl](classes/arrays.bl) | Array fields and arrays of objects | 7 |
 | [classes/nested.bl](classes/nested.bl) | Nested objects and default field initializers | 44 |
 

@@ -5,6 +5,7 @@ let length_and_name name = string_of_int (String.length name) ^ name
 
 let rec encode_ty ty =
   match ty with
+  | T.TUnique t -> "u" ^ length_and_name (encode_ty t)
   | T.TTuple ts ->
       "t"
       ^ string_of_int (List.length ts)
@@ -45,6 +46,7 @@ let validate_array_length fail node size =
     fail node "array length is too large for this target"
 
 let rec validate_array_lengths fail node = function
+  | Ast.TUnique t -> validate_array_lengths fail node t
   | Ast.TTuple ts ->
       Ast.validate_tuple_arity fail node ts;
       List.iter (validate_array_lengths fail node) ts

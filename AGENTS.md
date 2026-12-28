@@ -134,6 +134,8 @@ Check operator precedence explicitly for new unary or binary operators.
 - `frontend/src/typing/typed_ast.ml` defines the typed representation.
 - `frontend/src/typing/type.ml` builds contexts and types declarations.
 - `frontend/src/typing/type_stmt.ml` types statements and expressions.
+- `frontend/src/typing/ownership.ml` tracks live, moved, and possibly moved owners in
+  lexical scopes and selects the owners to destroy on each block exit.
 - `frontend/src/typing/type_util.ml` provides type rules and helpers.
 - `frontend/src/typing/type_aliases.ml` expands transparent top-level aliases
   after module resolution and before generic specialization. Alias declarations
@@ -154,6 +156,21 @@ Check operator precedence explicitly for new unary or binary operators.
   files can use `Generics`, `Nominal_generics`, and `Generic_types` directly.
 
 Type failures are reported with source locations through `type_error` helpers.
+Host code supports `Unique<T>` for scalar-field classes in locals, parameters,
+and results. The parser recognizes the unqualified type constructor and keeps
+`unique` and `move` contextual. Source and typed trees use `TUnique`.
+`Ownership.plan` checks concrete functions and lambdas after argument inference.
+It tracks located reads and moves, joins reachable branches, saves return
+values before cleanup, and inserts `Drop` statements. A conditional
+transfer clears the pointer on the moved path and guards the eventual drop.
+Mutable owner assignments evaluate the replacement once and drop any remaining
+old value before restoring the binding. Loop analysis joins initial entry,
+fallthrough and `continue` to a fixed point. It joins `break` with normal exits
+separately. Each loop tracks only its own edges, after dropping the locals of
+exited scopes. A consuming `while` test lowers to a guard with an explicit
+`break` so both outcomes see the transfer. Desugaring erases the owner type
+and reuses ordinary declarations, class pointers and `Free`, keeping the
+bridge unchanged.
 Type aliases use `type Callback = (i32) -> i32;` and support exports, imports,
 forward references, and concrete generic targets, without alias type parameters.
 Typing validates unused declarations and expansion rejects cycles. Nominal targets
@@ -358,6 +375,9 @@ The native module targets the build host and uses position-independent code.
 
 ### Tests
 
+- `frontend/test/test_support.ml` checks diagnostic text across test suites.
+- `frontend/test/frontend_test_support.ml` parses and type-checks source fixtures
+  for frontend and module tests.
 - `frontend/test/frontend_tests.ml` gathers parser, typer, and desugar suites.
 - `frontend/test/module_{ast,loader,resolver}_tests.ml` test module phases.
 - `frontend/test/stdlib_collections_tests.ml` runs the actual collections modules
@@ -367,6 +387,9 @@ The native module targets the build host and uses position-independent code.
   behavior; `module_test_support.ml` provides reusable source fixtures.
 - `frontend/test/test_parsing.ml` contains parser unit tests.
 - `frontend/test/test_typing.ml` contains typing unit tests.
+- `frontend/test/test_ownership.ml` covers unique local parsing, invalid
+  transfers, lexical cleanup, and lowering. Native tests in `e2e.ml` observe
+  destruction order with the linker's `--wrap=free` at O0.
 - `frontend/test/test_gpu.ml` covers GPU annotations, built-ins, and typing rules.
 - `frontend/test/test_type_aliases.ml` covers alias syntax, source ranges,
   expansion, generic interactions, diagnostics, and transparent lowering.
@@ -379,7 +402,8 @@ The native module targets the build host and uses position-independent code.
 - `frontend/test/e2e.ml` compiles source text through the complete pipeline.
 - `frontend/test/backend_tests.ml` tests bridge/codegen with constructed ASTs.
 - `frontend/test/backend_fixture_compiler.ml` builds those backend fixtures.
-- `frontend/test/native_test_support.ml` links and runs generated native code.
+- `frontend/test/native_test_support.ml` builds compiler commands, checks CLI errors,
+  and links and runs generated native code.
 - `frontend/test/dune` defines all test and helper executables.
 
 Native tests run in OUnit-managed temporary directories.

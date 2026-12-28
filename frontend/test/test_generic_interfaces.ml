@@ -1,36 +1,17 @@
 open OUnit2
+open Frontend_test_support
 module T = Typing.Typed_ast
 module D = Desugaring.Desugared_ast
 
-let parse source =
-  let lexbuf = Lexing.from_string source in
-  lexbuf.lex_curr_p <-
-    { lexbuf.lex_curr_p with pos_fname = "generic-interfaces.bl" };
-  match Parsing.Parse.parse_prog lexbuf with
-  | Ok p -> p
-  | Error e -> assert_failure (Core.Error.to_string_hum e)
-
-let typed source =
-  match Typing.Type.type_prog (parse source) with
-  | Ok p -> p
-  | Error e -> assert_failure (Core.Error.to_string_hum e)
-
-let positive name source = name >:: fun _ -> ignore (typed source)
+let filename = "generic-interfaces.bl"
+let parse = parse_exn ~filename
+let typed source = type_program_exn ~filename source
+let positive = accepts ~filename
 
 let assert_negative expected source =
-  match Typing.Type.type_prog (parse source) with
-  | Ok _ -> assert_failure "Expected a type error"
-  | Error e ->
-      let message = Core.Error.to_string_hum e in
-      List.iter
-        (fun substring ->
-          assert_bool message (Core.String.is_substring message ~substring))
-        [ "Type Error:"; "generic-interfaces.bl:"; expected ];
-      List.iter
-        (fun substring ->
-          assert_bool message
-            (not (Core.String.is_substring message ~substring)))
-        [ "Internal Typechecker Error"; "_BLI"; "_BLC" ]
+  assert_program_type_error ~filename ~expected:[ expected ]
+    ~forbidden:[ "Internal Typechecker Error"; "_BLI"; "_BLC" ]
+    source
 
 let negative name expected source =
   name >:: fun _ -> assert_negative expected source
@@ -66,9 +47,7 @@ let suite =
              (fun (f : T.fdecl) ->
                assert_equal (T.RetVal (fst (List.hd f.args))) f.frtyp)
              identities;
-           match Desugaring.Desugar.desugar_prog program with
-           | Ok _ -> ()
-           | Error error -> assert_failure (Core.Error.to_string_hum error) );
+           ignore (get_ok (Desugaring.Desugar.desugar_prog program)) );
          positive "self bounds share nominal specialization identities"
            "interface Self<T> { fun same() => T; } class C impl Self<C> { fun \
             same() => C { return this; } } fun same<T impl Self<T>>(x: T) => T \
@@ -342,9 +321,8 @@ let suite =
              (List.length
                 (List.sort_uniq String.compare
                    (List.map (fun (i : T.idecl) -> i.iname) interfaces)));
-           match Desugaring.Desugar.desugar_prog program with
-           | Error e -> assert_failure (Core.Error.to_string_hum e)
-           | Ok (D.Prog (_, functions, classes, _, _, interfaces)) ->
+           match get_ok (Desugaring.Desugar.desugar_prog program) with
+           | D.Prog (_, functions, classes, _, _, interfaces) ->
                assert_equal 2 (List.length interfaces);
                List.iter
                  (fun (c : D.cdecl) ->

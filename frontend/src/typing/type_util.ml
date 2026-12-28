@@ -3,6 +3,12 @@ module Printer = Pprint_typed_ast
 
 exception TypeError of string
 
+let temporary_id = ref 0
+
+let fresh_temporary_id prefix =
+  incr temporary_id;
+  "%" ^ prefix ^ "_" ^ string_of_int !temporary_id
+
 let make_error_underline c1 c2 =
   let start_col = max 1 c1 in
   let end_col = max (start_col + 1) c2 in
@@ -113,8 +119,33 @@ let resolved_interface_name node =
 let validate_array_length node size =
   Generic_types.validate_array_length type_error node size
 
-let rec typecheck_ty (l : 'a Ast.node) (tc : Tctxt.t) (t : Ast.ty) : unit =
+let is_scalar = function
+  | Typed_ast.(TBool | TInt _ | TFloat _) -> true
+  | TRef _ | TTuple _ | TUnique _ -> false
+
+let check_unique_class tc node = function
+  | Typed_ast.TRef (RClass name) -> (
+      match Tctxt.lookup_class_option name tc with
+      | None -> type_error node "Unique requires a concrete class."
+      | Some (fields, _) ->
+          List.iter
+            (fun (field, ty, _, _) ->
+              if not (is_scalar ty) then
+                type_error node
+                  ("Unique objects require scalar fields. " ^ name ^ "." ^ field
+                 ^ " is not scalar."))
+            fields)
+  | _ -> type_error node "Unique requires a concrete class."
+
+let rec typecheck_ty ?(allow_unique = false) (l : 'a Ast.node) (tc : Tctxt.t)
+    (t : Ast.ty) : unit =
   match t with
+  | TUnique inner ->
+      if not allow_unique then
+        type_error l
+          "Unique is only supported on host locals, parameters and returns.";
+      typecheck_ty l tc inner;
+      check_unique_class tc l (Conversions.convert_ty inner)
   | TParam name ->
       type_error name ("Unresolved type parameter " ^ name.elt ^ ".")
   | TTuple ts ->
@@ -135,12 +166,14 @@ and typecheck_rty (l : 'a Ast.node) (tc : Tctxt.t) (r : Ast.ref_ty) : unit =
         && None = Tctxt.lookup_interface_option (resolved_class_name c) tc
       then type_error c "class undefined"
   | RFun (tl, rt) ->
-      List.iter (typecheck_ty l tc) tl;
+      List.iter (typecheck_ty ~allow_unique:true l tc) tl;
       typecheck_ret_ty l tc rt
   | RGeneric _ -> type_error l "Generic class types are not supported."
 
 and typecheck_ret_ty (l : 'a Ast.node) (tc : Tctxt.t) (rt : Ast.ret_ty) : unit =
-  match rt with RetVoid -> () | RetVal t -> typecheck_ty l tc t
+  match rt with
+  | RetVoid -> ()
+  | RetVal t -> typecheck_ty ~allow_unique:true l tc t
 
 let rec resolve_interface_ty tc = function
   | Typed_ast.TTuple ts ->
@@ -172,25 +205,29 @@ let normalize_nominal_ty (tc : Tctxt.t) ty =
         raise Nominal_generics.New_instances);
       ty
 
-let validate_and_convert_ty (node : 'a Ast.node) (tc : Tctxt.t) (ty : Ast.ty) :
-    Typed_ast.ty =
+let validate_and_convert_ty ?(allow_unique = false) (node : 'a Ast.node)
+    (tc : Tctxt.t) (ty : Ast.ty) : Typed_ast.ty =
   let ty = normalize_nominal_ty tc ty in
-  typecheck_ty node tc ty;
+  typecheck_ty ~allow_unique node tc ty;
   resolve_interface_ty tc (Conversions.convert_ty ty)
 
-let validate_and_convert_ret_ty (node : 'a Ast.node) (tc : Tctxt.t)
-    (ret_ty : Ast.ret_ty) : Typed_ast.ret_ty =
+let validate_and_convert_ret_ty ?(allow_unique = false) (node : 'a Ast.node)
+    (tc : Tctxt.t) (ret_ty : Ast.ret_ty) : Typed_ast.ret_ty =
   match ret_ty with
   | RetVoid -> Typed_ast.RetVoid
-  | RetVal ty -> Typed_ast.RetVal (validate_and_convert_ty node tc ty)
+  | RetVal ty ->
+      Typed_ast.RetVal (validate_and_convert_ty ~allow_unique node tc ty)
 
 let validate_and_convert_signature (node : 'a Ast.node) (tc : Tctxt.t)
     (args : (Ast.ty * id) list) (ret_ty : Ast.ret_ty) :
     (Typed_ast.ty * id) list * Typed_ast.ret_ty =
   let typed_args =
-    List.map (fun (ty, id) -> (validate_and_convert_ty node tc ty, id)) args
+    List.map
+      (fun (ty, id) ->
+        (validate_and_convert_ty ~allow_unique:true node tc ty, id))
+      args
   in
-  (typed_args, validate_and_convert_ret_ty node tc ret_ty)
+  (typed_args, validate_and_convert_ret_ty ~allow_unique:true node tc ret_ty)
 
 let validate_and_convert_function_ty node tc args ret_ty =
   let typed_args, typed_ret_ty =
@@ -289,6 +326,7 @@ let is_integer (t : Typed_ast.ty) : bool =
 
 let rec equal_ty (t1 : Typed_ast.ty) (t2 : Typed_ast.ty) : bool =
   match (t1, t2) with
+  | TUnique a, TUnique b -> equal_ty a b
   | TTuple ts, TTuple us -> lists_equal_exact equal_ty ts us
   | TBool, TBool -> true
   | TInt k1, TInt k2 -> k1 = k2
@@ -485,5 +523,5 @@ let is_const en =
   | TypedLambda _ ->
       true
   | Id _ | Call _ | Launch _ | Bop _ | Uop _ | Index _ | Cast _ | Proj _
-  | ObjInit _ | Null | Lambda _ | Conditional _ ->
+  | ObjInit _ | Unique _ | Move _ | Null | Lambda _ | Conditional _ ->
       false

@@ -71,6 +71,7 @@ let loc (startpos:Lexing.position) (endpos:Lexing.position) (elt:'a) : 'a node =
 %token NOT       /* not */
 %token LET       /* let */
 %token NEW       /* new */
+%token UNIQUE MOVE
 %token CONST     /* const */
 %token SHARED    /* shared */
 %token TYPE      /* type */
@@ -315,7 +316,14 @@ arg_list:
 
 ty:
   | ti=int_ty { TInt ti }
-  | r=ref_ty { TRef r } 
+  | r=ref_ty {
+      match r with
+      | RGeneric (name, args) when unqualified_id name = Some "Unique" ->
+          (match args with
+          | [ty] -> TUnique ty
+          | _ -> raise (ParserError ($startpos, "Unique expects one type argument.")))
+      | _ -> TRef r
+    }
   | tf=float_ty  { TFloat tf }
   | TBOOL   { TBool }
   | LPAREN t=ty RPAREN { t }
@@ -435,6 +443,8 @@ expression(op):
       { u }
 
 unary:
+  | MOVE name=IDENT
+      { loc $startpos $endpos (Move (loc $startpos(name) $endpos(name) (Id name))) }
   | u=uop e=unary
       { loc $startpos $endpos @@ Uop (u, e) }
   | p=postfix
@@ -462,10 +472,13 @@ primary:
   | LPAREN e=exp RPAREN             { e }
   | LPAREN first=exp COMMA rest=separated_nonempty_list(COMMA, exp) RPAREN
       { loc $startpos $endpos (Tuple (first :: rest)) }
-  | NEW cid=class_type LBRACE fields=separated_list(COMMA, field_init) RBRACE
-      { 
-        loc $startpos $endpos @@ ObjInit (cid, fields)
-      }
+  | NEW obj=object_init { loc $startpos $endpos obj }
+  | UNIQUE obj=object_init
+      { loc $startpos $endpos (Unique (loc $startpos(obj) $endpos(obj) obj)) }
+
+object_init:
+  | cid=class_type LBRACE fields=separated_list(COMMA, field_init) RBRACE
+      { ObjInit (cid, fields) }
 
 field_init:
   | fname=IDENT EQUAL e=exp
