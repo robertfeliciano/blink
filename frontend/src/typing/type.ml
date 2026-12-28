@@ -161,7 +161,7 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
     frtyp = frtyp';
     fname;
     args = args';
-    body = Ownership.plan args' frtyp' typed_body;
+    body = Ownership.plan tc args' frtyp' typed_body;
     inline;
   }
 
@@ -174,6 +174,12 @@ let type_proto (tc : Tctxt.t) (pn : proto node) : Typed_ast.proto =
   let args' = List.map fst typed_args in
   let annotations' = type_annotations tc annotations in
   { annotations = annotations'; frtyp = frtyp'; fname; args = args' }
+
+let field_type tc node ty init =
+  let ty = validate_and_convert_ty ~allow_unique:true node tc ty in
+  if is_unique ty && Option.is_some init then
+    type_error node "An owned field must be initialized at construction.";
+  ty
 
 let type_field (tc : Tctxt.t) (cname : id) (fn : ordinary_vdecl node) :
     Typed_ast.field =
@@ -190,11 +196,11 @@ let type_field (tc : Tctxt.t) (cname : id) (fn : ordinary_vdecl node) :
         "Lambdas not allowed at class field level - please use function \
          instead."
   | Some ty, None ->
-      let ftyp = validate_and_convert_ty stmt_n tc ty in
-      (* A field without a source initializer is mandatory at every new-expression.
+      let ftyp = field_type tc fn ty en_opt in
+      (* A field without a source initializer is mandatory at construction.
          Its stored fallback is unreachable; do not require or invoke a constructor. *)
       let rec fallback = function
-        | Typed_ast.TRef ref_ty -> Typed_ast.Null ref_ty
+        | Typed_ast.TRef ref_ty | TUnique (TRef ref_ty) -> Typed_ast.Null ref_ty
         | Typed_ast.TTuple types as ty ->
             Typed_ast.Tuple (List.map fallback types, ty)
         | ty -> create_default_init stmt_n tc ty
@@ -395,10 +401,7 @@ let create_class_header_ctxt (tc : Tctxt.t) (cns : cdecl node list) : Tctxt.t =
     match ty with
     | Some ty ->
         Some
-          ( field_name,
-            validate_and_convert_ty field tc ty,
-            const,
-            Option.is_some init )
+          (field_name, field_type tc field ty init, const, Option.is_some init)
     | None -> None
   in
   List.fold_left
@@ -975,6 +978,17 @@ let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
   (* Field defaults may call module functions too. Collect every function header
      before checking initializers, just as we do before checking function bodies. *)
   let fc, classes_with_fields = create_class_ctxt fc cns in
+  (* Forward references may have had incomplete layouts when field headers
+     were collected. Check every required edge against the final types. *)
+  List.iter
+    (fun ((cn : cdecl node), fields) ->
+      List.iter2
+        (fun node (field : Typed_ast.field) ->
+          match field.ftyp with
+          | TUnique target -> check_unique_target fc node target
+          | _ -> ())
+        cn.elt.fields fields)
+    classes_with_fields;
   (* Validate even unused aliases after field inference, when Unique
      targets can be checked against the complete class layout. *)
   let (Prog (_, declarations)) = prog in
@@ -1001,10 +1015,13 @@ let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
       pns
   in
   let typed_funs = List.map (type_fn fc) fns in
-  let typed_funs = typed_funs @ type_generic_instances fc in
+  let instances = type_generic_instances fc in
+  let cleanups =
+    List.filter_map (Ownership.cleanup_function fc) typed_classes
+  in
   Prog
     ( optimization_level,
-      typed_funs,
+      typed_funs @ instances @ cleanups,
       typed_classes,
       typed_protos,
       typed_globals,

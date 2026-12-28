@@ -156,13 +156,18 @@ Check operator precedence explicitly for new unary or binary operators.
   files can use `Generics`, `Nominal_generics`, and `Generic_types` directly.
 
 Type failures are reported with source locations through `type_error` helpers.
-Host code supports `Unique<T>` for scalar-field classes and fixed-size scalar
-arrays in locals, parameters, and results. The parser recognizes the
+Host code supports `Unique<T>` for classes with scalar or owned fields and
+fixed-size scalar arrays in locals, required fields, parameters, and results. The parser recognizes the
 unqualified type constructor and keeps `unique` and `move` contextual.
 Source and typed trees use `TUnique`.
 `Ownership.plan` checks concrete functions and lambdas after argument inference.
 It tracks located reads and moves, joins reachable branches, saves return
-values before cleanup, and inserts `Drop` statements. A conditional
+values before cleanup, and inserts drops or calls to cleanup functions.
+`Ownership.cleanup_function` generates one typed function for each concrete class
+with owned fields. It destroys the children in reverse declaration order before
+freeing the parent. Construction requires `unique` and all owned fields.
+Field replacement preserves the receiver and replacement in temporaries.
+Moving a field out separately is unsupported. A conditional
 transfer clears the pointer on the moved path and guards the eventual drop.
 Mutable owner assignments evaluate the replacement once and drop any remaining
 old value before restoring the binding. Loop analysis joins initial entry,
@@ -176,7 +181,8 @@ keeping the bridge unchanged.
 A separating space distinguishes it from indexing a variable named `unique`.
 The expected owner type supplies the element type and length for `unique []`.
 Indexing and iteration use `OwnerRead`. The typing context protects iterated
-arrays from moves and reassignment while the loop holds their pointer.
+arrays and each owning ancestor from moves and reassignment while the loop
+holds the array pointer.
 Type aliases use `type Callback = (i32) -> i32;` and support exports, imports,
 forward references, and concrete generic targets, without alias type parameters.
 Typing validates unused declarations and expansion rejects cycles. Nominal targets

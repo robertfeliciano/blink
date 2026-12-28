@@ -89,6 +89,49 @@ let test_owner_errors _ =
         "Use of possibly moved owner a" );
     ]
 
+let test_field_errors _ =
+  let classes =
+    header
+    ^ {|
+class Root { let child: Unique<Child>; }
+class Child { let user: Unique<User>; let xs: Unique<[i32; 2]>; }
+fun child() => Unique<Child> {
+  return unique Child { user = make(), xs = unique [0, 1] };
+}
+fun index(r: Unique<Root>) => i32 { return 0; }
+|}
+  in
+  let program body =
+    classes ^ "fun test() { let r = unique Root { child = child() }; " ^ body
+    ^ " }"
+  in
+  check_errors program
+    [
+      ("let x = new Root { child = child() };", "requires unique construction");
+      ("let x = unique Root {};", "Missing fields");
+      ("let x = r.child.user;", "Cannot copy or move an owned field");
+      ("let x = move r.child.user;", "Cannot partially move");
+      ("free r.child.xs;", "Cannot copy or move an owned field");
+      ("let u = make(); r.child.user = u;", "Use move u");
+      ( "let u = make(); r.child.user = move u; take(move u);",
+        "Use of moved owner u" );
+      ("let x = unique Root { child = move r };", "Expected Unique");
+      ( "let b = child(); let x = unique Root { child = move b }; let n = \
+         b.user.age;",
+        "Use of moved owner b" );
+      ("r.child.user.age = index(move r);", "Use of moved owner r");
+      ("r.child.xs = unique [index(move r), 0];", "Use of moved owner r");
+      ("let x = r.child.xs[index(move r)];", "Use of moved owner r");
+      ("for v in r.child.xs { r.child = child(); }", "while iterating");
+      ("for v in r.child.xs { r.child.xs = unique [1,2]; }", "while iterating");
+      ("for v in r.child.xs { let x = move r; }", "while iterating");
+    ];
+  assert_program_type_checks
+    (program "for v in r.child.xs { r.child.user = make(); r.child.xs[0] = v; }");
+  assert_program_type_error ~filename:"ownership.bl"
+    ~expected:[ "scalar or Unique" ]
+    "class A { let x: Unique<B>; } class B { let text = \"x\"; }"
+
 let test_array_errors _ =
   let program body =
     "type Pair = Unique<[i32; 2]>; fun read(x: Pair) => i32 { return x[0]; } "
@@ -198,7 +241,8 @@ let rejected =
       ("device parameter", "@device fun f(x: Unique<User>) {}");
       ("main signature", "fun main(x: Unique<User>) => i32 { return x.age; }");
       ("tuple signature", "fun f(x: (Unique<User>, i32)) {}");
-      ("owner field", "class Holder { let x: Unique<User>; }");
+      ( "owner field default",
+        "class Holder { let x: Unique<User> = unique User {}; }" );
       ("scalar", "type Bad = Unique<i32>;");
       ( "invalid alias after inference",
         "class Bad { let s = \"text\"; } type Owner = Unique<Bad>;" );
@@ -292,6 +336,7 @@ let suite =
   "unique locals"
   >::: [
          "fixed-size array types" >:: test_array_types;
+         "owned field safety" >:: test_field_errors;
          "invalid array ownership" >:: test_array_errors;
          "explicit signature and transfer" >:: test_signature;
          "contextual prefixes and locations" >:: test_prefixes;

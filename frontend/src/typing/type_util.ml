@@ -123,6 +123,11 @@ let is_scalar = function
   | Typed_ast.(TBool | TInt _ | TFloat _) -> true
   | TRef _ | TTuple _ | TUnique _ -> false
 
+let is_unique = function Typed_ast.TUnique _ -> true | _ -> false
+
+let has_owned_fields fields =
+  List.exists (fun (_, ty, _, _) -> is_unique ty) fields
+
 let check_unique_target tc node = function
   | Typed_ast.TRef (RArray (element, _)) ->
       if not (is_scalar element) then
@@ -133,10 +138,10 @@ let check_unique_target tc node = function
       | Some (fields, _) ->
           List.iter
             (fun (field, ty, _, _) ->
-              if not (is_scalar ty) then
+              if not (is_scalar ty || is_unique ty) then
                 type_error node
-                  ("Unique objects require scalar fields. " ^ name ^ "." ^ field
-                 ^ " is not scalar."))
+                  ("Unique objects require scalar or Unique fields. " ^ name
+                 ^ "." ^ field ^ " is neither."))
             fields)
   | _ ->
       type_error node
@@ -148,7 +153,8 @@ let rec typecheck_ty ?(allow_unique = false) (l : 'a Ast.node) (tc : Tctxt.t)
   | TUnique inner ->
       if not allow_unique then
         type_error l
-          "Unique is only supported on host locals, parameters and returns.";
+          "Unique is only supported on host locals, required class fields, \
+           parameters and returns.";
       typecheck_ty l tc inner;
       check_unique_target tc l (Conversions.convert_ty inner)
   | TParam name ->

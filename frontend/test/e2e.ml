@@ -896,6 +896,46 @@ fun main() => i32 {
     expected_exit = 42;
   }
 
+let owned_fields_fixture =
+  {
+    name = "owned-fields";
+    source =
+      {|class Leaf { let tag: i32; }
+class Branch<T> {
+    let tag: i32;
+    let leaf: Unique<Leaf>;
+    let values: Unique<[T; 2]>;
+}
+type Tree = Unique<Branch<i32>>;
+class Root { let tag: i32; let branch: Tree; }
+fun branch(n: i32) => Tree {
+    let leaf = unique Leaf { tag = n + 1 };
+    return unique Branch<i32> {
+        tag = n, values = unique [n + 2, 20], leaf = move leaf
+    };
+}
+fun consume(root: Unique<Root>) => i32 {
+    root.branch.leaf.tag += 1;
+    root.branch.values[1] += 1;
+    return root.branch.leaf.tag + root.branch.values[1];
+}
+fun conditional(flag: bool) {
+    let b = branch(1);
+    if flag { let r = unique Root { tag = 0, branch = move b }; }
+}
+fun main() => i32 {
+    conditional(true);
+    conditional(false);
+    branch(1);
+    let root = unique Root { tag = 4, branch = branch(5) };
+    root.branch = branch(root.branch.leaf.tag + 4);
+    root.branch.values = unique [13, root.branch.values[1]];
+    root.branch.leaf = unique Leaf { tag = root.branch.leaf.tag + 9 };
+    return consume(move root);
+}|};
+    expected_exit = 42;
+  }
+
 let unique_array_fixture =
   {
     name = "unique-fixed-arrays";
@@ -2223,6 +2263,15 @@ let suite =
               ^ "17 18 19 20 22 ");
          "unique optimized reassignment"
          >:: test_fixture ~optimization:"-O2" reassignment_fixture;
+         "owned fields recursive drop order"
+         >:: test_drop_order owned_fields_fixture
+               ("3 2 1 0 3 2 1 " (* conditional transfer or guarded cleanup *)
+              ^ "3 2 1 " (* discarded result *)
+              ^ "7 6 5 12 11 " (* branch and nested field replacements *)
+              ^ "13 21 10 4 ");
+         (* return from consume *)
+         "optimized owned fields"
+         >:: test_fixture ~optimization:"-O2" owned_fields_fixture;
          "unique array allocation and drop order"
          >:: test_drop_order
                ~check_ir:(fun ir ->

@@ -10,14 +10,35 @@ let lookup tc name =
   | Some ((TUnique _ as ty), _) -> Some ty
   | _ -> None
 
-let check_transfer (tc : Tctxt.t) node name =
-  if List.mem name tc.iterated_owners then
+(* A nested access keeps its named owner live through the final load or
+   store. Array iteration also pins every owner along the path to the array. *)
+let owner_path exp =
+  let rec path fields = function
+    | OwnerRead (name, _, loc) -> Some (name, loc, fields)
+    | Proj (base, field, _, _) -> path (field :: fields) base
+    | Index (base, _, _, _) -> path fields base
+    | _ -> None
+  in
+  path [] exp
+
+let check_transfer ?(fields = []) (tc : Tctxt.t) node name =
+  let rec prefix path iterated =
+    match (path, iterated) with
+    | [], _ -> true
+    | x :: xs, y :: ys -> x = y && prefix xs ys
+    | _ -> false
+  in
+  let path = name :: fields in
+  if List.exists (prefix path) tc.iterated_owners then
     type_error node
-      ("Cannot move or replace " ^ name ^ " while iterating over it.")
+      ("Cannot move or replace " ^ String.concat "." path
+     ^ " while iterating over it.")
 
 let reject_owner tc node name message =
-  if Option.is_some (lookup tc name) then
-    type_error node ("Unique owner " ^ name ^ " " ^ message)
+  match Tctxt.lookup_option name tc with
+  | Some (TUnique _, _) ->
+      type_error node ("Unique owner " ^ name ^ " " ^ message)
+  | _ -> ()
 
 (* Check concrete expressions in evaluation order. In particular, generic
    inference may type an argument several times without consuming it. *)
@@ -48,6 +69,11 @@ let require_live owners name loc =
         ^ Util.Range.string_of_range at
         ^ ".")
 
+let check_base owners exp =
+  Option.iter
+    (fun (name, loc, _) -> require_live owners name loc)
+    (owner_path exp)
+
 let rec evaluate ?(allow_move = true) owners exp =
   let eval = evaluate ~allow_move in
   let many = List.fold_left eval in
@@ -62,12 +88,12 @@ let rec evaluate ?(allow_move = true) owners exp =
           "Cannot move an owner in a conditional expression or range bound.";
       set_status owners name (Moved loc)
   | Call (fn, args, _, _) -> many (eval owners fn) args
-  | Index ((OwnerRead (name, _, loc) as base), index, _, _) ->
+  | Index (base, index, _, _) ->
       let after = eval (eval owners base) index in
       (* The element is accessed only after evaluating its index. *)
-      require_live after name loc;
+      check_base after base;
       after
-  | Bop (_, a, b, _) | Index (a, b, _, _) -> eval (eval owners a) b
+  | Bop (_, a, b, _) -> eval (eval owners a) b
   | Uop (_, v, _)
   | Cast (v, _)
   | Proj (v, _, _, _)
@@ -125,16 +151,65 @@ let join (yes, y) (no, n) =
       let joined = merge left right in
       (yes @ clears left joined, no @ clears right joined, Some joined)
 
-let drops owners =
+(* Only owning classes need a helper. Leaf objects and scalar arrays use
+   the existing direct free, including when reached through a field. *)
+let cleanup_name tc = function
+  | TUnique (TRef (RClass cname)) -> (
+      match Tctxt.lookup_class_option cname tc with
+      | Some (fields, _) when has_owned_fields fields -> Some ("$drop." ^ cname)
+      | _ -> None)
+  | _ -> None
+
+let drop tc ty value =
+  match cleanup_name tc ty with
+  | Some name ->
+      let fn = Id (name, TRef (RFun ([ ty ], RetVoid))) in
+      SCall (fn, [ value ], [ ty ], RetVoid)
+  | None -> Drop [ value ]
+
+let cleanup_function tc (c : cdecl) =
+  let ty = TUnique (TRef (RClass c.cname)) in
+  Option.map
+    (fun fname ->
+      let self = Id ("this", ty) in
+      (* Prepending in declaration order puts the last child first. The final
+       drop frees just the parent's storage, without calling this helper again. *)
+      let body =
+        List.fold_left
+          (fun acc (field : field) ->
+            if is_unique field.ftyp then
+              let value = Proj (self, field.fieldName, c.cname, field.ftyp) in
+              drop tc field.ftyp value :: acc
+            else acc)
+          [ Drop [ self ]; Ret None ]
+          c.fields
+      in
+      {
+        annotations = [];
+        execution_space = Util.Gpu.Host;
+        fname;
+        args = [ (ty, "this") ];
+        frtyp = RetVoid;
+        body;
+        inline = false;
+      })
+    (cleanup_name tc ty)
+
+let drops tc owners =
   List.fold_right
     (fun owner tail ->
       let value = slot owner in
-      match (owner.status, tail) with
-      | Moved _, _ -> tail
-      | Live, Drop vs :: rest -> Drop (value :: vs) :: rest
-      | Live, _ -> Drop [ value ] :: tail
-      | Maybe _, _ ->
-          If (Bop (Neq, value, empty owner, TBool), [ Drop [ value ] ], [])
+      match owner.status with
+      | Moved _ -> tail
+      | Live -> (
+          match (drop tc owner.ty value, tail) with
+          | Drop [ v ], Drop vs :: rest -> Drop (v :: vs) :: rest
+          | stmt, _ -> stmt :: tail)
+      | Maybe _ ->
+          If
+            ( Bop (Neq, value, empty owner, TBool),
+              [ drop tc owner.ty value ],
+              [] )
           :: tail)
     owners []
 
@@ -166,7 +241,8 @@ let break_edge loop owners =
   loop.exits <- Some exits;
   clears owners exits
 
-let plan args ret body =
+let plan tc args ret body =
+  let drops = drops tc in
   (* The list is in reverse construction order. A nested block returns only
      surviving outer bindings, or None if control cannot reach its end. *)
   let rec block depth loop owners body =
@@ -244,15 +320,22 @@ let plan args ret body =
                   let prepare, value = save "replacement" ty rhs in
                   next ~before:(prepare :: cleanup) restored
                     (Assn (lhs, Eq, value, ty)))
-          | Assn (lhs, _, rhs, _) ->
+          | Assn (lhs, _, rhs, _) -> (
               let after = eval (eval owners lhs) rhs in
               (* The destination must still exist when the store executes. *)
-              (match lhs with
-              | Proj ((OwnerRead _ as obj), _, _, _)
-              | Index ((OwnerRead _ as obj), _, _, _) ->
-                  ignore (eval after obj)
-              | _ -> ());
-              next after stmt
+              check_base after lhs;
+              match lhs with
+              | Proj (base, field, cname, (TUnique _ as ty)) ->
+                  let receiver, obj =
+                    save "receiver" (TRef (RClass cname)) base
+                  in
+                  let prepare, value = save "replacement" ty rhs in
+                  let dest = Proj (obj, field, cname, ty) in
+                  next
+                    ~before:[ receiver; prepare; drop tc ty dest ]
+                    after
+                    (Assn (dest, Eq, value, ty))
+              | _ -> next after stmt)
           | SCall (fn, args, _, _) ->
               next (List.fold_left eval (eval owners fn) args) stmt
           | SLaunch l ->

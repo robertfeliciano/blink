@@ -443,8 +443,8 @@ expression(op):
       { u }
 
 unary:
-  | MOVE name=IDENT
-      { loc $startpos $endpos (Move (loc $startpos(name) $endpos(name) (Id name))) }
+  | MOVE source=lhs
+      { loc $startpos $endpos (Move source) }
   | u=uop e=unary
       { loc $startpos $endpos @@ Uop (u, e) }
   | p=postfix

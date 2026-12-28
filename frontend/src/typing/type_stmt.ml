@@ -187,10 +187,6 @@ let bind_parameter node tc name ty =
   | _ -> ());
   Tctxt.add_local tc name (ty, false)
 
-let owner_name = function
-  | Typed_ast.OwnerRead (name, _, _) -> Some name
-  | _ -> None
-
 let bind_iterator tc name ty =
   Ownership.reject_owner tc name name.elt "cannot be shadowed by an iterator.";
   Tctxt.add_local tc name.elt (ty, false)
@@ -294,7 +290,7 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
           let result =
             Typed_ast.Call (typed_callee, typed_args, arg_types, ty)
           in
-          (tc, Typed_ast.Drop [ result ], false)
+          (tc, Ownership.drop tc ty result, false)
       | _ ->
           if ret <> Typed_ast.RetVoid then
             type_warning stmt_n "Ignoring non-void function";
@@ -350,7 +346,8 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       let titer, iter_ty = type_receiver tc iter_exp enclosing_class in
       let elem_ty =
         match iter_ty with
-        | Typed_ast.(TRef (RClass _)) when Option.is_some (owner_name titer) ->
+        | Typed_ast.(TRef (RClass _))
+          when Option.is_some (Ownership.owner_path titer) ->
             type_error iter_exp "Cannot iterate over an owned class."
         | Typed_ast.(TRef (RClass cls)) -> (
             let lookup mthd = Tctxt.lookup_method_option cls mthd tc in
@@ -369,9 +366,12 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       (* Foreach keeps the array pointer for the lifetime of the loop. *)
       let tc_loop = bind_iterator tc i_node elem_ty in
       let tc_loop =
-        match owner_name titer with
-        | Some name ->
-            { tc_loop with iterated_owners = name :: tc.iterated_owners }
+        match Ownership.owner_path titer with
+        | Some (name, _, fields) ->
+            {
+              tc_loop with
+              iterated_owners = (name :: fields) :: tc.iterated_owners;
+            }
         | None -> tc_loop
       in
       let _tc_body, t_body, _body_returns =
@@ -411,6 +411,8 @@ and type_lvalue (tc : Tctxt.t) (lhs : Ast.exp node)
       | None, Some (_, true) ->
           type_error lhs "Attempting to assign to a constant binding."
       | None, Some ((TUnique _ as ty), false) ->
+          if Option.is_none (Ownership.lookup tc id) then
+            type_error lhs "An owned field requires a unique receiver.";
           Ownership.check_transfer tc lhs id;
           (Typed_ast.Id (id, ty), ty)
       | None, Some _ -> type_exp tc lhs enclosing_class
@@ -427,7 +429,13 @@ and type_lvalue (tc : Tctxt.t) (lhs : Ast.exp node)
         when in_device_code tc && Option.is_some (gpu_buffer_kind projection.ty)
         ->
           type_error lhs "GPU code cannot reassign a reference field."
-      | _ -> (projection.exp, projection.ty))
+      | _ ->
+          if is_unique projection.ty then
+            Option.iter
+              (fun (name, _, fields) ->
+                Ownership.check_transfer ~fields tc lhs name)
+              (Ownership.owner_path projection.exp);
+          (projection.exp, projection.ty))
   | Index _ ->
       let value, ty = type_exp tc lhs enclosing_class in
       (match value with
@@ -451,7 +459,13 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
       let expected =
         match expected with Some (TUnique ty) -> Some ty | _ -> None
       in
-      let value, ty = type_exp ?expected tc init enclosing_class in
+      let value, ty =
+        match init.elt with
+        | ObjInit (name, fields) ->
+            type_object_init ~owned:true expected tc init enclosing_class name
+              fields
+        | _ -> type_exp ?expected tc init enclosing_class
+      in
       check_unique_target tc e ty;
       (value, Typed_ast.TUnique ty)
   | Move { elt = Id name; _ } when allow_unique -> (
@@ -461,9 +475,12 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
           (Typed_ast.Move (name, ty, e.loc), ty)
       | None ->
           type_error e ("Cannot move " ^ name ^ ": expected a unique owner."))
+  | Move { elt = Proj _ | Index _; _ } ->
+      type_error e "Cannot partially move an owner. Move the entire binding."
   | Unique _ | Move _ ->
       type_error e
-        "A unique value requires an owning local, parameter or return type."
+        "A unique value requires an owning local, field, parameter or return \
+         type."
   | Launch launch ->
       ignore (type_launch tc { e with elt = () } launch enclosing_class);
       type_error e "A void kernel launch cannot be used as a value."
@@ -821,6 +838,8 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
          ^ Printer.show_ty e_ty ^ " to type " ^ Printer.show_ty tty ^ ".")
   | Proj (ec, f) ->
       let projection = type_projection expected tc e ec f enclosing_class in
+      if is_unique projection.ty then
+        type_error e "Cannot copy or move an owned field out of its parent.";
       (projection.exp, projection.ty)
   | Lambda (scope, arg_ids, body) -> (
       (* TODO get better node for errors from parser *)
@@ -871,57 +890,62 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
           create_typed_lambda e tc' rhs_args rhs_ret body enclosing_class
             t_scope)
   | ObjInit (class_name, inits) ->
-      let cname =
-        match class_name.elt with
-        | RClass name -> resolved_class_name name
-        | _ -> type_error class_name "Unresolved generic class initializer."
-      in
-      if Option.is_some (Tctxt.lookup_interface_option cname tc) then
-        type_error class_name ("Cannot construct interface " ^ cname ^ ".");
-      let cloc = class_name.loc in
-      let cfields, _methods =
-        match Tctxt.lookup_class_option cname tc with
-        | Some c -> c
-        | None ->
-            type_error
-              { elt = cname; loc = cloc }
-              ("Class  " ^ cname ^ " not found.")
-      in
-      check_expected_ty expected (TRef (RClass cname)) e;
-      let initializes_field field =
-        List.exists
-          (fun ({ elt = fname; loc = _ }, _init) -> fname = field)
-          inits
-      in
-      let missing_fields =
-        List.filter_map
-          (fun (fname, _, _, has_default) ->
-            if not (initializes_field fname || has_default) then Some fname
-            else None)
-          cfields
-      in
-      if missing_fields <> [] then
-        type_error e
-          ("Missing fields in " ^ cname ^ " initialization: "
-          ^ String.concat ", " missing_fields);
-      let field_set = Hashtbl.create (List.length cfields) in
-      let type_field_inits (fname_node, init) =
-        let { elt = fname; loc = _ } = fname_node in
-        if Hashtbl.mem field_set fname then
-          type_error fname_node ("Already initialized field " ^ fname);
-        Hashtbl.add field_set fname ();
-        match
-          List.find_opt (fun (fieldName, _, _, _) -> fieldName = fname) cfields
-        with
-        | Some (_, fty, _, _) ->
-            let tinit, _init_ty = type_exp_as fty tc init enclosing_class in
-            (fname, tinit)
-        | None ->
-            type_error fname_node
-              ("Class " ^ cname ^ " does not contain member field " ^ fname)
-      in
-      let typed_inits = List.map type_field_inits inits in
-      (Typed_ast.ObjInit (cname, typed_inits), Typed_ast.(TRef (RClass cname)))
+      type_object_init ~owned:false expected tc e enclosing_class class_name
+        inits
+
+and type_object_init ~owned expected tc e enclosing_class class_name inits =
+  let cname =
+    match class_name.elt with
+    | RClass name -> resolved_class_name name
+    | _ -> type_error class_name "Unresolved generic class initializer."
+  in
+  if Option.is_some (Tctxt.lookup_interface_option cname tc) then
+    type_error class_name ("Cannot construct interface " ^ cname ^ ".");
+  let cloc = class_name.loc in
+  let cfields, _methods =
+    match Tctxt.lookup_class_option cname tc with
+    | Some c -> c
+    | None ->
+        type_error
+          { elt = cname; loc = cloc }
+          ("Class  " ^ cname ^ " not found.")
+  in
+  if (not owned) && has_owned_fields cfields then
+    type_error e
+      ("Class " ^ cname ^ " has owned fields and requires unique construction.");
+  check_expected_ty expected (TRef (RClass cname)) e;
+  let initializes_field field =
+    List.exists (fun ({ elt = fname; loc = _ }, _init) -> fname = field) inits
+  in
+  let missing_fields =
+    List.filter_map
+      (fun (fname, _, _, has_default) ->
+        if not (initializes_field fname || has_default) then Some fname
+        else None)
+      cfields
+  in
+  if missing_fields <> [] then
+    type_error e
+      ("Missing fields in " ^ cname ^ " initialization: "
+      ^ String.concat ", " missing_fields);
+  let field_set = Hashtbl.create (List.length cfields) in
+  let type_field_inits (fname_node, init) =
+    let { elt = fname; loc = _ } = fname_node in
+    if Hashtbl.mem field_set fname then
+      type_error fname_node ("Already initialized field " ^ fname);
+    Hashtbl.add field_set fname ();
+    match
+      List.find_opt (fun (fieldName, _, _, _) -> fieldName = fname) cfields
+    with
+    | Some (_, fty, _, _) ->
+        let tinit, _init_ty = type_exp_as fty tc init enclosing_class in
+        (fname, tinit)
+    | None ->
+        type_error fname_node
+          ("Class " ^ cname ^ " does not contain member field " ^ fname)
+  in
+  let typed_inits = List.map type_field_inits inits in
+  (Typed_ast.ObjInit (cname, typed_inits), Typed_ast.(TRef (RClass cname)))
 
 and type_projection (expected : Typed_ast.ty option) (tc : Tctxt.t)
     (projection : Ast.exp node) (obj : Ast.exp node) (field : id)
@@ -951,13 +975,16 @@ and type_projection (expected : Typed_ast.ty option) (tc : Tctxt.t)
   | None ->
       type_object_projection expected tc projection obj field enclosing_class
 
-(* Expose a named owner's storage only for scalar access and iteration. *)
+(* Unwrap ownership only while following a projection or indexing a receiver. *)
 and type_receiver tc obj enclosing_class =
   match obj.elt with
   | Id name -> (
       match Ownership.lookup tc name with
       | Some (TUnique ty) -> (Typed_ast.OwnerRead (name, ty, obj.loc), ty)
       | _ -> type_exp tc obj enclosing_class)
+  | Proj (base, field) -> (
+      let p = type_projection None tc obj base field enclosing_class in
+      (p.exp, match p.ty with TUnique ty -> ty | ty -> ty))
   | _ -> type_exp tc obj enclosing_class
 
 and type_object_projection expected tc projection obj field enclosing_class =
@@ -966,6 +993,11 @@ and type_object_projection expected tc projection obj field enclosing_class =
   | Typed_ast.TRef (RClass class_id) -> (
       match Tctxt.lookup_field_option class_id field tc with
       | Some (field_ty, is_const) ->
+          if
+            is_unique field_ty
+            && Option.is_none (Ownership.owner_path typed_obj)
+          then
+            type_error projection "An owned field requires a unique receiver.";
           check_expected_ty expected field_ty projection;
           {
             exp = Typed_ast.Proj (typed_obj, field, class_id, field_ty);
@@ -1495,7 +1527,8 @@ and create_typed_lambda (lambda_node : exp node) (tc : Tctxt.t)
       ( scope,
         args,
         ret,
-        Ownership.plan (List.map (fun (id, ty) -> (ty, id)) args) ret t_body )
+        Ownership.plan tc (List.map (fun (id, ty) -> (ty, id)) args) ret t_body
+      )
   in
   (t_lambda, lambda_typ)
 

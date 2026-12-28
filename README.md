@@ -5,13 +5,13 @@
 Blink is a small, statically typed language that compiles to native code through
 LLVM. It combines type inference, generic functions, classes and interfaces,
 and explicit lambda captures. Each source file is a module, and `@C` declarations
-let you call C functions directly. Use `unique` for automatic cleanup of local
-objects with scalar fields and fixed-size scalar arrays. Allocations made
+let you call C functions directly. Use `unique` for automatic cleanup of heap
+objects, their owned fields, and fixed-size scalar arrays. Allocations made
 with `new` still use manual `free`.
 
 ### Unique ownership
 
-`Unique<T>` gives a local or parameter sole ownership of a heap object.
+`Unique<T>` gives a local, parameter, or field sole ownership of a heap object.
 Use `unique` to allocate it and `move` to transfer a named owner.
 
 ```blink
@@ -59,11 +59,11 @@ Blink frees live owners in reverse binding order on normal block exit,
 owns after its locals. If only one branch consumes a value, Blink prevents
 reads until reassignment and frees the object on the path that still owns it.
 
-On the host, `Unique<T>` supports classes with scalar fields and fixed-size
-arrays of scalars. Scalars include booleans, integers, and floating-point
-values. You cannot copy, manually free, or capture an owner. Method calls
-on an owned receiver, ownership inside aggregates, and transfers through C
-or CUDA signatures are unsupported.
+On the host, `Unique<T>` supports classes with scalar or owned fields and
+fixed-size arrays of scalars. Scalars include booleans, integers, and
+floating-point values. You cannot copy, manually free, or capture an owner.
+Method calls on an owned receiver, owners inside tuples or array elements,
+and ownership transfers through C or CUDA signatures are unsupported.
 
 A loop can move an outer owner into a call or a nested local. For example,
 each iteration here returns ownership to `user` before the next one starts.
@@ -86,6 +86,33 @@ of a range and in the arms of a conditional expression remain unsupported.
 See [local moves](examples/classes/unique.bl) and
 [transfers across calls](examples/classes/unique_transfer.bl).
 
+### Owned class fields
+
+A class with a `Unique` field must be constructed with `unique`. Give each
+owned field an explicit type and supply its value at construction using a
+fresh allocation, a move, or a call that returns an owner.
+
+```blink
+class Address { let zip: i32; }
+class User {
+    let address: Unique<Address>;
+    let scores: Unique<[i32; 2]>;
+}
+
+let address = unique Address { zip = 19 };
+let user = unique User { address = move address, scores = unique [10, 12] };
+user.address = unique Address { zip = user.address.zip + 1 };
+user.scores[0] += 1;
+```
+
+Replacement evaluates the new value once before destroying the old one.
+Moving `user` transfers all its fields together. You can read and update
+`user.address.zip`, but you cannot copy `user.address` or move it out separately.
+
+Blink destroys owned fields recursively in reverse declaration order, then
+frees the parent. Here it frees the scores array, the current address, and
+finally the user. See the [nested ownership example](examples/classes/unique_fields.bl).
+
 ### Fixed-size unique arrays
 
 ```blink
@@ -102,8 +129,8 @@ Write each element before reading it. Use a space before the opening bracket
 in `unique [1]`. The spelling `unique[1]` indexes a variable named `unique`.
 
 Indexing and `for value in array` leave ownership with the binding. During
-iteration you can update elements, but moving or replacing the array would
-invalidate the loop's pointer and is rejected. Ordinary array literals and
+iteration you can update elements, but Blink rejects moves or replacements
+of the array or any parent that owns it. Ordinary array literals and
 `new` arrays cannot be adopted as owners. See [unique arrays](examples/unique_arrays.bl).
 
 ### Language examples
