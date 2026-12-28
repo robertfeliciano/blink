@@ -187,6 +187,10 @@ let bind_parameter node tc name ty =
   | _ -> ());
   Tctxt.add_local tc name (ty, false)
 
+let owner_name = function
+  | Typed_ast.OwnerRead (name, _, _) -> Some name
+  | _ -> None
+
 let bind_iterator tc name ty =
   Ownership.reject_owner tc name name.elt "cannot be shadowed by an iterator.";
   Tctxt.add_local tc name.elt (ty, false)
@@ -343,9 +347,11 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         Typed_ast.For (i_node.elt, tstart, tfin, incl, t_step, s_ty, t_body),
         false )
   | ForEach (i_node, iter_exp, body) ->
-      let titer, iter_ty = type_exp tc iter_exp enclosing_class in
+      let titer, iter_ty = type_receiver tc iter_exp enclosing_class in
       let elem_ty =
         match iter_ty with
+        | Typed_ast.(TRef (RClass _)) when Option.is_some (owner_name titer) ->
+            type_error iter_exp "Cannot iterate over an owned class."
         | Typed_ast.(TRef (RClass cls)) -> (
             let lookup mthd = Tctxt.lookup_method_option cls mthd tc in
             match (lookup Methods.iterate, lookup Methods.hasNext) with
@@ -360,7 +366,14 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
             type_error iter_exp
               "For-loop must iterate over an array, string, or iterable class."
       in
+      (* Foreach keeps the array pointer for the lifetime of the loop. *)
       let tc_loop = bind_iterator tc i_node elem_ty in
+      let tc_loop =
+        match owner_name titer with
+        | Some name ->
+            { tc_loop with iterated_owners = name :: tc.iterated_owners }
+        | None -> tc_loop
+      in
       let _tc_body, t_body, _body_returns =
         type_block tc_loop frtyp body true enclosing_class
       in
@@ -397,7 +410,9 @@ and type_lvalue (tc : Tctxt.t) (lhs : Ast.exp node)
           type_error lhs (id ^ " is read-only.")
       | None, Some (_, true) ->
           type_error lhs "Attempting to assign to a constant binding."
-      | None, Some ((TUnique _ as ty), false) -> (Typed_ast.Id (id, ty), ty)
+      | None, Some ((TUnique _ as ty), false) ->
+          Ownership.check_transfer tc lhs id;
+          (Typed_ast.Id (id, ty), ty)
       | None, Some _ -> type_exp tc lhs enclosing_class
       | None, None -> type_error lhs ("variable " ^ id ^ " is not defined"))
   | Proj (obj, field) -> (
@@ -430,14 +445,20 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
     Typed_ast.exp * Typed_ast.ty =
   let { elt = e'; loc = _ } = e in
   match e' with
-  | Unique ({ elt = ObjInit _; _ } as obj) when allow_unique ->
+  | Unique ({ elt = ObjInit _ | Array (_, true); _ } as init) when allow_unique
+    ->
       if in_device_code tc then type_error e "Unique ownership is host-only.";
-      let value, ty = type_exp tc obj enclosing_class in
-      check_unique_class tc e ty;
+      let expected =
+        match expected with Some (TUnique ty) -> Some ty | _ -> None
+      in
+      let value, ty = type_exp ?expected tc init enclosing_class in
+      check_unique_target tc e ty;
       (value, Typed_ast.TUnique ty)
   | Move { elt = Id name; _ } when allow_unique -> (
       match Ownership.lookup tc name with
-      | Some ty -> (Typed_ast.Move (name, ty, e.loc), ty)
+      | Some ty ->
+          Ownership.check_transfer tc e name;
+          (Typed_ast.Move (name, ty, e.loc), ty)
       | None ->
           type_error e ("Cannot move " ^ name ^ ": expected a unique owner."))
   | Unique _ | Move _ ->
@@ -750,7 +771,7 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
       ( Typed_ast.Conditional (typed_cond, typed_true, typed_false, result_ty),
         result_ty )
   | Index (e_iter, e_idx) -> (
-      let t_iter, iter_ty = type_exp tc e_iter enclosing_class in
+      let t_iter, iter_ty = type_receiver tc e_iter enclosing_class in
       let t_idx, idx_ty = type_exp tc e_idx enclosing_class in
       if not (is_integer idx_ty) then
         type_error e_idx "Index must be integer type.";
@@ -930,17 +951,17 @@ and type_projection (expected : Typed_ast.ty option) (tc : Tctxt.t)
   | None ->
       type_object_projection expected tc projection obj field enclosing_class
 
+(* Expose a named owner's storage only for scalar access and iteration. *)
+and type_receiver tc obj enclosing_class =
+  match obj.elt with
+  | Id name -> (
+      match Ownership.lookup tc name with
+      | Some (TUnique ty) -> (Typed_ast.OwnerRead (name, ty, obj.loc), ty)
+      | _ -> type_exp tc obj enclosing_class)
+  | _ -> type_exp tc obj enclosing_class
+
 and type_object_projection expected tc projection obj field enclosing_class =
-  (* A field access is the only non-consuming use of a unique local.
-     Methods could expose or free their receiver. *)
-  let typed_obj, obj_ty =
-    match obj.elt with
-    | Id name -> (
-        match Ownership.lookup tc name with
-        | Some (TUnique ty) -> (Typed_ast.OwnerRead (name, ty, obj.loc), ty)
-        | _ -> type_exp tc obj enclosing_class)
-    | _ -> type_exp tc obj enclosing_class
-  in
+  let typed_obj, obj_ty = type_receiver tc obj enclosing_class in
   match obj_ty with
   | Typed_ast.TRef (RClass class_id) -> (
       match Tctxt.lookup_field_option class_id field tc with
@@ -1004,7 +1025,9 @@ and type_exp_as (expected : Typed_ast.ty) (tc : Tctxt.t) (e : Ast.exp node)
   in
   match (e.elt, expected) with
   | (Unique _ | Move _), TUnique _ ->
-      let te, actual = type_exp ~allow_unique:true tc e enclosing_class in
+      let te, actual =
+        type_exp ~allow_unique:true ~expected tc e enclosing_class
+      in
       promote te actual
   | Id name, TUnique _ when Option.is_some (Ownership.lookup tc name) ->
       type_error e ("Use move " ^ name ^ " to transfer this owner.")
@@ -1196,6 +1219,7 @@ and type_generic_app expected tc node (fn : Ast.fdecl Ast.node) args from_exp
     | Int _ | Float _ | Null | Lambda _ -> true
     | (Bop _ | Uop _) when Option.is_some (eval_const_exp en) -> true
     | Id i -> Option.is_some (Tctxt.lookup_generic_option i tc)
+    | Unique value -> needs_context value
     | Array (es, _) | Tuple es -> List.for_all needs_context es
     | Conditional (_, yes, no) -> needs_context yes && needs_context no
     | Call ({ elt = Id i; _ }, es)
@@ -1216,6 +1240,8 @@ and type_generic_app expected tc node (fn : Ast.fdecl Ast.node) args from_exp
   in
   let rec infer default ty en =
     match (ty, en.elt) with
+    | TUnique (TRef (RArray _) as array), Unique value ->
+        infer default array value
     | TTuple tys, Tuple es when List.length tys = List.length es ->
         List.iter2 (infer default) tys es
     | TRef (RArray (elt_ty, _)), Array (es, _) ->
@@ -1493,7 +1519,7 @@ and type_lambda_scope (tc : Tctxt.t) enclosing_class (scope : exp node list) =
       ([], []) scope
   in
   (* A lambda has its own exits, independent of the defining function. *)
-  ({ tc with locals = locals' }, scope')
+  ({ tc with locals = locals'; iterated_owners = [] }, scope')
 
 and type_variable_initializer ?(local = false) stmt_n tc annotation init
     enclosing_class =

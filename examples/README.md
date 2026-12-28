@@ -9,6 +9,7 @@
 | [tuples.bl](tuples.bl) | Pairs, triples, tuple types, nested destructuring, copying, and iteration | 42 |
 | [loops.bl](loops.bl) | While, ranges, steps, foreach, nesting, break, and continue | 42 |
 | [arrays.bl](arrays.bl) | Empty arrays, indexing, mutation, matrices, and nested arrays | 19 |
+| [unique_arrays.bl](unique_arrays.bl) | Fixed-size heap arrays, ownership transfers, iteration, and automatic cleanup | 42 |
 | [annotations.bl](annotations.bl) | C interop and inline functions and methods | 20 |
 | [collections.bl](collections.bl) | Named imports, standard-library generic lists, circular linked storage, and interface inference | 42 |
 | [classes/main.bl](classes/main.bl) | Fields, defaults, mutation, and method calls | 52 |

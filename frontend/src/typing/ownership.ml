@@ -10,6 +10,11 @@ let lookup tc name =
   | Some ((TUnique _ as ty), _) -> Some ty
   | _ -> None
 
+let check_transfer (tc : Tctxt.t) node name =
+  if List.mem name tc.iterated_owners then
+    type_error node
+      ("Cannot move or replace " ^ name ^ " while iterating over it.")
+
 let reject_owner tc node name message =
   if Option.is_some (lookup tc name) then
     type_error node ("Unique owner " ^ name ^ " " ^ message)
@@ -57,6 +62,11 @@ let rec evaluate ?(allow_move = true) owners exp =
           "Cannot move an owner in a conditional expression or range bound.";
       set_status owners name (Moved loc)
   | Call (fn, args, _, _) -> many (eval owners fn) args
+  | Index ((OwnerRead (name, _, loc) as base), index, _, _) ->
+      let after = eval (eval owners base) index in
+      (* The element is accessed only after evaluating its index. *)
+      require_live after name loc;
+      after
   | Bop (_, a, b, _) | Index (a, b, _, _) -> eval (eval owners a) b
   | Uop (_, v, _)
   | Cast (v, _)
@@ -238,7 +248,9 @@ let plan args ret body =
               let after = eval (eval owners lhs) rhs in
               (* The destination must still exist when the store executes. *)
               (match lhs with
-              | Proj ((OwnerRead _ as obj), _, _, _) -> ignore (eval after obj)
+              | Proj ((OwnerRead _ as obj), _, _, _)
+              | Index ((OwnerRead _ as obj), _, _, _) ->
+                  ignore (eval after obj)
               | _ -> ());
               next after stmt
           | SCall (fn, args, _, _) ->

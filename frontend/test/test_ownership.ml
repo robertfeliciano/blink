@@ -11,6 +11,8 @@ let test_prefixes _ =
        let a = unique User {};\n\
        let b = move /* transfer */ a;\n\
        let x = move(1);\n\
+       let xs = unique [1, 2];\n\
+       let y = unique[0];\n\
        }"
   in
   let functions, _, _, _ = partition_declarations program in
@@ -24,9 +26,12 @@ let test_prefixes _ =
    { elt = Unique { elt = ObjInit _; _ }; loc };
    { elt = Move { elt = Id "a"; loc = src }; _ };
    { elt = Call ({ elt = Id "move"; _ }, _); _ };
+   { elt = Unique { elt = Array ([ _; _ ], true); loc = arr }; _ };
+   { elt = Index ({ elt = Id "unique"; _ }, _); _ };
   ] ->
       assert_equal ("", (2, 9), (2, 23)) loc;
-      assert_equal ("", (3, 29), (3, 30)) src
+      assert_equal ("", (3, 29), (3, 30)) src;
+      assert_equal ("", (5, 17), (5, 23)) arr
   | _ -> assert_failure (show_prog program)
 
 let header =
@@ -52,12 +57,16 @@ let test_host_and_device _ =
 
 let local body = "fun test() { let a = unique User {}; " ^ body ^ " }"
 
-let test_owner_errors _ =
+let check_errors program cases =
   List.iter
     (fun (body, diagnostic) ->
       assert_program_type_error ~filename:"ownership.bl"
-        ~expected:[ diagnostic ]
-        (header ^ local body))
+        ~expected:[ diagnostic ] (program body))
+    cases
+
+let test_owner_errors _ =
+  check_errors
+    (fun body -> header ^ local body)
     [
       ("while true { take(move a); }", "Use of possibly moved owner a");
       ( "while true { let b = move a; break; } take(move a);",
@@ -79,6 +88,42 @@ let test_owner_errors _ =
       ( "take(move a); while false { a = make(); } take(move a);",
         "Use of possibly moved owner a" );
     ]
+
+let test_array_errors _ =
+  let program body =
+    "type Pair = Unique<[i32; 2]>; fun read(x: Pair) => i32 { return x[0]; } "
+    ^ "fun test() { let a = unique [1, 2]; " ^ body ^ " }"
+  in
+  check_errors program
+    [
+      ("let b: Pair = [1, 2];", "Expected a fresh unique");
+      ("let b: Pair = new [1, 2];", "Expected a fresh unique");
+      ("let b = unique [];", "Could not infer type of empty array");
+      ("a = unique [1];", "Array length mismatch");
+      ("let b = unique [[1], [2]];", "require scalar elements");
+      ("let b: Unique<[string; 1]> = unique [\"x\"];", "require scalar elements");
+      ("let b = a;", "cannot be copied");
+      ("free a;", "freed automatically");
+      ("let b = move a; a[0] = 1;", "Use of moved owner a");
+      ("if true { let b = move a; } let n = a[1];", "possibly moved owner a");
+      ("let n = a[read(move a)];", "Use of moved owner a");
+      ("a[0] += read(move a);", "Use of moved owner a");
+      ("for v in a { a = unique [v, v]; }", "while iterating over it");
+      ("for v in a { let n = read(move a); }", "while iterating over it");
+    ]
+
+let test_array_types _ =
+  let source =
+    {|fun pass<T>(a: Unique<[T; 2]>) => Unique<[T; 2]> { return move a; }
+fun test() {
+  let bytes: Unique<[u8; 2]> = pass(unique [20, 22]);
+  let flags = unique [true, false];
+  for flag in flags { if flag { bytes[0] += 1; } }
+  let other = move flags;
+  let values: Unique<[f64; 2]> = unique [1.0, 2.0];
+}|}
+  in
+  assert_program_type_checks source
 
 let test_loop_transfers _ =
   List.iter
@@ -246,6 +291,8 @@ let test_signature _ =
 let suite =
   "unique locals"
   >::: [
+         "fixed-size array types" >:: test_array_types;
+         "invalid array ownership" >:: test_array_errors;
          "explicit signature and transfer" >:: test_signature;
          "contextual prefixes and locations" >:: test_prefixes;
          "evaluate before reverse cleanup" >:: test_lowering;

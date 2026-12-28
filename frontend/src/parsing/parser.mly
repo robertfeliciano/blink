@@ -467,16 +467,15 @@ primary:
   | id=IDENT                        { loc $startpos $endpos @@ Id id }
   | LBRACKET elems=separated_list(COMMA, exp) RBRACKET
       { loc $startpos $endpos @@ Array (elems, false) }
-  | NEW LBRACKET elems=separated_list(COMMA, exp) RBRACKET
-      { loc $startpos $endpos @@ Array (elems, true) }
   | LPAREN e=exp RPAREN             { e }
   | LPAREN first=exp COMMA rest=separated_nonempty_list(COMMA, exp) RPAREN
       { loc $startpos $endpos (Tuple (first :: rest)) }
-  | NEW obj=object_init { loc $startpos $endpos obj }
-  | UNIQUE obj=object_init
-      { loc $startpos $endpos (Unique (loc $startpos(obj) $endpos(obj) obj)) }
+  | NEW value=heap_init { loc $startpos $endpos value }
+  | UNIQUE value=heap_init
+      { loc $startpos $endpos (Unique (loc $startpos(value) $endpos(value) value)) }
 
-object_init:
+heap_init:
+  | LBRACKET elems=separated_list(COMMA, exp) RBRACKET { Array (elems, true) }
   | cid=class_type LBRACE fields=separated_list(COMMA, field_init) RBRACE
       { ObjInit (cid, fields) }
 

@@ -23,6 +23,7 @@ type t = {
   gpu_functions : (id * Util.Gpu.execution_space) list;
   kernel_transfers : (id * Util.Gpu.buffer_transfer option list) list;
   locals : ctxt;
+  iterated_owners : id list;
   globals : ctxt;
   shared_globals : id list;
   classes : class_ctxt;
@@ -39,6 +40,7 @@ let empty =
     gpu_functions = [];
     kernel_transfers = [];
     locals = [];
+    iterated_owners = [];
     globals = [];
     shared_globals = [];
     classes = [];

@@ -6,7 +6,8 @@ Blink is a small, statically typed language that compiles to native code through
 LLVM. It combines type inference, generic functions, classes and interfaces,
 and explicit lambda captures. Each source file is a module, and `@C` declarations
 let you call C functions directly. Use `unique` for automatic cleanup of local
-objects with scalar fields. Allocations made with `new` still use manual `free`.
+objects with scalar fields and fixed-size scalar arrays. Allocations made
+with `new` still use manual `free`.
 
 ### Unique ownership
 
@@ -58,10 +59,11 @@ Blink frees live owners in reverse binding order on normal block exit,
 owns after its locals. If only one branch consumes a value, Blink prevents
 reads until reassignment and frees the object on the path that still owns it.
 
-Owners currently support host classes with boolean, integer, and floating-point
-fields. You can read fields and write mutable ones. You cannot copy, manually
-free, or capture an owner. Method calls on an owned receiver, owned
-fields and arrays, and transfers through C or CUDA signatures are unsupported.
+On the host, `Unique<T>` supports classes with scalar fields and fixed-size
+arrays of scalars. Scalars include booleans, integers, and floating-point
+values. You cannot copy, manually free, or capture an owner. Method calls
+on an owned receiver, ownership inside aggregates, and transfers through C
+or CUDA signatures are unsupported.
 
 A loop can move an outer owner into a call or a nested local. For example,
 each iteration here returns ownership to `user` before the next one starts.
@@ -83,6 +85,26 @@ of a range and in the arms of a conditional expression remain unsupported.
 
 See [local moves](examples/classes/unique.bl) and
 [transfers across calls](examples/classes/unique_transfer.bl).
+
+### Fixed-size unique arrays
+
+```blink
+let values = unique [20, 21];
+let pair: Unique<[i32; 2]> = move values;
+pair[1] += 1;
+return pair[0] + pair[1]; // Blink frees the array after computing 42.
+```
+
+The length is part of the type. Moving the owner transfers the heap pointer
+without copying elements. A typed empty literal such as
+`let buffer: Unique<[u8; 64]> = unique [];` reserves uninitialized storage.
+Write each element before reading it. Use a space before the opening bracket
+in `unique [1]`. The spelling `unique[1]` indexes a variable named `unique`.
+
+Indexing and `for value in array` leave ownership with the binding. During
+iteration you can update elements, but moving or replacing the array would
+invalidate the loop's pointer and is rejected. Ordinary array literals and
+`new` arrays cannot be adopted as owners. See [unique arrays](examples/unique_arrays.bl).
 
 ### Language examples
 

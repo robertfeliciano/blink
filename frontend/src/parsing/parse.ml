@@ -27,8 +27,8 @@ let program lexbuf =
   in
   let next checkpoint =
     let token, start, stop = read () in
-    (* Ownership prefixes need a following name. Keep ordinary identifiers,
-       including calls such as move(point, amount), intact. *)
+    (* Keep move(...) calls and unique[i] indexing intact. A space or
+       comment separates the allocation prefix in unique [elements]. *)
     let token =
       match token with
       | Parser.IDENT (("move" | "unique") as name) -> (
@@ -37,6 +37,11 @@ let program lexbuf =
           match lookahead with
           | Parser.IDENT _, _, _ ->
               if String.equal name "move" then Parser.MOVE else Parser.UNIQUE
+          | Parser.LBRACKET, bracket, _
+            when String.equal name "unique"
+                 && stop.pos_cnum < bracket.pos_cnum
+                 && I.acceptable checkpoint Parser.UNIQUE start ->
+              Parser.UNIQUE
           | _ -> token)
       | _ -> token
     in

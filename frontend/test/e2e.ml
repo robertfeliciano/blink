@@ -896,6 +896,42 @@ fun main() => i32 {
     expected_exit = 42;
   }
 
+let unique_array_fixture =
+  {
+    name = "unique-fixed-arrays";
+    source =
+      {|type Pair = Unique<[i32; 2]>;
+fun make(n: i32) => Pair { return unique [n, n + 1]; }
+fun pass<T>(a: Unique<[T; 2]>) => Unique<[T; 2]> { return move a; }
+fun take(a: Pair) {}
+fun branch(flag: bool) {
+    let a = make(1);
+    if flag { take(move a); }
+    take(unique [2, 0]);
+    a = unique [3, 0];
+}
+fun sum(a: Pair) => i32 {
+    let total = 0;
+    for x in a { total += x; }
+    return total;
+}
+fun main() => i32 {
+    branch(true);
+    branch(false);
+    let a = unique [20, 21];
+    let b: Pair = pass(move a);
+    b[1] += 1;
+    a = unique [];
+    a[0] = 4;
+    a[1] = b[0];
+    a = unique [a[0] + 1, a[1]];
+    make(6);
+    for i in 0..2 { b = pass(move b); }
+    return sum(move b);
+}|};
+    expected_exit = 42;
+  }
+
 let unique_fixtures =
   [
     {
@@ -963,7 +999,7 @@ fun main() => i32 {
 
 (* At O0 each allocation survives. Observe its tag just before the real
    free to check order and multiplicity across early exits and fallthrough. *)
-let test_drop_order fixture expected =
+let test_drop_order ?check_ir fixture expected =
   let run ~expected_exit =
     Core.Out_channel.write_all "observe.c"
       ~data:
@@ -978,7 +1014,7 @@ void __wrap_free(void *p) {
     assert_exit_code expected_exit "timeout 10 ./program > tags";
     assert_equal ~printer:Fun.id expected (Core.In_channel.read_all "tags")
   in
-  test_fixture ~run fixture
+  test_fixture ?check_ir ~run fixture
 
 let test_rejection ?options ~expected source test_context =
   in_temp_dir ~prefix:"blink-rejection-" test_context (fun () ->
@@ -2187,6 +2223,28 @@ let suite =
               ^ "17 18 19 20 22 ");
          "unique optimized reassignment"
          >:: test_fixture ~optimization:"-O2" reassignment_fixture;
+         "unique array allocation and drop order"
+         >:: test_drop_order
+               ~check_ir:(fun ir ->
+                 Test_support.assert_contains
+                   ~substring:"call ptr @malloc(i64 8)" ir;
+                 assert_bool "owner moves must not copy an array"
+                   (not (Core.String.is_substring ir ~substring:"@llvm.memcpy")))
+               unique_array_fixture "1 2 3 2 1 3 4 6 20 5 ";
+         "unique optimized arrays"
+         >:: test_fixture ~optimization:"-O2" unique_array_fixture;
+         "moved array diagnostic under check-only"
+         >:: test_rejection ~options:[ "-check-only" ]
+               ~expected:
+                 [
+                   "program.bl:3:12";
+                   "Use of moved owner a";
+                   "program.bl[2.13-2.19]";
+                 ]
+               {|fun bad(a: Unique<[i32; 2]>) => i32 {
+    let b = move a;
+    return a[0];
+}|};
          "unique loop drop order"
          >:: test_drop_order loop_ownership_fixture
                ("4 5 6 7 8 " (* mixed continue and fallthrough *)

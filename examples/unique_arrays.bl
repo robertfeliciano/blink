@@ -1,0 +1,19 @@
+type Scores = Unique<[i32; 3]>;
+
+fun awardBonus(scores: Scores) => Scores {
+    scores[2] += 3;
+    return move scores;
+}
+
+fun main() => i32 {
+    let original = unique [12, 13, 14];
+    let scores: Scores = awardBonus(move original);
+
+    let total = 0;
+    for score in scores {
+        total += score;
+    }
+
+    // Blink frees the array once, after evaluating the return value.
+    return total;
+}

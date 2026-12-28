@@ -156,9 +156,10 @@ Check operator precedence explicitly for new unary or binary operators.
   files can use `Generics`, `Nominal_generics`, and `Generic_types` directly.
 
 Type failures are reported with source locations through `type_error` helpers.
-Host code supports `Unique<T>` for scalar-field classes in locals, parameters,
-and results. The parser recognizes the unqualified type constructor and keeps
-`unique` and `move` contextual. Source and typed trees use `TUnique`.
+Host code supports `Unique<T>` for scalar-field classes and fixed-size scalar
+arrays in locals, parameters, and results. The parser recognizes the
+unqualified type constructor and keeps `unique` and `move` contextual.
+Source and typed trees use `TUnique`.
 `Ownership.plan` checks concrete functions and lambdas after argument inference.
 It tracks located reads and moves, joins reachable branches, saves return
 values before cleanup, and inserts `Drop` statements. A conditional
@@ -169,8 +170,13 @@ fallthrough and `continue` to a fixed point. It joins `break` with normal exits
 separately. Each loop tracks only its own edges, after dropping the locals of
 exited scopes. A consuming `while` test lowers to a guard with an explicit
 `break` so both outcomes see the transfer. Desugaring erases the owner type
-and reuses ordinary declarations, class pointers and `Free`, keeping the
-bridge unchanged.
+and reuses ordinary declarations, class and array pointers, and `Free`,
+keeping the bridge unchanged.
+`unique [1, 2]` wraps an ordinary heap array in the source AST's `Unique` node.
+A separating space distinguishes it from indexing a variable named `unique`.
+The expected owner type supplies the element type and length for `unique []`.
+Indexing and iteration use `OwnerRead`. The typing context protects iterated
+arrays from moves and reassignment while the loop holds their pointer.
 Type aliases use `type Callback = (i32) -> i32;` and support exports, imports,
 forward references, and concrete generic targets, without alias type parameters.
 Typing validates unused declarations and expansion rejects cycles. Nominal targets
@@ -387,9 +393,9 @@ The native module targets the build host and uses position-independent code.
   behavior; `module_test_support.ml` provides reusable source fixtures.
 - `frontend/test/test_parsing.ml` contains parser unit tests.
 - `frontend/test/test_typing.ml` contains typing unit tests.
-- `frontend/test/test_ownership.ml` covers unique local parsing, invalid
-  transfers, lexical cleanup, and lowering. Native tests in `e2e.ml` observe
-  destruction order with the linker's `--wrap=free` at O0.
+- `frontend/test/test_ownership.ml` covers unique objects and arrays, invalid
+  transfers, iteration, lexical cleanup, and lowering. Native tests in `e2e.ml`
+  observe destruction order with the linker's `--wrap=free` at O0.
 - `frontend/test/test_gpu.ml` covers GPU annotations, built-ins, and typing rules.
 - `frontend/test/test_type_aliases.ml` covers alias syntax, source ranges,
   expansion, generic interactions, diagnostics, and transparent lowering.

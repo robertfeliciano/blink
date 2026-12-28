@@ -123,7 +123,10 @@ let is_scalar = function
   | Typed_ast.(TBool | TInt _ | TFloat _) -> true
   | TRef _ | TTuple _ | TUnique _ -> false
 
-let check_unique_class tc node = function
+let check_unique_target tc node = function
+  | Typed_ast.TRef (RArray (element, _)) ->
+      if not (is_scalar element) then
+        type_error node "Unique arrays require scalar elements."
   | Typed_ast.TRef (RClass name) -> (
       match Tctxt.lookup_class_option name tc with
       | None -> type_error node "Unique requires a concrete class."
@@ -135,7 +138,9 @@ let check_unique_class tc node = function
                   ("Unique objects require scalar fields. " ^ name ^ "." ^ field
                  ^ " is not scalar."))
             fields)
-  | _ -> type_error node "Unique requires a concrete class."
+  | _ ->
+      type_error node
+        "Unique requires a concrete class or a fixed-size scalar array."
 
 let rec typecheck_ty ?(allow_unique = false) (l : 'a Ast.node) (tc : Tctxt.t)
     (t : Ast.ty) : unit =
@@ -145,7 +150,7 @@ let rec typecheck_ty ?(allow_unique = false) (l : 'a Ast.node) (tc : Tctxt.t)
         type_error l
           "Unique is only supported on host locals, parameters and returns.";
       typecheck_ty l tc inner;
-      check_unique_class tc l (Conversions.convert_ty inner)
+      check_unique_target tc l (Conversions.convert_ty inner)
   | TParam name ->
       type_error name ("Unresolved type parameter " ^ name.elt ^ ".")
   | TTuple ts ->
