@@ -115,10 +115,27 @@ element of that array.
 
 A function can pass a parameter on with `&user` or, for a mutable parameter,
 `&mut user`. It cannot store, return, capture, free, or move the borrow.
-Borrowing applies to concrete class instances owned by `Unique`, including
-objects in fields, tuples, and arrays. Whole arrays, unmanaged `new`
-allocations, and implicit method receivers are outside this feature.
+Concrete class instances owned by `Unique` can be borrowed through fields,
+tuples, and array indices.
 See [borrowing and transferring ownership](examples/classes/unique_transfer.bl).
+
+Use `&[T; N]` to borrow a unique fixed-size array of scalars for reading.
+The element type and length must match the parameter. The callee can index,
+iterate, or pass the array on with another read-only borrow. The caller keeps
+the array and can modify it after the call.
+
+```blink
+fun sum(values: &[i32; 2]) => i32 {
+    let total = 0;
+    for value in values { total += value; }
+    return total;
+}
+
+fun main() => i32 {
+    let values = unique [20, 22];
+    return sum(&values);
+}
+```
 
 ### Owned class fields
 

@@ -414,6 +414,50 @@ fun f(p: Unique<Parent>, q: Unique<Parent>) {
 |}
     )
 
+let test_array_borrows _ =
+  let prelude =
+    {|
+type Pair = [i32; 2];
+class Box { let values: Unique<Pair>; }
+fun first(values: &Pair) => i32 { return values[0]; }
+fun read_both(a: &Pair, b: &Pair) => i32 { return first(&a) + first(&b); }
+fun consume(owner: Unique<Pair>) {}
+fun consume_after(values: &Pair, owner: Unique<Pair>) {}
+fun read_after(values: &Pair, n: i32) {}
+fun replace(box: &mut Box) => i32 { box.values = unique [0, 0]; return 0; }
+|}
+  in
+  assert_checked
+    (prelude
+   ^ {|
+fun read(box: Unique<Box>) => i32 {
+  return read_both(&box.values, &box.values);
+}
+|}
+    );
+  check_errors
+    (fun source -> prelude ^ source)
+    [
+      ("fun bad(xs: &Pair) { xs[0] = 1; }", "read-only borrow");
+      ("fun bad(xs: &Pair) { let alias = xs; }", "cannot be copied");
+      ("fun bad(xs: &mut Pair) {}", "Array borrows are read-only");
+      ("fun bad(xs: &[string; 2]) {}", "scalar elements");
+      ( "fun bad(xs: Unique<Pair>) { first(&mut xs); }",
+        "Array borrows are read-only" );
+      ( "fun bad(xs: Unique<[i32; 1]>) { first(&xs); }",
+        "Expected type &i32_x_2, received type &i32_x_1" );
+      ( "fun bad(xs: Unique<[u32; 2]>) { first(&xs); }",
+        "Expected type &i32_x_2, received type &u32_x_2" );
+      ("fun bad(xs: Pair) { first(&xs); }", "unique scalar array");
+      ( "fun bad(xs: Unique<Pair>) { consume(move xs); first(&xs); }",
+        "Use of moved owner xs" );
+      ( "fun bad(xs: Unique<Pair>) { consume_after(&xs, move xs); }",
+        "Conflicting access" );
+      ( "fun bad(box: Unique<Box>) { read_after(&box.values, replace(&mut \
+         box)); }",
+        "Conflicting access" );
+    ]
+
 let test_aggregate_rules _ =
   let prelude = header ^ "type Pair = (Unique<User>, i32); " in
   check_errors
@@ -578,6 +622,7 @@ let suite =
   "unique locals"
   >::: [
          "function borrows" >:: test_borrow_rules;
+         "read-only unique array borrows" >:: test_array_borrows;
          "owned aggregate rules" >:: test_aggregate_rules;
          "conditional tuple cleanup flag" >:: test_tuple_flags;
          "destructor rules" >:: test_destructors;

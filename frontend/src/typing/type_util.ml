@@ -177,6 +177,19 @@ let check_unique_target tc node = function
   | _ ->
       type_error node "Unique requires a concrete class or a fixed-size array."
 
+let check_borrow_target tc node kind = function
+  | Typed_ast.TRef (RClass name)
+    when Option.is_some (Tctxt.lookup_class_option name tc) ->
+      ()
+  | TRef (RArray (element, _)) ->
+      if not (is_scalar element) then
+        type_error node "Array borrows require scalar elements.";
+      if kind = Ast.Mutable then
+        type_error node "Array borrows are read-only. Use &."
+  | _ ->
+      type_error node
+        "A borrow requires a concrete class or a fixed-size scalar array."
+
 let rec typecheck_ty ?(allow_unique = false) ?(allow_owned_elements = false)
     (l : 'a Ast.node) (tc : Tctxt.t) (t : Ast.ty) : unit =
   match t with
@@ -221,13 +234,9 @@ and typecheck_rty ~allow_unique ~allow_owned_elements (l : 'a Ast.node)
   | RGeneric _ -> type_error l "Generic class types are not supported."
 
 and typecheck_parameter node tc = function
-  | TBorrow (_, target) -> (
+  | TBorrow (kind, target) ->
       typecheck_ty node tc target;
-      match Conversions.convert_ty target with
-      | Typed_ast.TRef (RClass name)
-        when Option.is_some (Tctxt.lookup_class_option name tc) ->
-          ()
-      | _ -> type_error node "A borrow requires a concrete class parameter.")
+      check_borrow_target tc node kind (Conversions.convert_ty target)
   | ty -> typecheck_ty ~allow_unique:true node tc ty
 
 and typecheck_ret_ty (l : 'a Ast.node) (tc : Tctxt.t) (rt : Ast.ret_ty) : unit =

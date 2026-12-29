@@ -1328,10 +1328,13 @@ and type_borrow tc enclosing_class arg kind source =
   let value, ty = type_exp tc source enclosing_class in
   let target =
     match ty with
-    | Typed_ast.TUnique (TRef (RClass _) as t) | TBorrow (_, t) -> t
+    | Typed_ast.TUnique t | TBorrow (_, t) ->
+        check_borrow_target tc arg kind t;
+        t
     | _ ->
         type_error source
-          "Borrow a unique class instance or a borrowed parameter."
+          "Borrow a unique class instance, a unique scalar array, or a \
+           borrowed parameter."
   in
   (Typed_ast.Borrow (kind, value, arg.loc), Typed_ast.TBorrow (kind, target))
 

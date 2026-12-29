@@ -57,10 +57,12 @@ fun choose(flag: bool) => Unique<User> {
 ## Call-scoped borrowing
 
 Host function parameters support `&T` and `&mut T` for concrete classes.
+Use `&[T; N]` to read a unique fixed-size scalar array through indexing or
+iteration.
 The caller keeps ownership. A borrow covers the remaining argument
 evaluations and the call, including nested calls. Shared reads can overlap.
 A mutable borrow excludes overlapping accesses. The ownership pass checks
-these paths before lowering borrows to the existing class pointer.
+these paths before lowering borrows to the existing class or array pointer.
 Borrowed references cannot escape through storage, results, or captures.
 
 ## Next — extend the same rules in order

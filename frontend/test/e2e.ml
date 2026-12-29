@@ -1087,6 +1087,28 @@ fun main() => i32 {
     expected_exit = 42;
   }
 
+let borrowed_array_fixture =
+  {
+    name = "borrowed-unique-array";
+    source =
+      {|type Pair = [i32; 2];
+fun first<T>(values: &[T; 2]) => T { return values[0]; }
+fun sum(values: &Pair) => i32 {
+    let total = 0;
+    for value in values { total += value; }
+    return total;
+}
+fun forward(values: &Pair) => i32 { return sum(&values); }
+fun main() => i32 {
+    let values = unique [20, 21];
+    if first(&values) != 20 { return 1; }
+    if forward(&values) != 41 { return 2; }
+    values[0] += 1;
+    return forward(&values);
+}|};
+    expected_exit = 42;
+  }
+
 let unique_fixtures =
   [
     {
@@ -2451,6 +2473,10 @@ let suite =
                unique_array_fixture "1 2 3 2 1 3 4 6 20 5 ";
          "unique optimized arrays"
          >:: test_fixture ~optimization:"-O2" unique_array_fixture;
+         "borrowed array is freed once by the owner"
+         >:: test_drop_order borrowed_array_fixture "21 ";
+         "optimized borrowed array"
+         >:: test_fixture ~optimization:"-O2" borrowed_array_fixture;
          "moved array diagnostic under check-only"
          >:: test_rejection ~options:[ "-check-only" ]
                ~expected:
