@@ -32,6 +32,10 @@ type borrow_kind = ReadOnly | Mutable
 
 let borrow_prefix = function ReadOnly -> "&" | Mutable -> "&mut "
 
+let iterator_prefix = function
+  | None -> ""
+  | Some kind -> borrow_prefix kind.elt
+
 type ty =
   | TBool
   | TInt of int_ty
@@ -157,7 +161,7 @@ and stmt =
   | SCall of exp node * exp node list
   | SLaunch of launch
   | If of exp node * block * block
-  | ForEach of id node * exp node * block (* no step in for-each *)
+  | ForEach of borrow_kind node option * id node * exp node * block
   | For of
       (* iterator, start, stop, incl, step, body *)
       id node
@@ -348,7 +352,7 @@ let type_mappers ty =
       | SCall (f, es) -> SCall (exp f, List.map exp es)
       | SLaunch launch -> SLaunch (map_launch exp launch)
       | If (e, b1, b2) -> If (exp e, block b1, block b2)
-      | ForEach (i, e, b) -> ForEach (i, exp e, block b)
+      | ForEach (kind, i, e, b) -> ForEach (kind, i, exp e, block b)
       | For (i, (e1, e2, incl), step, b) ->
           For (i, (exp e1, exp e2, incl), Option.map exp step, block b)
       | While (e, b) -> While (exp e, block b)
@@ -738,8 +742,9 @@ and show_stmt ?(lvl = 0) = function
         (String.concat ";\n"
            (List.map (show_node_stmt ~lvl:(lvl + 2)) else_block))
         (indent lvl)
-  | ForEach (id, start, body) ->
-      Printf.sprintf "%sForEach(%s in %s) [\n%s\n%s]" (indent lvl)
+  | ForEach (kind, id, start, body) ->
+      Printf.sprintf "%sForEach(%s%s in %s) [\n%s\n%s]" (indent lvl)
+        (iterator_prefix kind)
         (show_node (fun x -> x) id)
         (show_node show_exp start)
         (String.concat ";\n" (List.map (show_node_stmt ~lvl:(lvl + 2)) body))

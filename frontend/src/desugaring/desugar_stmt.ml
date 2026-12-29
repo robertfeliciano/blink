@@ -142,7 +142,7 @@ let rec desugar_stmt (stmt : Typed.stmt) : D.stmt list =
             [ step_inc ] )
       in
       prelude @ [ step_decl; iter_decl; zero_check ]
-  | ForEach (iter, collection, coll_ty, body) -> (
+  | ForEach (kind, iter, collection, coll_ty, body) -> (
       let coll_stmts, coll' = desugar_exp collection in
       let cty = convert_ty coll_ty in
       match cty with
@@ -165,10 +165,14 @@ let rec desugar_stmt (stmt : Typed.stmt) : D.stmt list =
             D.Bop (Lt, idx_id, D.Int (string_of_int size, TSigned Ti32), TBool)
           in
 
-          (* iter =  coll[idx]*)
+          (* A borrowed iterator loads the same class pointer, with a fixed binding. *)
           let iter_setup =
             D.(
-              local_decl (iter, elem_ty, Index (arr_id, idx_id, elem_ty), false))
+              local_decl
+                ( iter,
+                  elem_ty,
+                  Index (arr_id, idx_id, elem_ty),
+                  Option.is_some kind ))
           in
 
           (* incr idx *)

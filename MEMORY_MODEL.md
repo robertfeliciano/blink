@@ -1,123 +1,131 @@
-# Blink memory model implementation plan
+# Unique ownership in Blink
 
-**Goal** — deterministic host-side RAII with compile-time move checks.
-Managed values need no manual `free`. Move checking prevents reuse of a
-transferred owner. It cannot guarantee the lifetime of arbitrary aliases.
-General borrow checking is outside the initial scope.
+`Unique<T>` gives one binding or field responsibility for a heap allocation.
+On the host, `T` can be a concrete class with scalar or owned fields, or a
+fixed-size array of scalars or owners. Blink destroys each allocation once.
 
-## First — unique ownership and automatic destruction
+## Moving and borrowing today
 
-Start with host locals, parameters and returns for heap classes with scalar
-fields and flat heap arrays. Ship move checking and cleanup together.
+| Parameter | Call | Effect |
+| --- | --- | --- |
+| `user: Unique<User>` | `consume(move user)` | The callee takes ownership |
+| `user: &User` | `age(&user)` | The caller gives read-only access |
+| `user: &mut User` | `birthday(&mut user)` | The caller gives exclusive, mutable access |
 
 ```blink
-fun choose(flag: bool) => Unique<User> {
-    let a = unique User { age = 20 };
-    let b = unique User { age = 30 };
-    if flag { return move a; } // preserve a, destroy b
-    return move b;             // preserve b, destroy a
+class User { let age: i32; }
+fun age(user: &User) => i32 { return user.age; }
+fun birthday(user: &mut User) { user.age += 1; }
+fun consume(user: Unique<User>) {}
+
+fun main() => i32 {
+    let user = unique User { age = 41 };
+    birthday(&mut user);
+    let result = age(&user);
+    consume(move user); // consume destroys user on return.
+    return result;      // 42
 }
 ```
 
-1. **Represent ownership.** In `lexer.mll`, `parser.mly` and `ast.ml`, extend
-   the class and array allocation forms of `new` with `unique` and later
-   `shared`. Parse `move x` as a prefix transfer of a named owner. Keep `move`
-   contextual so `move(point, position)` in `examples/tuples.bl` remains a
-   function call. Preserve source ranges and carry ownership through
-   `typed_ast.ml`, aliases, generic specialization and function signatures.
-   Only fresh heap allocations create owners. Never adopt an arbitrary `TRef`,
-   stack array or string literal. Keep legacy `new` and `free` for unmanaged
-   code during migration. Reject `free` on owners and implicit raw aliases.
-2. **Check moves.** `compiler.ml` runs `Ownership.check_program` from
-   `frontend/src/ownership/` after typing and before the `-check-only` exit.
-   It consumes and returns `Typing.Typed_ast.program`. Require `move x` to transfer
-   a named unique owner by assignment, call or return. Track empty, owned or
-   possibly owned per binding ID. Join reachable branches and iterate loop
-   back edges to a fixed point. Reject reads and moves unless definitely owned.
-   Report the use and earlier move ranges. Reassignment restores ownership.
-   Reject partial moves. Initially keep managed values out of captures,
-   globals (including tuple elements), C signatures and CUDA transfers.
-3. **Plan cleanup once.** The ownership pass inserts cleanup in reverse
-   construction order for the scopes exited by fallthrough, `return`, `break`
-   or `continue`. It also handles owned parameters and discarded results.
-   At a join with path-dependent ownership, clear the pointer on the moved
-   path and guard cleanup with a null check. For a tuple, set a hidden boolean
-   on incoming paths with known ownership and guard cleanup with that flag.
-4. **Preserve evaluation order.** Evaluate a return expression once before
-   cleanup and transfer its result to the caller. Evaluate an assignment
-   destination once, prepare the replacement, destroy the previous value if
-   still owned, then install the replacement. For example, read the old
-   age before dropping `a` in `a = unique User { age = a.age + 1 };`.
-5. **Lower explicitly.** Use the existing heap pointer for a unique owner.
-   The typed AST carries cleanup calls and `Drop` statements. Desugaring
-   lowers these to ordinary calls and `Free`. Keep new tags and fields synchronized with
-   `backend/{include,src}/bridge/`. Emit planned cleanup before LLVM terminators
-   in `backend/src/codegen/`. Keep ownership decisions in the frontend.
+Use `move` to transfer a named owner without destroying the object.
+Fresh allocations and owning call results transfer directly.
 
-## Call-scoped borrowing
+A call argument borrow lasts through the remaining arguments and ends when
+the call returns.
+Readers can overlap. A mutable borrow excludes overlapping access, so Blink
+rejects `update(&mut parent, &parent.child)`. Distinct fields can be borrowed
+separately. Dynamic indices may overlap any element of the same array.
+A callee can reborrow a parameter for another call. It cannot store, return,
+capture, move, or free it. Functions can borrow uniquely owned class instances
+and unique fixed-size scalar arrays. Use `&[T; N]` to read a scalar array or
+`&mut [T; N]` to update its elements.
+Owners cannot be copied, freed manually, captured, stored in globals, or
+transferred through C or CUDA signatures.
 
-Host function parameters support read-only and mutable borrows for concrete
-classes and unique fixed-size scalar arrays. Use `&[T; N]` to read an array
-and `&mut [T; N]` to also update its elements.
-The caller keeps ownership. A borrow covers the remaining argument
-evaluations and the call, including nested calls. Shared reads can overlap.
-A mutable borrow excludes overlapping accesses. The ownership pass checks
-these paths before lowering borrows to the existing class or array pointer.
-Borrowed references cannot escape through storage, results, or captures.
+## Reassignment and destruction
 
-## Next — extend the same rules in order
+- A read, borrow, or move requires a live owner on every reachable path,
+  including loop iterations. Reassigning a mutable binding restores ownership.
+- Replacement evaluates the destination and new value once, destroys the old
+  value if still owned, then installs the replacement.
+- On fallthrough, `return`, `break`, or `continue`, Blink destroys live owners
+  in reverse binding order for each scope exited. It saves return values
+  before cleanup and destroys discarded owning call results immediately.
+- An optional `fun drop()` runs while all fields are live. Blink then destroys
+  owned fields in reverse declaration order and frees the instance.
+  Only Blink can call the destructor. Unmanaged `new` and `free` skip it.
 
-1. **Fields and destructors.** Required owned fields
-   and user-defined destructors are implemented. The ownership pass generates
-   a cleanup function for each concrete class with owned fields or a destructor.
-   It calls the optional `fun drop()` while all fields are live, recursively
-   destroys owned fields in reverse declaration order, then frees the parent.
-   Replacing a field drops its old subtree. Partial moves remain prohibited.
-   Tuples and fixed-size arrays containing owners are move-only. Destructuring
-   consumes the tuple and immediately drops discarded owners. Generated helpers
-   destroy elements in reverse order. Stack arrays of owners stay local and
-   release only their elements. Heap arrays also free their storage.
-   Next, dispatch interface cleanup through the concrete type's destructor.
-2. **Shared and weak handles.** Infer `Shared<User>` for
-   `let x = shared User { age = 20 };`. Reuse the existing `SHARED` token.
-   In `primary`, parse a host allocation. In `vdecl`, keep `shared tile: [u32; 64];`
-   as uninitialized CUDA block storage. Use distinct AST nodes and type checks.
-   Give `Shared<T>` and `Weak<T>` one runtime
-   control block with strong and weak counts and a concrete destructor.
-   Copies retain before replacing the destination. Moves transfer without
-   incrementing. The last strong release destroys the payload. Free the
-   block when both counts reach zero. A weak upgrade returns a
-   strong owner or reports expiration. Strong cycles require explicit teardown
-   or a weak edge in every cycle.
-3. **Closures.** In `desugar_lambdas.ml`, replace manual environment cleanup
-   with a value pair of code pointer and shared environment pointer. Use a
-   null environment for captureless functions. Closure copies retain the
-   environment. Its last release runs a generated destructor for the captures.
-   Copy scalars, retain shared captures and require `fn[move x]` for a unique
-   capture. A repeatable callback cannot consume a unique
-   capture. Preserve returned closures and support weak captures for cycles.
-4. **Migrate callers.** Update `runtime/stdlib/`, examples and documentation.
-   Let `LinkedList<T>` own its nodes and preserve caller-owned payloads. Tear
-   down the ring in its destructor. Weakening only `prev` leaves a strong
-   `next` cycle. Retire manual cleanup as each API migrates.
+## Owned fields, tuples, and arrays
 
-## Eventually — stronger guarantees
+Classes with owned fields require `unique` construction and explicit values
+for every owned field. Tuples and arrays containing owners are move-only.
+Partial moves such as `move pair[0]` are rejected. Destructure the whole tuple
+with `let (user, _) = move pair;` to take one element and destroy discarded owners.
 
-- Consider implicit method receivers separately from explicit function
-  borrows. Revisit general lifetime inference and partial moves separately.
-- Explore linear handles for resources requiring explicit completion,
-  `defer` for scoped actions and contracts or refinement types for bounds
-  and collection invariants. Define C and CUDA ownership contracts before
-  allowing managed values across those boundaries.
+Initialize every owner in an array. Use an index to replace an element.
+Cleanup visits elements from last to first. A heap array such as
+`Unique<[Unique<User>; 2]>` also releases its storage. A stack array such as
+`[Unique<User>; 2]` stays local to the function and releases only its elements.
 
-## Validation for each stage
+## Borrowing array elements in loops
 
-Pair every change with tests in `frontend/test/`. Test both meanings of
-`shared` in one CUDA-enabled program, plus `let y = move x;` alongside an
-ordinary `move(...)` call. Cover parsing, diagnostics
-under `-check-only`, branch joins, loop exits and cleanup order in the frontend
-suites. Exercise each new bridge layout in `backend_tests.ml`. In `e2e.ml` and
-`stdlib_collections_tests.ml`, count destructions and check returned owners,
-self-assignment, weak expiration, closure copies and list teardown.
-Run `make` and `make test`. Verify LLVM IR and execute at `-O0` and `-O2`.
-Check native fixtures for leaks and invalid frees with sanitizers.
+Use `&` to read each uniquely owned class instance and `&mut` to update it.
+Both forms work with stack and heap arrays.
+
+```blink
+let users = unique [unique User { age = 19 }, unique User { age = 21 }];
+for &mut user in users {
+    birthday(&mut user);
+}
+let total = 0;
+for &user in users {
+    total += user.age;
+}
+return total; // 42
+```
+
+Blink evaluates the array expression once. Each iteration borrows one element
+until the body ends, including on `continue`, `break`, or `return`. The array
+keeps ownership. The iterator can be reborrowed for a call, but cannot be
+reassigned, stored, captured, returned, moved, or freed.
+
+The current index could match any index into the same array. During a
+read-only iteration, other reads such as `users[0].age` are allowed. During a
+mutable iteration, access the element through `user` alone. Neither loop allows
+replacing an element or moving or replacing the array or an owning parent.
+
+Plain `for user in users` would copy an owner and is rejected. Use ordinary
+iteration for scalar values and indices for arrays of owning tuples.
+
+## Explicit method receivers (planned)
+
+Today, ordinary methods require unmanaged receivers. The planned syntax
+declares access explicitly. Blink will supply the receiver at the call site.
+
+| Declaration | Call | Unmanaged `User` | `Unique<User>` | `&User` | `&mut User` |
+| --- | --- | --- | --- | --- | --- |
+| `fun legacy()` | `user.legacy()` | Yes | No | No | No |
+| `fun getAge(&this) => i32` | `user.getAge()` | Yes | Yes | Yes | Yes |
+| `fun birthday(&mut this)` | `user.birthday()` | Yes | Yes | No | Yes |
+
+Programmers remain responsible for unmanaged lifetimes and aliases.
+
+## Compiler implementation
+
+[Ownership](frontend/src/ownership/) runs after typing, including under
+`-check-only`. It guards conditional cleanup with null checks for pointers
+and hidden flags for tuples. Desugaring erases ownership and borrow types
+and lowers generated `Drop` statements to `Free`.
+
+## What’s left beyond method receivers
+
+| Area | Work still open |
+| --- | --- |
+| Whole aggregates | Extend whole-array borrows to arrays containing owners and add tuple borrows. |
+| Local borrows | Decide when a local reference expires. Prevent moves or replacement of its owner until then. |
+| Borrowed results | Tie a returned reference to an input. Reject references to locals destroyed on return. |
+| Borrowed fields | Keep the referenced object alive for as long as the field can be used. |
+| Closure captures | Limit borrowed captures to the source lifetime. For move captures, make the closure responsible for cleanup. |
+| Partial moves | Track which fields or elements remain live and destroy only those. |
+| Interface owners | Preserve the concrete cleanup function when ownership passes through an interface. |
+| Standard library | Define `get`, `reset`, `release`, and `swap`, including how to represent an empty owner after release. |

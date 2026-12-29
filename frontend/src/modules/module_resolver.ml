@@ -360,9 +360,10 @@ let resolve graph : (program, diagnostic) result =
                     locals )
               | While (test, body) ->
                   (While (recurse test, block implicit locals body), locals)
-              | ForEach (name, values, body) ->
+              | ForEach (kind, name, values, body) ->
                   ( ForEach
-                      ( name,
+                      ( kind,
+                        name,
                         recurse values,
                         block implicit (bind name locals name.elt) body ),
                     locals )

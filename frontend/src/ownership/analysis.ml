@@ -163,7 +163,7 @@ let rec evaluate classes scope ?(allow_move = true) ?(receiver = false) owners
   match exp with
   | OwnerRead (_, TBorrow _, loc) ->
       if not receiver then
-        error loc "A borrowed parameter cannot be copied or stored.";
+        error loc "A borrowed value cannot be copied or stored.";
       (owners, exp)
   | Borrow (_, _, loc) -> error loc "A borrow is only valid as a call argument."
   | OwnerRead (name, _, loc) ->
@@ -243,7 +243,7 @@ let rec evaluate classes scope ?(allow_move = true) ?(receiver = false) owners
       List.iter
         (function
           | OwnerRead (_, TBorrow _, loc) ->
-              error loc "A borrowed parameter cannot be captured."
+              error loc "A borrowed value cannot be captured."
           | OwnerRead (name, _, loc) ->
               error loc ("Unique owner " ^ name ^ " cannot be captured.")
           | _ -> ())
@@ -378,13 +378,16 @@ and plan ?destructor classes args ret body =
           | Assn (lhs, op, rhs, ty) ->
               let owners, lhs = receiver owners lhs in
               let target = place lhs in
-              Option.iter check_write target;
+              Option.iter
+                (fun p ->
+                  check_write p;
+                  check_transfer scope p.loc p.path)
+                target;
               let after, rhs =
                 evaluate classes (protect scope lhs) owners rhs
               in
               check_base after lhs;
-              if contains_owner ty then (
-                Option.iter (fun p -> check_transfer scope p.loc p.path) target;
+              if contains_owner ty then
                 let setup, dest =
                   match lhs with
                   | Proj (base, field, cname, _) ->
@@ -403,7 +406,7 @@ and plan ?destructor classes args ret body =
                 next
                   ~before:(setup @ [ prepare; Cleanup.drop classes ty dest ])
                   after
-                  (Assn (dest, Eq, value, ty)))
+                  (Assn (dest, Eq, value, ty))
               else next after (Assn (lhs, op, rhs, ty))
           | SCall (fn, args, types, ret) ->
               let owners, fn = eval owners fn in
@@ -494,9 +497,9 @@ and plan ?destructor classes args ret body =
                   (first :: stride :: setup, start, step)
               in
               next ~before after (For (i, start, finish, incl, step, ty, body))
-          | ForEach (i, values, ty, b) ->
+          | ForEach (kind, i, values, ty, b) ->
               let entry, values = receiver owners values in
-              let body_scope = iterate scope values in
+              let body_scope = iterate scope kind values in
               let setup, after, _, body = iteration ~body_scope entry b in
               let before, values =
                 if setup = [] && entry = owners then ([], values)
@@ -504,7 +507,7 @@ and plan ?destructor classes args ret body =
                   let collection, values = save "collection" ty values in
                   (collection :: setup, values)
               in
-              next ~before after (ForEach (i, values, ty, body)))
+              next ~before after (ForEach (kind, i, values, ty, body)))
     in
     walk owners [] body
   in

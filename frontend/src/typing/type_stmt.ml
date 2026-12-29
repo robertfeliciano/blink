@@ -207,7 +207,7 @@ let bind_iterator tc name ty =
   then
     type_error name
       ("Unique owner " ^ name.elt ^ " cannot be shadowed by an iterator.");
-  Tctxt.add_local tc name.elt (ty, false)
+  Tctxt.add_local tc name.elt (ty, is_borrow ty)
 
 let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
     (frtyp : Typed_ast.ret_ty) (stmt_n : stmt node) (in_loop : bool) :
@@ -357,13 +357,21 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       ( tc,
         Typed_ast.For (i_node.elt, tstart, tfin, incl, t_step, s_ty, t_body),
         false )
-  | ForEach (i_node, iter_exp, body) ->
+  | ForEach (kind, i_node, iter_exp, body) ->
       let titer, iter_ty = type_receiver tc iter_exp enclosing_class in
       let elem_ty =
-        match iter_ty with
-        | Typed_ast.(TRef (RClass _)) when owned_receiver titer ->
+        match (kind, iter_ty) with
+        | ( Some prefix,
+            Typed_ast.TRef (RArray (TUnique (TRef (RClass _) as target), _)) )
+          ->
+            Typed_ast.TBorrow (prefix.elt, target)
+        | Some _, _ ->
+            type_error iter_exp
+              "Borrowed iteration requires an array of uniquely owned class \
+               instances."
+        | None, Typed_ast.TRef (RClass _) when owned_receiver titer ->
             type_error iter_exp "Cannot iterate over an owned class."
-        | Typed_ast.(TRef (RClass cls)) -> (
+        | None, Typed_ast.TRef (RClass cls) -> (
             let lookup mthd = Tctxt.lookup_method_option cls mthd tc in
             match (lookup Methods.iterate, lookup Methods.hasNext) with
             | Some (RetVal r, _), Some (RetVal b, _) when b = TBool -> r
@@ -371,20 +379,21 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
                 type_error iter_exp
                   ("Class " ^ cls ^ " must implement " ^ Methods.iterate
                  ^ " and " ^ Methods.hasNext ^ "."))
-        | Typed_ast.(TRef (RArray (t, _))) -> t
-        | Typed_ast.(TRef RString) -> Typed_ast.(TInt (TSigned Ti8))
+        | None, Typed_ast.TRef (RArray (t, _)) -> t
+        | None, Typed_ast.TRef RString -> Typed_ast.(TInt (TSigned Ti8))
         | _ ->
             type_error iter_exp
               "For-loop must iterate over an array, string, or iterable class."
       in
       if contains_owner elem_ty then
         type_error iter_exp
-          "Iteration would copy an owner. Use an index loop instead.";
+          "Iteration would copy an owner. Use an index loop or borrow class \
+           elements with & or &mut.";
       let tc_loop = bind_iterator tc i_node elem_ty in
       let _tc_body, t_body, _body_returns =
         type_block tc_loop frtyp body true enclosing_class
       in
-      (tc, Typed_ast.ForEach (i_node.elt, titer, iter_ty, t_body), false)
+      (tc, Typed_ast.ForEach (kind, i_node.elt, titer, iter_ty, t_body), false)
   | Break ->
       if not in_loop then type_error stmt_n "break can only be used inside loop"
       else (tc, Typed_ast.Break, true)
@@ -397,7 +406,7 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         let te, ety = type_exp tc en enclosing_class in
         match ety with
         | Typed_ast.TRef _ | TUnique _ -> te
-        | TBorrow _ -> type_error en "A borrowed parameter cannot be freed."
+        | TBorrow _ -> type_error en "A borrowed value cannot be freed."
         (* Other values live on the stack and are not suited for deletion. *)
         | _ -> type_error en "Expected reference type for freeing!"
       in
@@ -1333,8 +1342,8 @@ and type_borrow tc enclosing_class arg kind source =
         t
     | _ ->
         type_error source
-          "Borrow a unique class instance, a unique scalar array, or a \
-           borrowed parameter."
+          "Borrow a unique class instance or a unique scalar array, or \
+           reborrow an existing borrow."
   in
   (Typed_ast.Borrow (kind, value, arg.loc), Typed_ast.TBorrow (kind, target))
 

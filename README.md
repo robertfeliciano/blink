@@ -241,8 +241,12 @@ individual owner out of a tuple or array is an error.
   You can move it between locals in the same function. It cannot escape
   through a parameter, result, field, capture, or enclosing aggregate.
 
-Initialize every owner. To visit array elements, use indices such as
-`for i in 0..2 { users[i].age += 1; }`. Replacing `users[i]` evaluates the
+Initialize every owner. For arrays of uniquely owned class instances,
+`for &user in users` gives read-only access and
+`for &mut user in users { user.age += 1; }` updates each object in place.
+Each [borrow](MEMORY_MODEL.md#borrowing-array-elements-in-loops) ends when
+the iteration exits. Use an index to replace an element or visit an owning
+tuple. Replacing `users[i]` evaluates the
 index and replacement once, then destroys the old element. Cleanup visits
 elements from last to first and frees only heap storage. Arrays can contain
 owning tuples. Direct arrays of independently owned arrays are unsupported.

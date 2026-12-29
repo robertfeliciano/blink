@@ -1114,6 +1114,42 @@ fun main() => i32 {
 let unique_fixtures =
   [
     {
+      name = "borrowed-array-iteration";
+      source =
+        {|let drops = 0;
+class User {
+    let tag: i32;
+    let age: i32;
+    fun drop() { drops = drops * 10 + this.tag; }
+}
+fun make(tag: i32, age: i32) => Unique<User> {
+    return unique User { tag = tag, age = age };
+}
+fun add(user: &mut User, bonus: &User) { user.age += bonus.age; }
+fun run() => i32 {
+    let users = unique [make(1, 19), make(2, 19), make(3, 2)];
+    let bonuses = [make(4, 1)];
+    for &mut user in users {
+        for &bonus in bonuses { add(&mut user, &bonus); }
+        if user.tag == 1 { continue; }
+        break;
+    }
+    if drops != 0 or users[2].age != 2 { return 1; }
+    let total = 0;
+    for &user in users {
+        total += user.age;
+        if user.tag == 3 { return total; }
+    }
+    return 2;
+}
+fun main() => i32 {
+    let result = run();
+    if drops != 4321 { return 3; }
+    return result;
+}|};
+      expected_exit = 42;
+    };
+    {
       name = "borrowed-parameters";
       source =
         {|let drops = 0;

@@ -3,7 +3,9 @@ class User {
 }
 
 fun total(users: Unique<[Unique<User>; 2]>) => i32 {
-    return users[0].age + users[1].age;
+    let sum = 0;
+    for &user in users { sum += user.age; }
+    return sum;
 }
 
 fun main() => i32 {
@@ -13,9 +15,10 @@ fun main() => i32 {
 
     // This array stays on the stack. Its element is destroyed on scope exit.
     let local = [unique User { age = age }];
+    for &mut item in local { item.age += 1; }
 
     // The heap array and both of its elements transfer to total.
     let users = unique [move user, unique User { age = 0 }];
-    users[1] = unique User { age = local[0].age + 1 };
+    users[1] = unique User { age = local[0].age };
     return total(move users);
 }
