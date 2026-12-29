@@ -1,0 +1,27 @@
+class Address {
+    let zip: i32;
+}
+
+class User {
+    let address: Unique<Address>;
+    let scores: Unique<[i32; 2]>;
+}
+
+class Account {
+    let user: Unique<User>;
+}
+
+fun main() => i32 {
+    let address = unique Address { zip = 19 };
+    let user = unique User { address = move address, scores = unique [10, 12] };
+    let account = unique Account { user = move user };
+
+    // Read the old address before replacing and freeing it.
+    account.user.address = unique Address { zip = account.user.address.zip + 1 };
+    let total = account.user.address.zip;
+    for score in account.user.scores {
+        total += score;
+    }
+    // Free scores, address, user, then account.
+    return total;
+}

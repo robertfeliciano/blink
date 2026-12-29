@@ -220,6 +220,8 @@ let resolve graph : (program, diagnostic) result =
         }
       in
       let rec ty = function
+        | TUnique t -> TUnique (ty t)
+        | TBorrow (k, t) -> TBorrow (k, ty t)
         | TTuple ts -> TTuple (List.map ty ts)
         | TRef (RClass name) -> TRef (RClass (nominal_name name))
         | TRef (RArray (element, size)) -> TRef (RArray (ty element, size))
@@ -271,6 +273,9 @@ let resolve graph : (program, diagnostic) result =
           | Tuple values -> Tuple (List.map recurse values)
           | Array (values, on_heap) -> Array (List.map recurse values, on_heap)
           | Cast (value, target) -> Cast (recurse value, ty target)
+          | Unique value -> Unique (recurse value)
+          | Move value -> Move (recurse value)
+          | Borrow (k, value) -> Borrow (k, recurse value)
           | ObjInit (name, fields) ->
               ObjInit
                 ( {
@@ -355,9 +360,10 @@ let resolve graph : (program, diagnostic) result =
                     locals )
               | While (test, body) ->
                   (While (recurse test, block implicit locals body), locals)
-              | ForEach (name, values, body) ->
+              | ForEach (kind, name, values, body) ->
                   ( ForEach
-                      ( name,
+                      ( kind,
+                        name,
                         recurse values,
                         block implicit (bind name locals name.elt) body ),
                     locals )

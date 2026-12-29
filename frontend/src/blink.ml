@@ -43,7 +43,8 @@ let command =
       and print_dast =
         flag "-print-desugared-ast" no_arg ~doc:"Pretty print the desugared AST"
       and check_only =
-        flag "-check-only" no_arg ~doc:"Type-check without generating code"
+        flag "-check-only" no_arg
+          ~doc:"Check types and ownership without generating code"
       and cuda_arch =
         flag "--cuda-arch" ~full_flag_required:() (optional string)
           ~doc:"ARCH GPU architecture for 'enable cuda;' (default: native)"

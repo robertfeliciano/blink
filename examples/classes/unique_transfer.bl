@@ -1,0 +1,29 @@
+class User {
+    let age: i32;
+}
+
+fun choose(first: bool) => Unique<User> {
+    let a = unique User { age = 20 };
+    let b = unique User { age = 22 };
+    if first {
+        return move a; // The function frees b.
+    }
+    return move b; // The function frees a.
+}
+
+fun birthday(user: &mut User) {
+    user.age += 1;
+}
+
+fun combinedAge(first: Unique<User>, second: &User) => i32 {
+    return first.age + second.age; // Only first is destroyed here.
+}
+
+fun main() => i32 {
+    let first: Unique<User> = choose(true);
+    let second = choose(true);
+    for i in 0..2 {
+        birthday(&mut first); // The borrow ends before the next iteration.
+    }
+    return combinedAge(move first, &second); // main still destroys second.
+}

@@ -11,7 +11,7 @@ Keep it aligned with the build files and implementation when the layout changes.
 Blink is a small ahead-of-time compiled programming language.
 The compiler is split between an OCaml frontend and a C++/LLVM backend.
 Source programs use the `.bl` extension.
-The frontend parses, type-checks, and desugars a program.
+The frontend parses a program, checks types and ownership, then desugars it.
 The lowered OCaml AST crosses a native FFI boundary into C++.
 The backend converts that value into C++ data structures and emits LLVM IR.
 The normal compiler output is `new_output.ll` in the current directory.
@@ -40,19 +40,21 @@ The end-to-end flow is:
 3. `frontend/src/parsing/` turns each source file into `Ast.program`;
    `frontend/src/modules/` loads dependencies and resolves export-aware names.
 4. `frontend/src/typing/` validates and annotates the source AST.
-5. `frontend/src/desugaring/` lowers high-level constructs.
-6. `Desugared_ast.convert_caml_ast` calls the C++ OCaml FFI entry point.
-7. `backend/src/bridge/` converts OCaml runtime values into C++ values.
-8. `backend/src/codegen/` creates and optionally optimizes an LLVM module.
-9. `backend/main.cpp` writes the module to `new_output.ll`.
-10. `compile` uses `llc` and `clang` to create a native executable.
+5. `frontend/src/ownership/` checks transfers and plans automatic cleanup.
+6. `frontend/src/desugaring/` lowers high-level constructs.
+7. `Desugared_ast.convert_caml_ast` calls the C++ OCaml FFI entry point.
+8. `backend/src/bridge/` converts OCaml runtime values into C++ values.
+9. `backend/src/codegen/` creates and optionally optimizes an LLVM module.
+10. `backend/main.cpp` writes the module to `new_output.ll`.
+11. `compile` uses `llc` and `clang` to create a native executable.
 
 The frontend supports `-O0`, `-O1`, `-O2`, and `-O3`.
 The selected level is stored in the desugared program and consumed in C++.
 `-O0` is the default.
 AST debugging flags are `-print-ast`, `-print-typed-ast`, and
 `-print-desugared-ast`.
-`-check-only` stops after typing and supports `-print-typed-ast`.
+`-check-only` stops after ownership checking. `-print-typed-ast` shows the
+typed program including planned cleanup.
 
 ## Repository map
 
@@ -154,6 +156,25 @@ Check operator precedence explicitly for new unary or binary operators.
   files can use `Generics`, `Nominal_generics`, and `Generic_types` directly.
 
 Type failures are reported with source locations through `type_error` helpers.
+Host code supports `Unique<T>` for classes with scalar or owned fields and
+fixed-size arrays of scalars or owners in locals, required fields, parameters,
+and results. `Type_util.contains_owner` recognizes owners recursively inside
+tuples and arrays. Stack arrays containing owners are restricted to locals.
+The parser recognizes the unqualified type constructor and keeps `unique`
+and `move` contextual.
+Source and typed trees use `TUnique`.
+`unique [1, 2]` wraps an ordinary heap array in the source AST's `Unique` node.
+A separating space distinguishes it from indexing a variable named `unique`.
+The expected owner type supplies the element type and length for `unique []`.
+Typing records owner references and move operands with source ranges. It
+checks types, valid ownership targets, binding declarations, and signatures.
+`TBorrow` distinguishes read-only and mutable parameters for concrete classes,
+unique scalar arrays, and stack or heap arrays of uniquely owned class instances.
+It also represents iterators over uniquely owned class elements.
+Source and typed `ForEach` retain the optional located borrow
+prefix. `Borrow` records an explicit call argument. The lexer reserves `mut`
+and the parser reuses the bitwise `&` token. Desugaring erases the borrow types.
+
 Type aliases use `type Callback = (i32) -> i32;` and support exports, imports,
 forward references, and concrete generic targets, without alias type parameters.
 Typing validates unused declarations and expansion rejects cycles. Nominal targets
@@ -243,14 +264,58 @@ after the whole pattern: `let (value, position): (string, i32) = result;`.
 Patterns nest and `_` discards a value. Typing checks the initializer before
 binding any names, rejects duplicate bindings, and lowering evaluates the
 initializer once. Tuple indices are compile-time integers; positions are
-read-only, while ordinary mutable tuple bindings can be reassigned. Tuples
-copy values and preserve reference-element identity and ownership. Defaults
+read-only, while ordinary mutable tuple bindings can be reassigned. Tuples without owners
+copy values and preserve reference-element identity. Owning tuples are move-only. Defaults
 are constructed element by element. Tuples integrate with aliases, generic
 specialization, fields, arrays, interfaces, and closure conversion. Module
 globals support tuples whose elements have supported global types. Tuple
 equality, tuple types in C ABI signatures, destructuring assignment, and
 patterns in loop headers are unsupported. Function type argument lists retain their
 meaning: `((i32, i32)) -> i32` takes one tuple argument.
+
+### Ownership
+
+The compiler calls `Ownership.check_program` once after `Typing.Type.type_prog`
+has finished generic specialization. The Dune library `blink.ownership` depends
+on `blink.typing`. Both sides use `Typing.Typed_ast.program`. Ownership needs
+only the concrete AST, so typing contexts stay in the type checker.
+
+`frontend/src/ownership/ownership.ml` visits functions, methods, field defaults
+and annotations. `analysis.ml` checks each body, including nested lambdas.
+It tracks located reads and moves, joins reachable branches, saves return
+values before cleanup, and inserts drops or calls to cleanup functions.
+`borrowing.ml` tracks overlapping access paths for calls and loops. Both statement
+and expression calls evaluate arguments left to right. Nested calls inherit
+active borrows and release their own borrows on return. A mutable borrow
+cannot invalidate a pending store, index operation or array iteration.
+For arrays of uniquely owned class instances, `for &user in users` and
+`for &mut user in users` borrow a dynamically indexed element for the body
+of each iteration. Borrowed bindings never enter the set of owners scheduled
+for cleanup.
+`cleanup.ml` generates one typed function for each concrete class
+with owned fields or a `fun drop()` method. It calls the destructor while the
+fields are live, destroys the children in reverse declaration order, then
+frees the parent. Only the generated helper may invoke the destructor.
+Inside the method, `this` allows field access and cannot be transferred.
+Explicit `free` on an unmanaged allocation skips the destructor.
+Classes with owned fields require `unique` construction and all owned fields.
+Tuple and array cleanup helpers are shared per concrete type. Tuple projections
+and reverse index loops destroy elements before freeing any heap storage.
+Stack arrays never free their storage. Destructuring transfers each named
+element and drops discarded owners. Partial moves are unsupported.
+Field and element replacement preserve the receiver, index and replacement
+in temporaries. Mixed ownership uses a null pointer for moved classes and
+arrays or a compiler-generated boolean for a tuple.
+Mutable owner assignments evaluate the replacement once and drop any remaining
+old value before restoring the binding. Loop analysis joins initial entry,
+fallthrough and `continue` to a fixed point. It joins `break` with normal exits
+separately. Each loop tracks only its own edges, after dropping the locals of
+exited scopes. A consuming `while` test lowers to a guard with an explicit
+`break` so both outcomes see the transfer. Desugaring erases the owner type
+and reuses ordinary declarations, class and array pointers, and `Free`,
+keeping the bridge unchanged.
+During array iteration the analysis protects the array and each owning
+ancestor from moves and reassignment until the loop releases its pointer.
 
 ### Desugaring
 
@@ -358,6 +423,9 @@ The native module targets the build host and uses position-independent code.
 
 ### Tests
 
+- `frontend/test/test_support.ml` checks diagnostic text across test suites.
+- `frontend/test/frontend_test_support.ml` parses and type-checks source fixtures
+  for frontend and module tests.
 - `frontend/test/frontend_tests.ml` gathers parser, typer, and desugar suites.
 - `frontend/test/module_{ast,loader,resolver}_tests.ml` test module phases.
 - `frontend/test/stdlib_collections_tests.ml` runs the actual collections modules
@@ -367,6 +435,9 @@ The native module targets the build host and uses position-independent code.
   behavior; `module_test_support.ml` provides reusable source fixtures.
 - `frontend/test/test_parsing.ml` contains parser unit tests.
 - `frontend/test/test_typing.ml` contains typing unit tests.
+- `frontend/test/test_ownership.ml` covers call-scoped borrows, unique objects and
+  arrays, invalid transfers, iteration, lexical cleanup, and lowering. Native tests in `e2e.ml`
+  observe destruction order with the linker's `--wrap=free` at O0.
 - `frontend/test/test_gpu.ml` covers GPU annotations, built-ins, and typing rules.
 - `frontend/test/test_type_aliases.ml` covers alias syntax, source ranges,
   expansion, generic interactions, diagnostics, and transparent lowering.
@@ -379,7 +450,8 @@ The native module targets the build host and uses position-independent code.
 - `frontend/test/e2e.ml` compiles source text through the complete pipeline.
 - `frontend/test/backend_tests.ml` tests bridge/codegen with constructed ASTs.
 - `frontend/test/backend_fixture_compiler.ml` builds those backend fixtures.
-- `frontend/test/native_test_support.ml` links and runs generated native code.
+- `frontend/test/native_test_support.ml` builds compiler commands, checks CLI errors,
+  and links and runs generated native code.
 - `frontend/test/dune` defines all test and helper executables.
 
 Native tests run in OUnit-managed temporary directories.

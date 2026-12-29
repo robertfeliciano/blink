@@ -1,33 +1,16 @@
 open OUnit2
+open Frontend_test_support
 open Ast
 module T = Typing.Typed_ast
 
-let parse source =
-  let lexbuf = Lexing.from_string source in
-  lexbuf.lex_curr_p <- { lexbuf.lex_curr_p with pos_fname = "aliases.bl" };
-  match Parsing.Parse.parse_prog lexbuf with
-  | Ok program -> program
-  | Error error -> assert_failure (Core.Error.to_string_hum error)
-
-let type_program source =
-  match Typing.Type.type_prog (parse source) with
-  | Ok program -> program
-  | Error error -> assert_failure (Core.Error.to_string_hum error)
+let filename = "aliases.bl"
+let parse = parse_exn ~filename
+let type_program source = type_program_exn ~filename source
 
 let rejects name substring source =
   name >:: fun _ ->
-  match Typing.Type.type_prog (parse source) with
-  | Ok _ -> assert_failure "expected alias type checking to fail"
-  | Error error ->
-      let message = Core.Error.to_string_hum error in
-      List.iter
-        (fun substring ->
-          assert_bool
-            ("expected " ^ substring ^ " in " ^ message)
-            (Core.String.is_substring message ~substring))
-        [ "Type Error:"; "aliases.bl:"; substring ];
-      assert_bool "failure must be a source diagnostic"
-        (not (Core.String.is_substring message ~substring:"Internal"))
+  assert_program_type_error ~filename ~expected:[ substring ]
+    ~forbidden:[ "Internal" ] source
 
 let test_parser _ =
   let program = parse "export type Callback = (i32) -> i32;" in
@@ -49,11 +32,7 @@ let test_parser _ =
   | _ -> assert_failure "alias declaration or export metadata was lost"
 
 let test_parser_boundaries _ =
-  List.iter
-    (fun source ->
-      match Parsing.Parse.parse_prog (Lexing.from_string source) with
-      | Error _ -> ()
-      | Ok _ -> assert_failure ("expected parse rejection: " ^ source))
+  List.iter assert_parse_error
     [
       "type Bad = i32";
       "type Bad = void;";
@@ -92,10 +71,7 @@ fun main() => i32 {
     let previous = !counter in
     Fun.protect
       ~finally:(fun () -> counter := previous)
-      (fun () ->
-        match Desugaring.Desugar.desugar_prog program with
-        | Ok program -> program
-        | Error error -> assert_failure (Core.Error.to_string_hum error))
+      (fun () -> get_ok (Desugaring.Desugar.desugar_prog program))
   in
   assert_equal ~printer:Desugaring.Pprint_desugared_ast.show_desugared_program
     (lower expanded) (lower aliases)

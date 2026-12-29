@@ -71,6 +71,7 @@ let loc (startpos:Lexing.position) (endpos:Lexing.position) (elt:'a) : 'a node =
 %token NOT       /* not */
 %token LET       /* let */
 %token NEW       /* new */
+%token UNIQUE MOVE MUT
 %token CONST     /* const */
 %token SHARED    /* shared */
 %token TYPE      /* type */
@@ -313,9 +314,21 @@ arg_list:
    Types
    ----------------------- *)
 
+borrow_prefix:
+  | AMP { ReadOnly }
+  | AMP MUT { Mutable }
+
 ty:
+  | kind=borrow_prefix t=ty { TBorrow (kind, t) }
   | ti=int_ty { TInt ti }
-  | r=ref_ty { TRef r } 
+  | r=ref_ty {
+      match r with
+      | RGeneric (name, args) when unqualified_id name = Some "Unique" ->
+          (match args with
+          | [ty] -> TUnique ty
+          | _ -> raise (ParserError ($startpos, "Unique expects one type argument.")))
+      | _ -> TRef r
+    }
   | tf=float_ty  { TFloat tf }
   | TBOOL   { TBool }
   | LPAREN t=ty RPAREN { t }
@@ -435,6 +448,10 @@ expression(op):
       { u }
 
 unary:
+  | kind=borrow_prefix source=lhs
+      { loc $startpos $endpos (Borrow (kind, source)) }
+  | MOVE source=lhs
+      { loc $startpos $endpos (Move source) }
   | u=uop e=unary
       { loc $startpos $endpos @@ Uop (u, e) }
   | p=postfix
@@ -457,15 +474,17 @@ primary:
   | id=IDENT                        { loc $startpos $endpos @@ Id id }
   | LBRACKET elems=separated_list(COMMA, exp) RBRACKET
       { loc $startpos $endpos @@ Array (elems, false) }
-  | NEW LBRACKET elems=separated_list(COMMA, exp) RBRACKET
-      { loc $startpos $endpos @@ Array (elems, true) }
   | LPAREN e=exp RPAREN             { e }
   | LPAREN first=exp COMMA rest=separated_nonempty_list(COMMA, exp) RPAREN
       { loc $startpos $endpos (Tuple (first :: rest)) }
-  | NEW cid=class_type LBRACE fields=separated_list(COMMA, field_init) RBRACE
-      { 
-        loc $startpos $endpos @@ ObjInit (cid, fields)
-      }
+  | NEW value=heap_init { loc $startpos $endpos value }
+  | UNIQUE value=heap_init
+      { loc $startpos $endpos (Unique (loc $startpos(value) $endpos(value) value)) }
+
+heap_init:
+  | LBRACKET elems=separated_list(COMMA, exp) RBRACKET { Array (elems, true) }
+  | cid=class_type LBRACE fields=separated_list(COMMA, field_init) RBRACE
+      { ObjInit (cid, fields) }
 
 field_init:
   | fname=IDENT EQUAL e=exp
@@ -628,9 +647,10 @@ stmt:
       { loc $startpos $endpos @@ Ret(e) }
   | WHILE e=exp b=block
       { loc $startpos $endpos @@ While(e, b) }
-  | FOR iter=iterator IN iterable=exp b=block
-      { loc $startpos $endpos @@ ForEach(iter, iterable, b) }
-  | FOR iter=iterator IN over=range step=by_step b=block 
+  | FOR binding=iterator_binding IN iterable=exp b=block
+      { let kind, iter = binding in
+        loc $startpos $endpos @@ ForEach(kind, iter, iterable, b) }
+  | FOR iter=iterator IN over=range step=by_step b=block
       { loc $startpos $endpos @@ For(iter, over, step, b) }
   | CONT SEMI
       { loc $startpos $endpos @@ Continue }
@@ -654,6 +674,12 @@ call_stmt:
 
 iterator:
   | i=IDENT { loc $startpos $endpos @@ i }
+
+(* Inline so plain iteration and ranges can share the "for name in" prefix. *)
+%inline iterator_binding:
+  | i=iterator { (None, i) }
+  | k=borrow_prefix i=iterator
+      { (Some (loc $startpos(k) $endpos(k) k), i) }
 
 block:
   | LBRACE stmts=list(stmt) RBRACE { stmts }

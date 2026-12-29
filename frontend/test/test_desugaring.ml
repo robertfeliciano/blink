@@ -1,4 +1,5 @@
 open OUnit2
+open Frontend_test_support
 open Typing.Typed_ast
 module Desugar = Desugaring.Desugar
 module DA = Desugaring.Desugared_ast
@@ -14,6 +15,7 @@ let function_program body =
       [
         {
           annotations = [];
+          origins = [];
           execution_space = Util.Gpu.Host;
           frtyp = RetVoid;
           fname = "test";
@@ -27,13 +29,7 @@ let function_program body =
       [],
       [] )
 
-let desugar_exn program =
-  match Desugar.desugar_prog program with
-  | Ok program -> program
-  | Error error ->
-      assert_failure
-        (Printf.sprintf "desugaring failed: %s"
-           (Core.Error.to_string_hum error))
+let desugar_exn program = get_ok (Desugar.desugar_prog program)
 
 let only_function_body = function
   | DA.Prog (_, [ fn ], [], [], [], []) -> fn.body
@@ -85,10 +81,10 @@ let test_for_loop _ =
         [ Assn (Id ("total", int_ty), PluEq, Id ("i", int_ty), int_ty) ] )
   in
   match desugar_exn (function_program [ loop ]) |> only_function_body with
-  | [
-   DA.Decl ("%step", _, _, true); DA.Decl ("i", _, _, false); DA.If (_, _, _);
-  ] ->
-      ()
+  | [ DA.Decl (step, _, _, true); DA.Decl ("i", _, _, false); DA.If (_, _, _) ]
+    ->
+      assert_bool "range step must be private to the loop"
+        (String.starts_with ~prefix:"%tmp_step" step)
   | body ->
       assert_failure
         (Printf.sprintf "for loop was not lowered:\n%s"
@@ -97,7 +93,7 @@ let test_for_loop _ =
 let test_array_foreach _ =
   let array_ty = TRef (RArray (int_ty, 2)) in
   let collection = Array ([ int 3; int 5 ], array_ty, false) in
-  let loop = ForEach ("item", collection, array_ty, []) in
+  let loop = ForEach (None, "item", collection, array_ty, []) in
   match desugar_exn (function_program [ loop ]) |> only_function_body with
   | [ DA.Decl _; DA.Decl _; DA.While (_, [ DA.Decl _; DA.Assn _ ]) ] -> ()
   | body ->
@@ -110,6 +106,7 @@ let test_class_method_extraction _ =
   let method_ =
     {
       annotations = [];
+      origins = [];
       execution_space = Util.Gpu.Host;
       frtyp = RetVal int_ty;
       fname = "get";
@@ -148,22 +145,6 @@ let test_class_method_extraction _ =
         (Printf.sprintf "class was not split into struct and method:\n%s"
            (Printer.show_desugared_program program))
 
-let parse_and_type_exn source =
-  let ast =
-    match Parsing.Parse.parse_prog (Lexing.from_string source) with
-    | Ok ast -> ast
-    | Error error ->
-        assert_failure
-          (Printf.sprintf "test fixture did not parse: %s"
-             (Core.Error.to_string_hum error))
-  in
-  match Typing.Type.type_prog ast with
-  | Ok program -> program
-  | Error error ->
-      assert_failure
-        (Printf.sprintf "test fixture did not type-check: %s"
-           (Core.Error.to_string_hum error))
-
 let test_concrete_method_call_targets _ =
   let source =
     {|class Box {
@@ -176,7 +157,7 @@ fun main() => i32 {
 }|}
   in
   let (DA.Prog (_, functions, _, _, _, _)) =
-    parse_and_type_exn source |> desugar_exn
+    type_program_exn source |> desugar_exn
   in
   let main = List.find (fun (fn : DA.fdecl) -> fn.fname = "main") functions in
   let void_method =
@@ -207,7 +188,7 @@ fun main() => i32 {
 
 let test_while_condition_setup source _ =
   let (DA.Prog (_, functions, _, _, _, _)) =
-    parse_and_type_exn source |> desugar_exn
+    type_program_exn source |> desugar_exn
   in
   let check = List.find (fun (fn : DA.fdecl) -> fn.fname = "check") functions in
   match check.body with
@@ -245,25 +226,11 @@ fun check() => i32 {
 
 let test_optimization_level_propagation _ =
   let source = "fun main() => i32 { return 0; }" in
-  let ast =
-    match Parsing.Parse.parse_prog (Lexing.from_string source) with
-    | Ok ast -> ast
-    | Error error ->
-        assert_failure
-          (Printf.sprintf "test fixture did not parse: %s"
-             (Core.Error.to_string_hum error))
-  in
   let requested = Util.Optimization_level.O3 in
-  let typed =
-    match Typing.Type.type_prog ~optimization_level:requested ast with
-    | Ok (Typing.Typed_ast.Prog (actual, _, _, _, _, _) as typed) ->
-        assert_equal ~msg:"type checker optimization level" requested actual;
-        typed
-    | Error error ->
-        assert_failure
-          (Printf.sprintf "test fixture did not type-check: %s"
-             (Core.Error.to_string_hum error))
+  let (Prog (actual, _, _, _, _, _) as typed) =
+    type_program_exn ~optimization_level:requested source
   in
+  assert_equal ~msg:"type checker optimization level" requested actual;
   match desugar_exn typed with
   | DA.Prog (actual, _, _, _, _, _) ->
       assert_equal ~msg:"desugarer optimization level" requested actual
@@ -272,7 +239,7 @@ let test_inline_propagation _ =
   let source =
     "inline fun increment(value: i32) => i32 { return value + 1; }"
   in
-  match parse_and_type_exn source |> desugar_exn with
+  match type_program_exn source |> desugar_exn with
   | DA.Prog (_, [ fn ], [], [], [], []) ->
       assert_bool "desugaring should preserve inline functions" fn.inline
   | program ->
@@ -292,7 +259,7 @@ let test_lambda_lifting _ =
     \  return result;\n\
      }"
   in
-  match parse_and_type_exn source |> desugar_exn with
+  match type_program_exn source |> desugar_exn with
   | DA.Prog (_, functions, classes, [], [], []) ->
       assert_bool "lambda should produce a lifted function"
         (List.length functions > 1);
@@ -375,7 +342,7 @@ fun main() => i32 {
 }
 |}
   in
-  match parse_and_type_exn source |> desugar_exn with
+  match type_program_exn source |> desugar_exn with
   | DA.Prog (_, functions, classes, [], [], []) ->
       let lifted_functions =
         List.filter
@@ -418,7 +385,7 @@ fun main() => i32 {
 }
 |}
   in
-  match parse_and_type_exn source |> desugar_exn with
+  match type_program_exn source |> desugar_exn with
   | DA.Prog (_, functions, _, [], [], []) ->
       let main =
         match
@@ -489,7 +456,7 @@ fun main() => i32 {
 }|}
   in
   let (DA.Prog (_, functions, _, _, _, _)) =
-    parse_and_type_exn source |> desugar_exn
+    type_program_exn source |> desugar_exn
   in
   let main = List.find (fun (fn : DA.fdecl) -> fn.fname = "main") functions in
   let rec check_free = function
@@ -529,7 +496,7 @@ fun main() => i32 {
 }
 |}
   in
-  match parse_and_type_exn source |> desugar_exn with
+  match type_program_exn source |> desugar_exn with
   | DA.Prog (_, functions, _, [], [], []) -> (
       let main =
         match
@@ -575,7 +542,7 @@ const alias = original;
 const original = "shared";
 fun main() => i32 { count += 1; return count; }|}
   in
-  match desugar_exn (parse_and_type_exn source) with
+  match desugar_exn (type_program_exn source) with
   | DA.Prog (_, [ fn ], [], [], globals, []) -> (
       let find name = List.find (fun (id, _, _, _) -> id = name) globals in
       assert_equal
@@ -617,16 +584,7 @@ let test_generic_function_lowering _ =
     "fun identity<T>(value: T) => T { return value; } fun main() => i32 { let \
      a = identity(20); let f: (i32) -> i32 = identity; return a + f(22); }"
   in
-  let ast =
-    match Parsing.Parse.parse_prog (Lexing.from_string source) with
-    | Ok ast -> ast
-    | Error e -> assert_failure (Core.Error.to_string_hum e)
-  in
-  let typed =
-    match Typing.Type.type_prog ast with
-    | Ok typed -> typed
-    | Error e -> assert_failure (Core.Error.to_string_hum e)
-  in
+  let typed = type_program_exn source in
   let (DA.Prog (_, fns, classes, _, _, _)) = desugar_exn typed in
   let instances =
     List.filter

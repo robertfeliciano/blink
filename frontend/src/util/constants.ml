@@ -1,4 +1,5 @@
 module Methods = struct
+  let drop = "drop"
   let hasNext = "__hasNext__"
   let iterate = "__iterate__"
 end

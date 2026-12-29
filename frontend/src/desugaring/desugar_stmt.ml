@@ -39,6 +39,23 @@ let rec has_interface_field = function
       || has_interface_field no
   | _ -> false
 
+(* Range and array loops advance after cleanup, on both fallthrough and
+   continue. A nested while already owns its own continue targets. *)
+let advance_loop step body =
+  let rec insert tail = function
+    | [] -> tail
+    | [ D.Continue ] -> [ step; D.Continue ]
+    | [ ((D.Break | D.Ret _) as exit) ] -> [ exit ]
+    | D.If (cond, yes, no) :: rest ->
+        let branch_tail = if rest = [] then tail else [] in
+        let branch =
+          D.If (cond, insert branch_tail yes, insert branch_tail no)
+        in
+        if rest = [] then [ branch ] else branch :: insert tail rest
+    | stmt :: rest -> stmt :: insert tail rest
+  in
+  insert [ step ] body
+
 let rec desugar_stmt (stmt : Typed.stmt) : D.stmt list =
   match stmt with
   | SLaunch launch ->
@@ -94,7 +111,7 @@ let rec desugar_stmt (stmt : Typed.stmt) : D.stmt list =
         | [ start; finish; step ] -> (start, finish, step)
         | _ -> desugar_error "Range expression lost a bound."
       in
-      let step_name = "%step" in
+      let step_name = gensym "step" in
       let ty = convert_ty ty in
       let step_ = D.Id (step_name, ty) in
       let iter_ = D.Id (iter, ty) in
@@ -104,25 +121,18 @@ let rec desugar_stmt (stmt : Typed.stmt) : D.stmt list =
       let up_to = if incl then D.Lte else Lt in
       let down_to = if incl then D.Gte else Gt in
       let create_cond cmp = D.Bop (cmp, iter_, fin', TBool) in
-      let body' = desugar_block body in
+      let increment = D.Assn (iter_, Bop (Add, iter_, step_, ty), ty) in
+      let body' = advance_loop increment (desugar_block body) in
       let step_dec =
         D.If
           ( Bop (Lt, step_, zero, TBool),
-            [
-              While
-                ( create_cond down_to,
-                  body' @ [ Assn (iter_, Bop (Sub, iter_, step_, ty), ty) ] );
-            ],
+            [ While (create_cond down_to, body') ],
             [] )
       in
       let step_inc =
         D.If
           ( Bop (Gt, step_, zero, TBool),
-            [
-              While
-                ( create_cond up_to,
-                  body' @ [ Assn (iter_, Bop (Add, iter_, step_, ty), ty) ] );
-            ],
+            [ While (create_cond up_to, body') ],
             [ step_dec ] )
       in
       let zero_check =
@@ -132,7 +142,7 @@ let rec desugar_stmt (stmt : Typed.stmt) : D.stmt list =
             [ step_inc ] )
       in
       prelude @ [ step_decl; iter_decl; zero_check ]
-  | ForEach (iter, collection, coll_ty, body) -> (
+  | ForEach (kind, iter, collection, coll_ty, body) -> (
       let coll_stmts, coll' = desugar_exp collection in
       let cty = convert_ty coll_ty in
       match cty with
@@ -155,10 +165,14 @@ let rec desugar_stmt (stmt : Typed.stmt) : D.stmt list =
             D.Bop (Lt, idx_id, D.Int (string_of_int size, TSigned Ti32), TBool)
           in
 
-          (* iter =  coll[idx]*)
+          (* A borrowed iterator loads the same class pointer, with a fixed binding. *)
           let iter_setup =
             D.(
-              local_decl (iter, elem_ty, Index (arr_id, idx_id, elem_ty), false))
+              local_decl
+                ( iter,
+                  elem_ty,
+                  Index (arr_id, idx_id, elem_ty),
+                  Option.is_some kind ))
           in
 
           (* incr idx *)
@@ -167,7 +181,9 @@ let rec desugar_stmt (stmt : Typed.stmt) : D.stmt list =
               Assn (idx_id, Bop (Add, idx_id, Int ("1", TSigned Ti32), i32), i32))
           in
 
-          let body' = [ iter_setup ] @ desugar_block body @ [ increment ] in
+          let body' =
+            iter_setup :: advance_loop increment (desugar_block body)
+          in
           coll_stmts @ [ arr_decl; idx_decl; While (cond, body') ]
       | _ ->
           (* must be some kind of class that implements these methods *)
@@ -205,7 +221,7 @@ let rec desugar_stmt (stmt : Typed.stmt) : D.stmt list =
           let fn_ty = D.TRef (RFun (tys', RetVoid)) in
           let tmp_decl = D.local_decl (fn_store, fn_ty, fn', false) in
           sf @ [ tmp_decl ] @ sa @ [ D.SCall (fn_store, args') ])
-  | Decl v ->
+  | UniqueDecl v | Decl v ->
       let estmts, v' = desugar_vdecl v in
       estmts @ [ Decl v' ]
   | Ret eo -> (
@@ -216,7 +232,7 @@ let rec desugar_stmt (stmt : Typed.stmt) : D.stmt list =
           estmts @ [ Ret (Some e') ])
   | Break -> [ Break ]
   | Continue -> [ Continue ]
-  | Free es ->
+  | Drop es | Free es ->
       let sa, des = List.map desugar_exp es |> sequence_expressions in
       sa @ [ Free des ]
 
@@ -258,7 +274,8 @@ and desugar_exp ?(rhs_assn = false) ?(lvalue = false) ?(constant = false)
   | Float (f, fty) -> ([], D.Float (f, convert_float_ty fty))
   | Null t -> ([], D.Null (TRef (convert_ref_ty t)))
   | Str s -> ([], D.Str s)
-  | Id (id, t) -> ([], D.Id (id, convert_ty t))
+  | Borrow (_, value, _) | Move (value, _) -> desugar_exp value
+  | OwnerRead (id, t, _) | Id (id, t) -> ([], D.Id (id, convert_ty t))
   | Gpu_builtin builtin ->
       ([], D.Gpu_builtin (builtin, convert_ty (Typed.gpu_builtin_type builtin)))
   | Bop (op, e1, e2, ty) -> (

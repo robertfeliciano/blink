@@ -9,6 +9,8 @@ type ty =
   | TInt of int_ty
   | TFloat of float_ty
   | TRef of ref_ty
+  | TUnique of ty
+  | TBorrow of Ast.borrow_kind * ty
   | TTuple of ty list
 
 and ref_ty =
@@ -75,6 +77,9 @@ type exp =
   | Float of float * float_ty
   | Str of string
   | Id of id * ty
+  | OwnerRead of id * ty * Util.Range.t
+  | Move of exp * Util.Range.t
+  | Borrow of Ast.borrow_kind * exp * Util.Range.t
   | Gpu_builtin of Util.Gpu.builtin
   | Call of exp * exp list * ty list * ty
   | Bop of binop * exp * exp * ty
@@ -106,6 +111,8 @@ and stmt =
   | Assn of exp * aop * exp * ty
   | Destructure of vdecl list
   | Decl of vdecl (* includes whether it was declared as constant or not *)
+  | UniqueDecl of vdecl
+  | Drop of exp list
   | Ret of exp option
   | SCall of
       exp
@@ -122,7 +129,7 @@ and stmt =
       * exp
       * ty (* type of iterator, i.e. float, i32, u8, etc *)
       * block (* iterator, start, stop, incl, step, body *)
-  | ForEach of id * exp * ty * block
+  | ForEach of Ast.borrow_kind Ast.node option * id * exp * ty * block
   | While of exp * block
   | Break
   | Continue
@@ -154,7 +161,11 @@ and launch_axis =
 
 type annotation = id * exp list option
 
+(* Preserve specialization diagnostics for checks on the concrete body. *)
+type origin = { loc : Util.Range.t; name : string }
+
 type fdecl = {
+  origins : origin list;
   annotations : annotation list;
   execution_space : Util.Gpu.execution_space;
   frtyp : ret_ty;

@@ -1,0 +1,28 @@
+class User {
+    let age: i32;
+}
+
+fun birthday(users: &mut [Unique<User>; 1]) {
+    for &mut user in users { user.age += 1; }
+}
+
+fun total(users: &[Unique<User>; 2]) => i32 {
+    let sum = 0;
+    for &user in users { sum += user.age; }
+    return sum;
+}
+
+fun main() => i32 {
+    let first = unique User { age = 20 };
+    let pair: (Unique<User>, i32) = (move first, 21);
+    let (user, age) = move pair;
+
+    // This array stays on the stack. Its element is destroyed on scope exit.
+    let local = [unique User { age = age }];
+    birthday(&mut local);
+
+    // Both arrays and their elements belong to main throughout the calls.
+    let users = unique [move user, unique User { age = 0 }];
+    users[1] = unique User { age = local[0].age };
+    return total(&users);
+}

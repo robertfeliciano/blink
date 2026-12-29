@@ -7,7 +7,7 @@ exception CannotInfer of Range.t * string
 
 let generic_error node message = raise (GenericError (node.loc, message))
 
-type origin = { loc : Range.t; name : string }
+type origin = T.origin = { loc : Range.t; name : string }
 type instance = { fn : fdecl node; ty : T.ty; origins : origin list }
 
 type t = {
@@ -61,6 +61,9 @@ let check_tuple_arity node args actual = check_arity node "Tuple" args actual
 let rec match_ty ~convert_ty ~nominals ~implementations ?(fill = false) node
     bindings ty actual =
   match (ty, actual) with
+  | TBorrow (_, t), T.TBorrow (_, actual) | TUnique t, T.TUnique actual ->
+      match_ty ~convert_ty ~nominals ~implementations ~fill node bindings t
+        actual
   | TTuple ts, T.TTuple actual ->
       check_tuple_arity node ts actual;
       List.iter2
@@ -139,6 +142,7 @@ let match_patterns ~nominals ~implementations ~convert_ty node bindings ty
         (convert_ty (subst_ty !callback_bindings callback_ty))
     else
       match (ty, callback_ty) with
+      | TBorrow (_, t), TBorrow (_, u) | TUnique t, TUnique u -> match_pair t u
       | TTuple ts, TTuple us ->
           check_tuple_arity node ts us;
           List.iter2 match_pair ts us
@@ -232,6 +236,8 @@ let request ~convert_ty ~convert_ret_ty ~implements state (node : 'a Ast.node)
 let prototype_matches (pn : proto node) (fn : fdecl node) =
   let canonical params =
     let rec ty = function
+      | TUnique t -> TUnique (ty t)
+      | TBorrow (k, t) -> TBorrow (k, ty t)
       | TTuple ts -> TTuple (List.map ty ts)
       | TParam p ->
           let rec index n = function

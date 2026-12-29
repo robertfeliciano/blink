@@ -1,35 +1,18 @@
 open OUnit2
+open Frontend_test_support
 open Ast
 module D = Desugaring.Desugared_ast
 
-let parse source =
-  let lexbuf = Lexing.from_string source in
-  lexbuf.lex_curr_p <- { lexbuf.lex_curr_p with pos_fname = "tuples.bl" };
-  match Parsing.Parse.parse_prog lexbuf with
-  | Ok program -> program
-  | Error error -> assert_failure (Core.Error.to_string_hum error)
-
-let type_program source =
-  match Typing.Type.type_prog (parse source) with
-  | Ok program -> program
-  | Error error -> assert_failure (Core.Error.to_string_hum error)
-
-let accepts name source = name >:: fun _ -> ignore (type_program source)
+let filename = "tuples.bl"
+let parse = parse_exn ~filename
+let type_program source = type_program_exn ~filename source
+let accepts = accepts ~filename
 
 let rejects ?diagnostic name source =
   name >:: fun _ ->
-  match Typing.Type.type_prog (parse source) with
-  | Ok _ -> assert_failure "expected tuple type checking to fail"
-  | Error error ->
-      let message = Core.Error.to_string_hum error in
-      List.iter
-        (fun substring ->
-          assert_bool
-            ("expected " ^ substring ^ " in " ^ message)
-            (Core.String.is_substring message ~substring))
-        ([ "Type Error:"; "tuples.bl:" ] @ Option.to_list diagnostic);
-      assert_bool "failure must be a source diagnostic"
-        (not (Core.String.is_substring message ~substring:"Internal"))
+  assert_program_type_error ~filename
+    ~expected:(Option.to_list diagnostic)
+    ~forbidden:[ "Internal" ] source
 
 let test_parser _ =
   let program =
@@ -80,11 +63,7 @@ let test_function_type_ambiguity _ =
         aliases
 
 let test_parser_boundaries _ =
-  List.iter
-    (fun source ->
-      match Parsing.Parse.parse_prog (Lexing.from_string source) with
-      | Error _ -> ()
-      | Ok _ -> assert_failure ("expected parse rejection: " ^ source))
+  List.iter assert_parse_error
     [
       "fun main() { let tuple = (); }";
       "fun main() { let tuple = (1,); }";
@@ -99,11 +78,7 @@ let test_desugaring _ =
       "fun make() => (i32, i32) { return (20, 22); } fun main() => i32 { const \
        (left, right) = make(); return left + right; }"
   in
-  let lowered =
-    match Desugaring.Desugar.desugar_prog typed with
-    | Ok program -> program
-    | Error error -> assert_failure (Core.Error.to_string_hum error)
-  in
+  let lowered = get_ok (Desugaring.Desugar.desugar_prog typed) in
   let (D.Prog (_, functions, _, _, _, _)) = lowered in
   let main = List.find (fun (f : D.fdecl) -> f.fname = "main") functions in
   match main.body with

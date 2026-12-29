@@ -28,6 +28,13 @@ type sint = Ti8 | Ti16 | Ti32 | Ti64 | Ti128 [@@deriving show]
 type uint = Tu8 | Tu16 | Tu32 | Tu64 | Tu128 [@@deriving show]
 type float_ty = Tf32 | Tf64 [@@deriving show]
 type int_ty = TSigned of sint | TUnsigned of uint [@@deriving show]
+type borrow_kind = ReadOnly | Mutable
+
+let borrow_prefix = function ReadOnly -> "&" | Mutable -> "&mut "
+
+let iterator_prefix = function
+  | None -> ""
+  | Some kind -> borrow_prefix kind.elt
 
 type ty =
   | TBool
@@ -35,6 +42,8 @@ type ty =
   | TFloat of float_ty
   | TRef of ref_ty
   | TParam of id node
+  | TUnique of ty
+  | TBorrow of borrow_kind * ty
   | TTuple of ty list
 (* | TOpt of ty *)
 
@@ -123,6 +132,9 @@ type exp =
   | Array of exp node list * bool (* elements, on_heap *)
   | Cast of exp node * ty
   | ObjInit of ref_ty node * (id node * exp node) list
+  | Unique of exp node
+  | Move of exp node
+  | Borrow of borrow_kind * exp node
   | Lambda of exp node list * id list * block (* scope, args, body *)
   | TypedLambda of
       exp node list
@@ -149,7 +161,7 @@ and stmt =
   | SCall of exp node * exp node list
   | SLaunch of launch
   | If of exp node * block * block
-  | ForEach of id node * exp node * block (* no step in for-each *)
+  | ForEach of borrow_kind node option * id node * exp node * block
   | For of
       (* iterator, start, stop, incl, step, body *)
       id node
@@ -305,6 +317,9 @@ let type_mappers ty =
       | Index (e1, e2) -> Index (exp e1, exp e2)
       | Array (es, on_heap) -> Array (List.map exp es, on_heap)
       | Cast (e, t) -> Cast (exp e, ty t)
+      | Unique e -> Unique (exp e)
+      | Move e -> Move (exp e)
+      | Borrow (kind, e) -> Borrow (kind, exp e)
       | ObjInit (cn, fields) ->
           let cn =
             match ty (TRef cn.elt) with
@@ -337,7 +352,7 @@ let type_mappers ty =
       | SCall (f, es) -> SCall (exp f, List.map exp es)
       | SLaunch launch -> SLaunch (map_launch exp launch)
       | If (e, b1, b2) -> If (exp e, block b1, block b2)
-      | ForEach (i, e, b) -> ForEach (i, exp e, block b)
+      | ForEach (kind, i, e, b) -> ForEach (kind, i, exp e, block b)
       | For (i, (e1, e2, incl), step, b) ->
           For (i, (exp e1, exp e2, incl), Option.map exp step, block b)
       | While (e, b) -> While (exp e, block b)
@@ -389,6 +404,7 @@ let map_cdecl_types ty (cn : cdecl node) =
 
 let rec exists_type_param predicate = function
   | TTuple ts -> List.exists (exists_type_param predicate) ts
+  | TUnique t | TBorrow (_, t) -> exists_type_param predicate t
   | TParam p -> predicate p
   | TRef (RArray (ty, _)) -> exists_type_param predicate ty
   | TRef (RGeneric (_, args)) -> List.exists (exists_type_param predicate) args
@@ -402,6 +418,8 @@ let rec exists_type_param predicate = function
 
 let rec substitute_type_params lookup = function
   | TTuple ts -> TTuple (List.map (substitute_type_params lookup) ts)
+  | TUnique t -> TUnique (substitute_type_params lookup t)
+  | TBorrow (k, t) -> TBorrow (k, substitute_type_params lookup t)
   | TParam p -> lookup p
   | TRef (RGeneric (name, args)) ->
       TRef (RGeneric (name, List.map (substitute_type_params lookup) args))
@@ -417,6 +435,8 @@ let rec substitute_type_params lookup = function
   | ty -> ty
 
 let rec bind_type_params params = function
+  | TUnique t -> TUnique (bind_type_params params t)
+  | TBorrow (k, t) -> TBorrow (k, bind_type_params params t)
   | TTuple ts -> TTuple (List.map (bind_type_params params) ts)
   | TRef (RClass cn) as t -> (
       match unqualified_id cn with
@@ -535,6 +555,8 @@ and show_ret_ty ?(lvl = 0) = function
 
 and show_ty ?(lvl = 0) = function
   | TTuple ts -> "(" ^ String.concat ", " (List.map (show_ty ~lvl) ts) ^ ")"
+  | TUnique t -> "Unique<" ^ show_ty ~lvl t ^ ">"
+  | TBorrow (k, t) -> borrow_prefix k ^ show_ty ~lvl t
   | TParam name -> "TParam(" ^ name.elt ^ ")"
   | TBool -> "TBool"
   | TInt it -> Printf.sprintf "TInt(%s)" (show_int_ty it)
@@ -593,6 +615,10 @@ let rec show_exp ?(lvl = 0) = function
         (show_ty ~lvl:(lvl + 1) t)
   | Proj (e, i) ->
       Printf.sprintf "%sProj(%s, %s)" (indent lvl) (show_node show_exp e) i
+  | Unique e ->
+      Printf.sprintf "%sUnique(%s)" (indent lvl) (show_node show_exp e)
+  | Borrow (k, e) -> borrow_prefix k ^ show_node show_exp e
+  | Move e -> Printf.sprintf "%sMove(%s)" (indent lvl) (show_node show_exp e)
   | ObjInit (cn, fields) ->
       let fields_s =
         String.concat ";\n"
@@ -716,8 +742,9 @@ and show_stmt ?(lvl = 0) = function
         (String.concat ";\n"
            (List.map (show_node_stmt ~lvl:(lvl + 2)) else_block))
         (indent lvl)
-  | ForEach (id, start, body) ->
-      Printf.sprintf "%sForEach(%s in %s) [\n%s\n%s]" (indent lvl)
+  | ForEach (kind, id, start, body) ->
+      Printf.sprintf "%sForEach(%s%s in %s) [\n%s\n%s]" (indent lvl)
+        (iterator_prefix kind)
         (show_node (fun x -> x) id)
         (show_node show_exp start)
         (String.concat ";\n" (List.map (show_node_stmt ~lvl:(lvl + 2)) body))

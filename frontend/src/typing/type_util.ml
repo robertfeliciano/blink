@@ -3,6 +3,12 @@ module Printer = Pprint_typed_ast
 
 exception TypeError of string
 
+let temporary_id = ref 0
+
+let fresh_temporary_id prefix =
+  incr temporary_id;
+  "%" ^ prefix ^ "_" ^ string_of_int !temporary_id
+
 let make_error_underline c1 c2 =
   let start_col = max 1 c1 in
   let end_col = max (start_col + 1) c2 in
@@ -29,9 +35,7 @@ let underline_range ~offset ~start_col ~end_col line_len =
   let e = match end_col with None -> line_len + 1 | Some c -> c in
   make_error_underline (s + offset) (e + offset)
 
-let type_error (l : 'a node) err =
-  let filename, (l1, c1), (l2, c2) = l.loc in
-
+let format_error (filename, (l1, c1), (l2, c2)) err =
   let line_indicator ln = Printf.sprintf "%4d | " ln in
 
   let get ln =
@@ -66,10 +70,23 @@ let type_error (l : 'a node) err =
     else [ build l1; build (l1 + 1); "     | ..."; build (l2 - 1); build l2 ]
   in
 
-  raise
-    (TypeError
-       (Printf.sprintf "Error at %s:%d:%d:\n%s\n%s" filename l1 c1
-          (String.concat "\n" lines) err))
+  Printf.sprintf "Error at %s:%d:%d:\n%s\n%s" filename l1 c1
+    (String.concat "\n" lines) err
+
+let type_error (l : 'a node) err = raise (TypeError (format_error l.loc err))
+
+let with_origins origins msg =
+  match origins with
+  | [] -> msg
+  | _ ->
+      let trace =
+        List.map
+          (fun (origin : Typed_ast.origin) ->
+            "  " ^ origin.name ^ " requested at "
+            ^ Util.Range.string_of_range origin.loc)
+          origins
+      in
+      msg ^ "\nWhile specializing:\n" ^ String.concat "\n" trace
 
 let type_failure err = raise (TypeError (Printf.sprintf "Error: %s" err))
 
@@ -113,34 +130,122 @@ let resolved_interface_name node =
 let validate_array_length node size =
   Generic_types.validate_array_length type_error node size
 
-let rec typecheck_ty (l : 'a Ast.node) (tc : Tctxt.t) (t : Ast.ty) : unit =
+let is_scalar = function
+  | Typed_ast.(TBool | TInt _ | TFloat _) -> true
+  | TRef _ | TTuple _ | TUnique _ | TBorrow _ -> false
+
+(* A function signature can mention owners without the function value
+   owning them. Only stored tuple and array elements propagate ownership. *)
+let rec contains_owner = function
+  | Typed_ast.TUnique _ -> true
+  | TTuple ts -> List.exists contains_owner ts
+  | TRef (RArray (element, _)) -> contains_owner element
+  | _ -> false
+
+let is_borrow = function Typed_ast.TBorrow _ -> true | _ -> false
+let tracked_binding ty = contains_owner ty || is_borrow ty
+
+let stack_owner = function
+  | Typed_ast.TRef (RArray (element, _)) -> contains_owner element
+  | _ -> false
+
+let check_array_element node = function
+  | Typed_ast.TUnique (TRef (RArray _)) ->
+      type_error node "Arrays of independently owned arrays are unsupported."
+  | ty when stack_owner ty ->
+      type_error node "An array of owners must stay in a local binding."
+  | _ -> ()
+
+let has_owned_fields fields =
+  List.exists (fun (_, ty, _, _) -> contains_owner ty) fields
+
+let check_unique_target tc node = function
+  | Typed_ast.TRef (RArray (element, _)) ->
+      if not (is_scalar element || contains_owner element) then
+        type_error node "Unique arrays require scalar elements or owners."
+  | Typed_ast.TRef (RClass name) -> (
+      match Tctxt.lookup_class_option name tc with
+      | None -> type_error node "Unique requires a concrete class."
+      | Some (fields, _) ->
+          List.iter
+            (fun (field, ty, _, _) ->
+              if not (is_scalar ty || contains_owner ty) then
+                type_error node
+                  ("Unique objects require scalar or owned fields. " ^ name
+                 ^ "." ^ field ^ " is neither."))
+            fields)
+  | _ ->
+      type_error node "Unique requires a concrete class or a fixed-size array."
+
+let check_borrow_target tc node = function
+  | Typed_ast.TRef (RClass name)
+    when Option.is_some (Tctxt.lookup_class_option name tc) ->
+      ()
+  | TRef (RArray (TUnique (TRef (RClass _)), _)) -> ()
+  | TRef (RArray (element, _)) ->
+      if not (is_scalar element) then
+        type_error node
+          "Array borrows require scalar elements or uniquely owned class \
+           instances."
+  | _ ->
+      type_error node
+        "A borrow requires a concrete class or a fixed-size array."
+
+let rec typecheck_ty ?(allow_unique = false) ?(allow_owned_elements = false)
+    (l : 'a Ast.node) (tc : Tctxt.t) (t : Ast.ty) : unit =
   match t with
+  | TBorrow _ ->
+      type_error l "Borrow types are only allowed on function parameters."
+  | TUnique inner ->
+      if not allow_unique then
+        type_error l
+          "Unique is only supported on host locals, required class fields, \
+           parameters and returns.";
+      (* A unique array provides its own storage regardless of where the
+         handle lives. Only a direct local may use stack storage. *)
+      typecheck_ty ~allow_unique:true ~allow_owned_elements:true l tc inner;
+      check_unique_target tc l (Conversions.convert_ty inner)
   | TParam name ->
       type_error name ("Unresolved type parameter " ^ name.elt ^ ".")
   | TTuple ts ->
       Ast.validate_tuple_arity type_error l ts;
-      List.iter (typecheck_ty l tc) ts
+      List.iter (typecheck_ty ~allow_unique l tc) ts
   | TInt _ | TFloat _ | TBool -> ()
-  | TRef r -> typecheck_rty l tc r
+  | TRef r -> typecheck_rty ~allow_unique ~allow_owned_elements l tc r
 
-and typecheck_rty (l : 'a Ast.node) (tc : Tctxt.t) (r : Ast.ref_ty) : unit =
+and typecheck_rty ~allow_unique ~allow_owned_elements (l : 'a Ast.node)
+    (tc : Tctxt.t) (r : Ast.ref_ty) : unit =
   match r with
   | RString -> ()
-  | RArray (t, sz) ->
-      validate_array_length l sz;
-      typecheck_ty l tc t
+  | RArray (element, size) ->
+      validate_array_length l size;
+      typecheck_ty ~allow_unique l tc element;
+      let element = Conversions.convert_ty element in
+      if contains_owner element && not allow_owned_elements then
+        type_error l
+          "Stack arrays of owners are local-only. Use a unique heap array here.";
+      check_array_element l element
   | RClass c ->
       if
         None = Tctxt.lookup_class_option (resolved_class_name c) tc
         && None = Tctxt.lookup_interface_option (resolved_class_name c) tc
       then type_error c "class undefined"
   | RFun (tl, rt) ->
-      List.iter (typecheck_ty l tc) tl;
+      List.iter (typecheck_parameter l tc) tl;
       typecheck_ret_ty l tc rt
   | RGeneric _ -> type_error l "Generic class types are not supported."
 
+and typecheck_parameter node tc = function
+  | TBorrow (_, target) ->
+      (* The array stays with its caller, including when its storage is local. *)
+      typecheck_ty ~allow_unique:true ~allow_owned_elements:true node tc target;
+      check_borrow_target tc node (Conversions.convert_ty target)
+  | ty -> typecheck_ty ~allow_unique:true node tc ty
+
 and typecheck_ret_ty (l : 'a Ast.node) (tc : Tctxt.t) (rt : Ast.ret_ty) : unit =
-  match rt with RetVoid -> () | RetVal t -> typecheck_ty l tc t
+  match rt with
+  | RetVoid -> ()
+  | RetVal t -> typecheck_ty ~allow_unique:true l tc t
 
 let rec resolve_interface_ty tc = function
   | Typed_ast.TTuple ts ->
@@ -172,25 +277,32 @@ let normalize_nominal_ty (tc : Tctxt.t) ty =
         raise Nominal_generics.New_instances);
       ty
 
-let validate_and_convert_ty (node : 'a Ast.node) (tc : Tctxt.t) (ty : Ast.ty) :
-    Typed_ast.ty =
+let validate_and_convert_ty ?(allow_unique = false)
+    ?(allow_owned_elements = false) (node : 'a Ast.node) (tc : Tctxt.t)
+    (ty : Ast.ty) : Typed_ast.ty =
   let ty = normalize_nominal_ty tc ty in
-  typecheck_ty node tc ty;
+  typecheck_ty ~allow_unique ~allow_owned_elements node tc ty;
   resolve_interface_ty tc (Conversions.convert_ty ty)
 
-let validate_and_convert_ret_ty (node : 'a Ast.node) (tc : Tctxt.t)
-    (ret_ty : Ast.ret_ty) : Typed_ast.ret_ty =
+let validate_and_convert_ret_ty ?(allow_unique = false) (node : 'a Ast.node)
+    (tc : Tctxt.t) (ret_ty : Ast.ret_ty) : Typed_ast.ret_ty =
   match ret_ty with
   | RetVoid -> Typed_ast.RetVoid
-  | RetVal ty -> Typed_ast.RetVal (validate_and_convert_ty node tc ty)
+  | RetVal ty ->
+      Typed_ast.RetVal (validate_and_convert_ty ~allow_unique node tc ty)
+
+let parameter_ty node tc ty =
+  let ty = normalize_nominal_ty tc ty in
+  typecheck_parameter node tc ty;
+  resolve_interface_ty tc (Conversions.convert_ty ty)
 
 let validate_and_convert_signature (node : 'a Ast.node) (tc : Tctxt.t)
     (args : (Ast.ty * id) list) (ret_ty : Ast.ret_ty) :
     (Typed_ast.ty * id) list * Typed_ast.ret_ty =
   let typed_args =
-    List.map (fun (ty, id) -> (validate_and_convert_ty node tc ty, id)) args
+    List.map (fun (ty, id) -> (parameter_ty node tc ty, id)) args
   in
-  (typed_args, validate_and_convert_ret_ty node tc ret_ty)
+  (typed_args, validate_and_convert_ret_ty ~allow_unique:true node tc ret_ty)
 
 let validate_and_convert_function_ty node tc args ret_ty =
   let typed_args, typed_ret_ty =
@@ -289,6 +401,8 @@ let is_integer (t : Typed_ast.ty) : bool =
 
 let rec equal_ty (t1 : Typed_ast.ty) (t2 : Typed_ast.ty) : bool =
   match (t1, t2) with
+  | TBorrow (k, a), TBorrow (l, b) -> k = l && equal_ty a b
+  | TUnique a, TUnique b -> equal_ty a b
   | TTuple ts, TTuple us -> lists_equal_exact equal_ty ts us
   | TBool, TBool -> true
   | TInt k1, TInt k2 -> k1 = k2
@@ -485,5 +599,6 @@ let is_const en =
   | TypedLambda _ ->
       true
   | Id _ | Call _ | Launch _ | Bop _ | Uop _ | Index _ | Cast _ | Proj _
-  | ObjInit _ | Null | Lambda _ | Conditional _ ->
+  | ObjInit _ | Unique _ | Move _ | Borrow _ | Null | Lambda _ | Conditional _
+    ->
       false

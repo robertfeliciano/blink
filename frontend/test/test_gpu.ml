@@ -1,28 +1,22 @@
 open OUnit2
+open Frontend_test_support
 module T = Typing.Typed_ast
 module D = Desugaring.Desugared_ast
 module Gpu = Util.Gpu
 
-let type_source ?cuda_enabled source =
-  let lexbuf = Lexing.from_string source in
-  lexbuf.lex_curr_p <- { lexbuf.lex_curr_p with pos_fname = "gpu.bl" };
-  match Parsing.Parse.parse_prog lexbuf with
-  | Ok program -> Typing.Type.type_prog ?cuda_enabled program
-  | Error error -> assert_failure (Core.Error.to_string_hum error)
+let filename = "gpu.bl"
 
 let type_ok ?cuda_enabled source =
-  match type_source ?cuda_enabled source with
-  | Ok program -> program
-  | Error error -> assert_failure (Core.Error.to_string_hum error)
+  type_program_exn ~filename ?cuda_enabled source
+
+let lower_gpu ?host typed =
+  get_ok (Desugaring.Desugar.desugar_prog ~cuda_enabled:true ?host typed)
 
 let rejects (name, source, expected) =
   name >:: fun _ ->
-  match type_source ~cuda_enabled:true source with
-  | Ok _ -> assert_failure "Expected a type error"
-  | Error error ->
-      let diagnostic = Core.Error.to_string_hum error in
-      let contains substring = Core.String.is_substring diagnostic ~substring in
-      assert_bool diagnostic (contains "gpu.bl:1:" && contains expected)
+  assert_program_type_error ~filename ~cuda_enabled:true
+    ~expected:[ filename ^ ":1:"; expected ]
+    source
 
 let builtin_cases =
   List.concat_map
@@ -82,8 +76,8 @@ let test_device_lowering _ =
 @global fun entry() { let count = helper(); }
 fun main() { entry<<<1, 1>>>(); }|}
   in
-  match Desugaring.Desugar.desugar_prog ~cuda_enabled:true (type_ok source) with
-  | Ok (D.Prog (_, [ helper; kernel ], [], [], [], [])) ->
+  match lower_gpu (type_ok source) with
+  | D.Prog (_, [ helper; kernel ], [], [], [], []) ->
       assert_equal "helper" helper.fname;
       assert_equal [ "device" ] helper.annotations;
       assert_equal
@@ -97,8 +91,7 @@ fun main() { entry<<<1, 1>>>(); }|}
         helper.body;
       assert_equal "entry" kernel.fname;
       assert_equal [ "global" ] kernel.annotations
-  | Ok _ -> assert_failure "Expected only the lowered device helper and kernel"
-  | Error error -> assert_failure (Core.Error.to_string_hum error)
+  | _ -> assert_failure "Expected only the lowered device helper and kernel"
 
 let test_shared_lowering _ =
   let source =
@@ -112,12 +105,8 @@ let test_shared_lowering _ =
     out[count] = read(tile, count);
 }|}
   in
-  match
-    Desugaring.Desugar.desugar_prog ~cuda_enabled:true
-      (type_ok ~cuda_enabled:true source)
-  with
-  | Ok (D.Prog (_, [ _; { body = first :: second :: _; _ } ], [], [], [], []))
-    -> (
+  match lower_gpu (type_ok ~cuda_enabled:true source) with
+  | D.Prog (_, [ _; { body = first :: second :: _; _ } ], [], [], [], []) -> (
       match (first, second) with
       | ( D.Decl
             ( "tile",
@@ -127,8 +116,7 @@ let test_shared_lowering _ =
           D.Decl ("count", TInt (TUnsigned Tu32), Gpu.Block_shared, false) ) ->
           ()
       | _ -> assert_failure "Expected shared declarations without initializers")
-  | Ok _ -> assert_failure "Expected lowered device definitions"
-  | Error error -> assert_failure (Core.Error.to_string_hum error)
+  | _ -> assert_failure "Expected lowered device definitions"
 
 let test_module_shared_lowering _ =
   let source =
@@ -140,9 +128,8 @@ fun main() => i32 { return count; }|}
   in
   let typed = type_ok ~cuda_enabled:true source in
   let globals ~host =
-    match Desugaring.Desugar.desugar_prog ~cuda_enabled:true ~host typed with
-    | Ok (D.Prog (_, _, _, _, globals, _)) -> globals
-    | Error error -> assert_failure (Core.Error.to_string_hum error)
+    match lower_gpu ~host typed with
+    | D.Prog (_, _, _, _, globals, _) -> globals
   in
   (match globals ~host:false with
   | [
@@ -181,26 +168,24 @@ let test_sync_lowering _ =
         ]
         kernel.body
   | _ -> assert_failure "Expected typed device helper and kernel");
-  match Desugaring.Desugar.desugar_prog ~cuda_enabled:true typed with
-  | Ok
-      (D.Prog
-         ( _,
-           [
-             { body = [ D.SCall ("llvm.nvvm.barrier0", []) ]; _ };
-             {
-               body =
-                 [ D.SCall ("helper", []); D.SCall ("llvm.nvvm.barrier0", []) ];
-               _;
-             };
-           ],
-           [],
-           [],
-           [],
-           [] )) ->
+  match lower_gpu typed with
+  | D.Prog
+      ( _,
+        [
+          { body = [ D.SCall ("llvm.nvvm.barrier0", []) ]; _ };
+          {
+            body =
+              [ D.SCall ("helper", []); D.SCall ("llvm.nvvm.barrier0", []) ];
+            _;
+          };
+        ],
+        [],
+        [],
+        [],
+        [] ) ->
       ()
-  | Ok _ ->
+  | _ ->
       assert_failure "Expected ordinary barrier calls in the helper and kernel"
-  | Error error -> assert_failure (Core.Error.to_string_hum error)
 
 let test_host_lowering _ =
   let source =
@@ -210,11 +195,8 @@ fun main() {
   entry<<<(side, 4), 8>>>(true);
 }|}
   in
-  match
-    Desugaring.Desugar.desugar_prog ~cuda_enabled:true ~host:true
-      (type_ok source)
-  with
-  | Ok (D.Prog (_, [ main ], [], [], [], []) as lowered) -> (
+  match lower_gpu ~host:true (type_ok source) with
+  | D.Prog (_, [ main ], [], [], [], []) as lowered -> (
       assert_equal "main" main.fname;
       match List.rev main.body with
       | D.(
@@ -242,8 +224,7 @@ fun main() {
       | _ ->
           assert_failure
             (Desugaring.Pprint_desugared_ast.show_desugared_program lowered))
-  | Ok _ -> assert_failure "Expected only the lowered host entry point"
-  | Error error -> assert_failure (Core.Error.to_string_hum error)
+  | _ -> assert_failure "Expected only the lowered host entry point"
 
 let launch_source body =
   "@global fun kernel(limit: u32) {} fun main() { " ^ body ^ " }"
@@ -260,19 +241,15 @@ fun main() {
 @global(out=[result, scratch], in=[source, scratch])
 fun work(result: Buffer, size: u32, scratch: Buffer, source: Buffer) {}|}
   in
-  match
-    Desugaring.Desugar.desugar_prog ~cuda_enabled:true ~host:true
-      (type_ok source)
-  with
-  | Ok (D.Prog (_, [ main ], [], [], [], [])) -> (
+  match lower_gpu ~host:true (type_ok source) with
+  | D.Prog (_, [ main ], [], [], [], []) -> (
       match List.rev main.body with
       | D.GpuLaunch ("work", _, _, _, args) :: _ ->
           assert_equal
             Gpu.[ Some Download; None; Some Upload_and_download; Some Upload ]
             (List.map (fun (_, _, direction) -> direction) args)
       | _ -> assert_failure "Expected lowered launch")
-  | Ok _ -> assert_failure "Expected lowered host definitions"
-  | Error error -> assert_failure (Core.Error.to_string_hum error)
+  | _ -> assert_failure "Expected lowered host definitions"
 
 let test_class_layout_lowering _ =
   let source =
@@ -281,18 +258,16 @@ class HostOnly { let label = "host"; }
 @device fun read(cell: Cell) => i32 { return cell.value; }
 @global fun kernel(cell: Cell) { cell.value = read(cell); }|}
   in
-  match Desugaring.Desugar.desugar_prog ~cuda_enabled:true (type_ok source) with
-  | Ok
-      (D.Prog
-         (_, [ _; _ ], [ { cname = "Cell"; fields; impls = []; _ } ], [], [], []))
+  match lower_gpu (type_ok source) with
+  | D.Prog
+      (_, [ _; _ ], [ { cname = "Cell"; fields; impls = []; _ } ], [], [], [])
     ->
       assert_equal
         D.[ ("value", TInt (TSigned Ti32), None); ("ready", TBool, None) ]
         (List.map
            (fun (field : D.field) -> (field.fieldName, field.ftyp, field.init))
            fields)
-  | Ok _ -> assert_failure "Expected only the device class layout and functions"
-  | Error error -> assert_failure (Core.Error.to_string_hum error)
+  | _ -> assert_failure "Expected only the device class layout and functions"
 
 let launches source =
   let (T.Prog (_, functions, _, _, _, _)) = type_ok source in

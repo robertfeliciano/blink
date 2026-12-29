@@ -94,21 +94,28 @@ let type_annotations (tc : Tctxt.t) =
       (i.elt, e'))
 
 let validate_c_signature node annotations typed_args typed_ret =
-  let rec contains_tuple = function
-    | Typed_ast.TTuple _ -> true
-    | TRef (RArray (ty, _)) -> contains_tuple ty
-    | TRef (RFun (args, ret)) ->
-        List.exists contains_tuple args || contains_ret ret
+  let rec contains predicate ty =
+    predicate ty
+    ||
+    match ty with
+    | Typed_ast.TTuple ts -> List.exists (contains predicate) ts
+    | TRef (RArray (ty, _)) -> contains predicate ty
+    | TRef (RFun (args, ret)) -> in_signature predicate args ret
     | _ -> false
-  and contains_ret = function
-    | RetVoid -> false
-    | RetVal ty -> contains_tuple ty
+  and in_signature predicate args ret =
+    List.exists (contains predicate) args
+    || match ret with RetVoid -> false | RetVal ty -> contains predicate ty
   in
-  if
-    has_annotation "C" annotations
-    && (List.exists (fun (ty, _) -> contains_tuple ty) typed_args
-       || contains_ret typed_ret)
-  then type_error node "Tuples are not supported in @C signatures."
+  if has_annotation "C" annotations then (
+    let has predicate =
+      in_signature predicate (List.map fst typed_args) typed_ret
+    in
+    if has is_borrow then
+      type_error node "Borrows are not supported in @C signatures.";
+    if has (function TUnique _ -> true | _ -> false) then
+      type_error node "Unique ownership is not supported in @C signatures.";
+    if has (function TTuple _ -> true | _ -> false) then
+      type_error node "Tuples are not supported in @C signatures.")
 
 let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
     Typed_ast.fdecl =
@@ -120,6 +127,11 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
   in
   let args', frtyp' = validate_and_convert_signature fn tc args frtyp in
   validate_c_signature fn annotations args' frtyp';
+  if
+    enclosing_class = None && fname = "main"
+    && (List.exists (fun (ty, _) -> tracked_binding ty) args'
+       || match frtyp' with RetVal ty -> contains_owner ty | RetVoid -> false)
+  then type_error fn "main cannot receive or return an owner or borrow.";
   let execution_space =
     match enclosing_class with
     | Some _ -> Gpu.Host
@@ -131,7 +143,7 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
     match frtyp' with RetVoid -> () | RetVal ty -> check_gpu_scalar fn ty);
   let body_context =
     List.fold_left
-      (fun acc (ty, id) -> add_local acc id (ty, false))
+      (fun acc (ty, id) -> bind_parameter fn acc id ty)
       { tc with execution_space }
       args'
   in
@@ -149,6 +161,7 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
   {
     annotations = annotations';
     execution_space;
+    origins = [];
     frtyp = frtyp';
     fname;
     args = args';
@@ -166,6 +179,12 @@ let type_proto (tc : Tctxt.t) (pn : proto node) : Typed_ast.proto =
   let annotations' = type_annotations tc annotations in
   { annotations = annotations'; frtyp = frtyp'; fname; args = args' }
 
+let field_type tc node ty init =
+  let ty = validate_and_convert_ty ~allow_unique:true node tc ty in
+  if contains_owner ty && Option.is_some init then
+    type_error node "An owned field must be initialized at construction.";
+  ty
+
 let type_field (tc : Tctxt.t) (cname : id) (fn : ordinary_vdecl node) :
     Typed_ast.field =
   let { elt = vd; loc } = fn in
@@ -181,11 +200,11 @@ let type_field (tc : Tctxt.t) (cname : id) (fn : ordinary_vdecl node) :
         "Lambdas not allowed at class field level - please use function \
          instead."
   | Some ty, None ->
-      let ftyp = validate_and_convert_ty stmt_n tc ty in
-      (* A field without a source initializer is mandatory at every new-expression.
+      let ftyp = field_type tc fn ty en_opt in
+      (* A field without a source initializer is mandatory at construction.
          Its stored fallback is unreachable; do not require or invoke a constructor. *)
       let rec fallback = function
-        | Typed_ast.TRef ref_ty -> Typed_ast.Null ref_ty
+        | Typed_ast.TRef ref_ty | TUnique (TRef ref_ty) -> Typed_ast.Null ref_ty
         | Typed_ast.TTuple types as ty ->
             Typed_ast.Tuple (List.map fallback types, ty)
         | ty -> create_default_init stmt_n tc ty
@@ -217,18 +236,20 @@ let type_class (tc : Tctxt.t) (tfields : Typed_ast.field list) (cn : cdecl node)
           fields
     | None -> type_error cn ("Class " ^ cname ^ " is undefined.")
   in
-  let tc' =
-    {
-      tc with
-      locals = ("this", Typed_ast.(TRef (RClass cname), true)) :: tc.locals;
-      globals = globals' @ tc.globals;
-    }
-  in
-  let type_mthd method_node =
-    let ({ elt = mthd; loc = _ } : fdecl node) = method_node in
+  let class_tc = { tc with globals = globals' @ tc.globals } in
+  let type_mthd (method_node : fdecl node) =
+    let name = method_node.elt.fname in
     let method_tc =
-      if mthd.fname = cname then { tc with globals = globals' @ tc.globals }
-      else tc'
+      if name = cname then class_tc
+      else
+        (* A destructor receives field access to the live owner. Keep this
+           binding const and let ownership analysis guard transfers. *)
+        let self = Typed_ast.TRef (RClass cname) in
+        let self =
+          if name = Util.Constants.Methods.drop then Typed_ast.TUnique self
+          else self
+        in
+        add_local class_tc "this" (self, true)
     in
     type_fn ~enclosing_class:cname method_tc method_node
   in
@@ -251,9 +272,11 @@ let create_proto_ctxt (tc : Tctxt.t) (pns : proto node list) : Tctxt.t =
               (Printf.sprintf "Function prototype with name %s already defined."
                  pn.elt.fname)
         | None ->
-            let func_type =
-              validate_and_convert_function_ty pn tc pn.elt.args pn.elt.frtyp
+            let args, ret =
+              validate_and_convert_signature pn tc pn.elt.args pn.elt.frtyp
             in
+            validate_c_signature pn pn.elt.annotations args ret;
+            let func_type = Typed_ast.TRef (RFun (List.map fst args, ret)) in
             let externally_defined = has_annotation "C" pn.elt.annotations in
             let new_tc =
               Tctxt.set_proto tc pn.elt.fname (func_type, externally_defined)
@@ -384,10 +407,7 @@ let create_class_header_ctxt (tc : Tctxt.t) (cns : cdecl node list) : Tctxt.t =
     match ty with
     | Some ty ->
         Some
-          ( field_name,
-            validate_and_convert_ty field tc ty,
-            const,
-            Option.is_some init )
+          (field_name, field_type tc field ty init, const, Option.is_some init)
     | None -> None
   in
   List.fold_left
@@ -832,6 +852,7 @@ let create_generic_ctxt nominals tc fns pns =
     | TTuple ts ->
         Ast.validate_tuple_arity type_error node ts;
         List.iter (validate_ty node) ts
+    | TUnique t | TBorrow (_, t) -> validate_ty node t
     | TParam _ -> ()
     | TRef (RGeneric (name, args)) ->
         ignore (Nominal_generics.template nominals name args);
@@ -889,9 +910,6 @@ let create_generic_ctxt nominals tc fns pns =
   in
   { tc with generics = Some (Generics.create nominals templates) }
 
-let generic_error_message loc msg =
-  try type_error { elt = (); loc } msg with TypeError msg -> msg
-
 let type_generic_instances tc =
   let state = Option.get tc.generics in
   let rec aux typed_funs =
@@ -899,25 +917,15 @@ let type_generic_instances tc =
     else
       let instance = Queue.take state.pending in
       state.origins := instance.origins;
-      let failure msg =
-        let trace =
-          List.map
-            (fun (origin : Generics.origin) ->
-              "  " ^ origin.name ^ " requested at "
-              ^ Util.Range.string_of_range origin.loc)
-            instance.origins
-        in
-        raise
-          (TypeError (msg ^ "\nWhile specializing:\n" ^ String.concat "\n" trace))
-      in
+      let failure msg = raise (TypeError (with_origins instance.origins msg)) in
       let fn =
         try type_fn tc instance.fn with
         | TypeError msg -> failure msg
         | Generics.GenericError (loc, msg) | Generics.CannotInfer (loc, msg) ->
-            failure (generic_error_message loc msg)
+            failure (format_error loc msg)
       in
       state.origins := [];
-      aux (fn :: typed_funs)
+      aux ({ fn with origins = instance.origins } :: typed_funs)
   in
   aux []
 
@@ -936,16 +944,6 @@ let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
   in
   let interfaces = Ast.interface_declarations prog in
   let interface_ctxt = create_interface_ctxt class_names interfaces in
-  (* Validate alias targets even when unused, using the same rules as every
-     source annotation. Generic targets have already been specialized. *)
-  let (Prog (_, declarations)) = prog in
-  List.iter
-    (fun item ->
-      match item.elt.declaration with
-      | TypeAlias alias ->
-          typecheck_ty alias.elt.target interface_ctxt alias.elt.target.elt
-      | _ -> ())
-    declarations;
   Hashtbl.iter
     (fun _ (instance : Nominal_generics.instance) ->
       List.iter
@@ -973,6 +971,34 @@ let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
   (* Field defaults may call module functions too. Collect every function header
      before checking initializers, just as we do before checking function bodies. *)
   let fc, classes_with_fields = create_class_ctxt fc cns in
+  (* Forward references may have had incomplete layouts when field headers
+     were collected. Check every required edge against the final types. *)
+  List.iter
+    (fun ((cn : cdecl node), fields) ->
+      List.iter2
+        (fun node (field : Typed_ast.field) ->
+          let rec check = function
+            | Typed_ast.TUnique target ->
+                check_unique_target fc node target;
+                check target
+            | TTuple ts -> List.iter check ts
+            | TRef (RArray (element, _)) -> check element
+            | _ -> ()
+          in
+          check field.ftyp)
+        cn.elt.fields fields)
+    classes_with_fields;
+  (* Validate even unused aliases after field inference, when Unique
+     targets can be checked against the complete class layout. *)
+  let (Prog (_, declarations)) = prog in
+  List.iter
+    (fun item ->
+      match item.elt.declaration with
+      | TypeAlias alias ->
+          typecheck_ty ~allow_unique:true ~allow_owned_elements:true
+            alias.elt.target fc alias.elt.target.elt
+      | _ -> ())
+    declarations;
   validate_impl_fields fc cns;
   let typed_classes =
     List.map
@@ -988,10 +1014,10 @@ let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
       pns
   in
   let typed_funs = List.map (type_fn fc) fns in
-  let typed_funs = typed_funs @ type_generic_instances fc in
+  let instances = type_generic_instances fc in
   Prog
     ( optimization_level,
-      typed_funs,
+      typed_funs @ instances,
       typed_classes,
       typed_protos,
       typed_globals,
@@ -1043,8 +1069,7 @@ let type_program ?(cuda_enabled = false)
   | Generics.CannotInfer (loc, message) ->
       raise
         (TypeError
-           (Nominal_generics.display_names nominals
-              (generic_error_message loc message)))
+           (Nominal_generics.display_names nominals (format_error loc message)))
 
 let type_prog ?cuda_enabled
     ?(optimization_level = Util.Optimization_level.default) (prog : Ast.program)
@@ -1053,7 +1078,7 @@ let type_prog ?cuda_enabled
   | Nominal_generics.Error (loc, msg)
   | Generics.GenericError (loc, msg)
   | Generics.CannotInfer (loc, msg) ->
-      let err = Fmt.str "Type Error: %s" (generic_error_message loc msg) in
+      let err = Fmt.str "Type Error: %s" (format_error loc msg) in
       Error (Core.Error.of_string err)
   | TypeError msg ->
       let err = Fmt.str "Type Error: %s" msg in

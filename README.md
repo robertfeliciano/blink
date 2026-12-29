@@ -5,7 +5,261 @@
 Blink is a small, statically typed language that compiles to native code through
 LLVM. It combines type inference, generic functions, classes and interfaces,
 and explicit lambda captures. Each source file is a module, and `@C` declarations
-let you call C functions directly. Memory management is explicit with `free`.
+let you call C functions directly. Use `unique` for automatic cleanup of heap
+objects and fixed-size arrays. Tuples and arrays can own their elements. Allocations made
+with `new` still use manual `free`.
+
+### Unique ownership
+
+`Unique<T>` gives a local, parameter, or field sole ownership of a heap object.
+Use `unique` to allocate it and `move` to transfer a named owner.
+
+```blink
+class User { let age: i32; }
+
+fun birthday(user: Unique<User>) => Unique<User> {
+    user.age += 1;
+    return move user;
+}
+
+fun main() => i32 {
+    let first: Unique<User> = unique User { age = 41 };
+    let current = birthday(move first);
+    return current.age;
+}
+```
+
+The caller loses access to `first` when it calls `birthday`. The function
+transfers the same object back to the caller. Blink infers `Unique<User>` for
+`current`, saves the returned age, and frees the object. Fresh allocations and
+owning call results can go directly into a binding, argument, or return.
+Discarding an owning call result frees it immediately.
+
+A mutable local or parameter can take a fresh allocation, an explicit move,
+or a call result of the same owner type. Assignment evaluates the right-hand
+side once, frees the old object if the destination still owns it, then stores
+the replacement.
+
+```blink
+let a = unique User { age = 20 };
+a = unique User { age = a.age + 1 }; // Read the age before freeing the old object.
+let b = move a;
+a = birthday(move b);               // Reinitialize a. Now b is empty.
+a = birthday(move a);               // The call takes and returns the object.
+```
+
+A moved binding can receive a new value. Reading it or moving it again
+requires a live value on every path. An unconditional assignment restores
+that guarantee after a conditional move. Assigning only inside a loop may
+leave the binding empty if the loop never runs. Blink rejects direct
+self-moves (`a = move a`) and reassignment of `const` bindings.
+
+Blink frees live owners in reverse binding order on normal block exit,
+`return`, `break`, and `continue`. A function frees any parameters it still
+owns after its locals. If only one branch consumes a value, Blink prevents
+reads until reassignment and frees the object on the path that still owns it.
+
+On the host, `Unique<T>` supports classes with scalar or owned fields and
+fixed-size arrays of scalars or owners. Scalars include booleans, integers, and
+floating-point values. You cannot copy, manually free, or capture an owner.
+Method calls on an owned receiver and ownership transfers through C or CUDA
+signatures are unsupported.
+
+A loop can move an outer owner into a call or a nested local. For example,
+each iteration here returns ownership to `user` before the next one starts.
+
+```blink
+let user = unique User { age = 32 };
+for i in 0..10 {
+    user = birthday(move user);
+}
+return user.age; // 42
+```
+
+Blink checks every path to the next iteration, including `continue`. If a
+path leaves a binding empty, assign a new value before reading or moving it
+again. A `break` affects ownership after the loop. A `return` exits the
+function and does not affect other iterations. A `while` condition can
+consume an owner even when the body never runs. Moves in the upper bound
+of a range and in the arms of a conditional expression remain unsupported.
+
+See [local moves](examples/classes/unique.bl).
+
+### Borrowed function parameters
+
+Use `&User` for read-only access or `&mut User` to let a function update a
+unique instance. The caller keeps ownership throughout the call.
+
+```blink
+class User { let age: i32; }
+
+fun age(user: &User) => i32 { return user.age; }
+fun birthday(user: &mut User) { user.age += 1; }
+
+fun main() => i32 {
+    let user = unique User { age = 40 };
+    birthday(&mut user);
+    birthday(&mut user);
+    return age(&user); // The caller still owns user and destroys it here.
+}
+```
+
+Each borrow lasts from argument evaluation until the call returns.
+Multiple readers may share an object. A mutable borrow needs exclusive
+access, including while later arguments are evaluated. For example,
+`update(&mut parent, &parent.child)` is rejected because the function
+could replace the child while the second argument still refers to it.
+Distinct owned fields and different literal array indices can be borrowed
+separately. Blink treats a dynamic index as potentially overlapping any
+element of that array.
+
+A function can pass a parameter on with `&user` or, for a mutable parameter,
+`&mut user`. It cannot store, return, capture, free, or move the borrow.
+Concrete class instances owned by `Unique` can be borrowed through fields,
+tuples, and array indices.
+See [borrowing and transferring ownership](examples/classes/unique_transfer.bl).
+
+Use `&[T; N]` to read a fixed-size array and `&mut [T; N]` to also update its
+elements. The element type and length must match the
+parameter. The callee can index, iterate, or reborrow the array. The caller
+keeps ownership. Scalar arrays require `unique` storage. Arrays of uniquely
+owned class instances can use stack or heap storage. `mut` is a reserved keyword.
+
+```blink
+fun sum(values: &[i32; 2]) => i32 {
+    let total = 0;
+    for value in values { total += value; }
+    return total;
+}
+
+fun bump(values: &mut [i32; 2]) { values[1] += 1; }
+
+fun main() => i32 {
+    let values = unique [20, 21];
+    bump(&mut values);
+    return sum(&values);
+}
+```
+
+### Owned class fields
+
+A class with a `Unique` field must be constructed with `unique`. Give each
+owned field an explicit type and supply its value at construction using a
+fresh allocation, a move, or a call that returns an owner.
+
+```blink
+class Address { let zip: i32; }
+class User {
+    let address: Unique<Address>;
+    let scores: Unique<[i32; 2]>;
+}
+
+let address = unique Address { zip = 19 };
+let user = unique User { address = move address, scores = unique [10, 12] };
+user.address = unique Address { zip = user.address.zip + 1 };
+user.scores[0] += 1;
+```
+
+Replacement evaluates the new value once before destroying the old one.
+Moving `user` transfers all its fields together. You can read and update
+`user.address.zip`, but you cannot copy `user.address` or move it out separately.
+
+Blink destroys owned fields recursively in reverse declaration order, then
+frees the parent. Here it frees the scores array, the current address, and
+finally the user. See the [nested ownership example](examples/classes/unique_fields.bl).
+
+### Class destructors
+
+Define `fun drop()` on a class to run code when Blink destroys a unique
+instance. The method takes no arguments and returns no value.
+
+```blink
+let released = 0;
+
+class Reservation {
+    let seats: i32;
+
+    fun drop() {
+        released += this.seats;
+    }
+}
+```
+
+Blink calls `drop()` once while all fields are live. When the method returns,
+even through an early `return`, Blink destroys owned fields in reverse
+declaration order and frees the instance. You can read and update fields in
+`drop()`. You cannot move, copy, capture, reassign, or free `this`.
+
+Moving an owner transfers responsibility for cleanup. Replacing a live owner
+destroys its previous value. See the [reservation example](examples/classes/destructor.bl).
+
+The method name `drop` is reserved for automatic destruction. You cannot call
+it directly or require it in an interface. Top-level functions named `drop`
+remain ordinary functions. Explicit `free` on an unmanaged `new` allocation
+does not call the destructor.
+
+### Fixed-size unique arrays
+
+```blink
+let values = unique [20, 21];
+let pair: Unique<[i32; 2]> = move values;
+pair[1] += 1;
+return pair[0] + pair[1]; // Blink frees the array after computing 42.
+```
+
+The length is part of the type. Moving the owner transfers the heap pointer
+without copying elements. A typed empty literal such as
+`let buffer: Unique<[u8; 64]> = unique [];` reserves uninitialized storage.
+Write each element before reading it. Use a space before the opening bracket
+in `unique [1]`. The spelling `unique[1]` indexes a variable named `unique`.
+
+For scalar arrays, indexing and `for value in array` leave ownership with the binding. During
+iteration you can update elements, but Blink rejects moves or replacements
+of the array or any parent that owns it. Ordinary array literals and
+`new` arrays cannot be adopted as owners. See [unique arrays](examples/unique_arrays.bl).
+
+### Owned aggregates
+
+A tuple or fixed-size array containing an owner is itself move-only. You can
+construct elements directly or transfer existing owners into the aggregate.
+
+```blink
+let first = unique User { age = 20 };
+let pair: (Unique<User>, i32) = (move first, 22);
+let (user, age) = move pair;
+let users = unique [move user, unique User { age = age }];
+```
+
+Move the entire binding to transfer it. Destructuring distributes ownership
+to the names in the pattern and immediately destroys owners matched by `_`.
+Reading `users[0].age` leaves ownership in place. Copying or moving an
+individual owner out of a tuple or array is an error.
+
+- `Unique<[Unique<User>; 2]>` owns a heap array and both objects. You can
+  transfer it through a function parameter, return value, or owned field.
+- `[Unique<User>; 2]` uses stack storage. Initialize it with an ordinary
+  literal such as `[unique User { age = 20 }, unique User { age = 22 }]`.
+  You can move it between locals in the same function and lend it to a
+  function for the duration of a call.
+
+Both forms can be passed to `users: &[Unique<User>; 2]` for reading or
+`users: &mut [Unique<User>; 2]` for mutation. A mutable borrow lets the callee
+update fields or replace an entire element. Replacing an element destroys
+its old value. The caller owns the replacement when the call returns.
+
+Initialize every owner. For arrays of uniquely owned class instances,
+`for &user in users` gives read-only access and
+`for &mut user in users { user.age += 1; }` updates each object in place.
+Each [borrow](MEMORY_MODEL.md#borrowing-array-elements-in-loops) ends when
+the iteration exits. Use an index to replace an element or visit an owning
+tuple. Replacing `users[i]` evaluates the
+index and replacement once, then destroys the old element. Cleanup visits
+elements from last to first and frees only heap storage. Arrays can contain
+owning tuples. Direct arrays of independently owned arrays are unsupported.
+
+See the [owned aggregates example](examples/owned_aggregates.bl).
+
+### Language examples
 
 Character literals use single quotes, as in `'A'`, `'\n'`, and `'\xff'`.
 `char` is another spelling for `u8`. Character literals have values from 0 to
@@ -45,11 +299,11 @@ index, such as `point[0]`. Tuple elements are read-only; mutable bindings can be
 reassigned as a whole. Each tuple has two or three elements, and tuples can nest.
 `(x)` remains a grouped expression.
 
-Tuples are values copied on assignment, argument passing, and return. Copying a
-tuple preserves the identity of reference elements; it does not copy or free
-their objects. A tuple itself needs no `free`. Tuples compose with arrays,
-classes, interfaces, generics, aliases, and closures. Existing loops over arrays
-of tuples can destructure their current element inside the body. Function types
+Tuples without owners copy on assignment, argument passing, and return.
+Copying preserves the identity of reference elements. Tuples containing
+owners follow the [move rules](#owned-aggregates). A tuple itself needs no `free`. Tuples compose with arrays,
+classes, interfaces, generics, aliases, and closures. Loops over arrays
+of copyable tuples can destructure their current element inside the body. Function types
 retain their argument-list syntax: `(i32, i32) -> i32` takes two arguments, while
 `((i32, i32)) -> i32` takes one tuple argument.
 
@@ -117,7 +371,7 @@ For a container-based toolchain, run `docker compose build` followed by
 
 ### Dependencies
 
-To build the frontend of the language (parser, typechecker, desugarer) we need a few OCaml libraries. 
+The frontend uses OCaml libraries for parsing, type checking, ownership analysis, and desugaring.
 
 Before we install any of them, first 
 I recommend creating a custom opam switch to compile our OCaml code using Clang rather than GCC. I have a short Github gist [here](https://gist.github.com/robertfeliciano/5f650d0c9d73707b22e2ec2a1003433b) explaining how to do this. 
@@ -154,8 +408,11 @@ sudo ninja install
 
 Running `make` in the root directory of this project builds the entire compiler. This produces the `blink` executable. Running this on a `.bl` file will produce an LLVM-IR file called `new_output.ll`. The compiler accepts `-O0`, `-O1`, `-O2`, and `-O3`; when omitted, `-O0` is used.
 
-Use `./blink -check-only example.bl` to resolve imports and type-check a program
-without emitting code. Programs with `@device` helpers or `@global` kernels
+Use `./blink -check-only example.bl` to resolve imports and check types and
+ownership without emitting code. Add `-print-typed-ast` to inspect the cleanup
+inserted by the ownership pass.
+
+Programs with `@device` helpers or `@global` kernels
 require `enable cuda;` alongside imports before declarations, including in
 check-only mode. A directive in the entry file or any imported module enables
 CUDA for the whole program. Repeating the directive has the same effect as

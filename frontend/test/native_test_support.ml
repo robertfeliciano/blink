@@ -6,6 +6,20 @@ let executable_path relative_path =
   if Filename.is_relative path then Filename.concat (Sys.getcwd ()) path
   else path
 
+(* Resolve before the test changes into its temporary directory. *)
+let compiler = executable_path "../src/blink.exe"
+
+let compiler_command ?(options = []) filename =
+  String.concat " "
+    (List.map Filename.quote ((compiler :: options) @ [ filename ]))
+
+let optimization_levels = [ "-O0"; "-O2" ]
+
+let at_both_levels name test =
+  List.map
+    (fun optimization -> name ^ optimization >:: test optimization)
+    optimization_levels
+
 let assert_success label command =
   match Core_unix.system command with
   | Ok () -> ()
@@ -44,6 +58,20 @@ let assert_exit_code expected command =
       assert_failure
         (Printf.sprintf "executable terminated unexpectedly: %s"
            (Core_unix.Exit_or_signal.to_string_hum status))
+
+let compiler_outputs = [ "new_output.ll"; "new_output.ptx" ]
+
+let assert_missing_outputs files =
+  List.iter
+    (fun file ->
+      assert_bool ("unexpected output " ^ file) (not (Sys.file_exists file)))
+    files
+
+let assert_compiler_error ~expected command =
+  assert_exit_code 1 (command ^ " > compiler.stdout 2> compiler.stderr");
+  Test_support.assert_diagnostic expected
+    (Core.In_channel.read_all "compiler.stderr");
+  assert_missing_outputs compiler_outputs
 
 let assert_nonempty_file filename =
   match Core.In_channel.read_all filename with

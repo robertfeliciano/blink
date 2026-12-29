@@ -43,6 +43,8 @@ and show_ret_ty = function
   | RetVal t -> Printf.sprintf "%s" (show_ty t)
 
 and show_ty = function
+  | TBorrow (k, t) -> Ast.borrow_prefix k ^ show_ty t
+  | TUnique t -> "Unique<" ^ show_ty t ^ ">"
   | TTuple ts -> "(" ^ String.concat ", " (List.map show_ty ts) ^ ")"
   | TBool -> "TBool"
   | TInt it -> Printf.sprintf "%s" (show_int_ty it)
@@ -107,6 +109,9 @@ let rec show_exp ?(lvl = 0) = function
   | Float (f, fty) -> Printf.sprintf "Float(%f, %s)" f (show_float_ty fty)
   | Null t -> Printf.sprintf "Null(%s)" (show_ref_ty t)
   | Str s -> Printf.sprintf "Str(%S)" s
+  | OwnerRead (name, _, _) -> name
+  | Borrow (k, value, _) -> Ast.borrow_prefix k ^ show_exp value
+  | Move (value, _) -> "move " ^ show_exp value
   | Id (id, t) -> Printf.sprintf "Id(%s, %s)" id (show_ty t)
   | Gpu_builtin builtin ->
       Printf.sprintf "Gpu_builtin(%s, %s)"
@@ -217,6 +222,8 @@ and show_stmt ?(lvl = 0) = function
         (show_ty t)
   | Destructure vs -> String.concat "; " (List.map (show_vdecl ~lvl) vs)
   | Decl v -> show_vdecl ~lvl v
+  | UniqueDecl v -> indent lvl ^ "Unique" ^ show_vdecl v
+  | Drop es -> indent lvl ^ "Drop " ^ String.concat ", " (List.map show_exp es)
   | Ret eo ->
       let e_s =
         match eo with None -> "None" | Some e -> show_exp ~lvl:(lvl + 1) e
@@ -252,8 +259,9 @@ and show_stmt ?(lvl = 0) = function
         (String.concat ";\n"
            (List.map (fun s -> show_stmt ~lvl:(lvl + 2) s) eblock))
         (indent lvl)
-  | ForEach (id, iter, iter_ty, body) ->
-      Printf.sprintf "%sForEach(%s in %s : %s [\n%s\n%s])" (indent lvl) id
+  | ForEach (kind, id, iter, iter_ty, body) ->
+      Printf.sprintf "%sForEach(%s%s in %s : %s [\n%s\n%s])" (indent lvl)
+        (Ast.iterator_prefix kind) id
         (show_exp ~lvl:(lvl + 1) iter)
         (show_ty iter_ty)
         (String.concat ";\n"
@@ -330,7 +338,7 @@ let show_proto ?(lvl = 0) { annotations; frtyp; fname; args } =
     anno_s (indent lvl) fname (show_ret_ty frtyp) args_s
 
 let show_fdecl ?(lvl = 0)
-    { annotations; execution_space; frtyp; fname; args; body; inline } =
+    { annotations; execution_space; frtyp; fname; args; body; inline; _ } =
   let args_s =
     String.concat "; "
       (List.map

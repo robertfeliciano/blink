@@ -1,36 +1,18 @@
 open OUnit2
+open Frontend_test_support
 module T = Typing.Typed_ast
 module D = Desugaring.Desugared_ast
 
-let parse source =
-  let lexbuf = Lexing.from_string source in
-  lexbuf.lex_curr_p <-
-    { lexbuf.lex_curr_p with pos_fname = "generic-classes.bl" };
-  match Parsing.Parse.parse_prog lexbuf with
-  | Ok program -> program
-  | Error error -> assert_failure (Core.Error.to_string_hum error)
-
-let typed source =
-  match Typing.Type.type_prog (parse source) with
-  | Ok program -> program
-  | Error error -> assert_failure (Core.Error.to_string_hum error)
-
-let positive name source = name >:: fun _ -> ignore (typed source)
+let filename = "generic-classes.bl"
+let parse = parse_exn ~filename
+let typed source = type_program_exn ~filename source
+let positive = accepts ~filename
 
 let negative name expected source =
   name >:: fun _ ->
-  match Typing.Type.type_prog (parse source) with
-  | Ok _ -> assert_failure "Expected a type error"
-  | Error error ->
-      let message = Core.Error.to_string_hum error in
-      List.iter
-        (fun substring ->
-          assert_bool message (Core.String.is_substring message ~substring))
-        [ "Type Error:"; "generic-classes.bl:"; expected ];
-      assert_bool message
-        (not
-           (Core.String.is_substring message
-              ~substring:"Internal Typechecker Error"))
+  assert_program_type_error ~filename ~expected:[ expected ]
+    ~forbidden:[ "Internal Typechecker Error" ]
+    source
 
 let box = "class Box<T> { let value: T; fun get() => T { return value; } }\n"
 
@@ -200,9 +182,8 @@ let suite =
              (List.length
                 (List.sort_uniq String.compare
                    (List.map (fun (c : T.cdecl) -> c.cname) classes)));
-           match Desugaring.Desugar.desugar_prog program with
-           | Error error -> assert_failure (Core.Error.to_string_hum error)
-           | Ok (D.Prog (_, _, classes, _, _, _)) ->
+           match get_ok (Desugaring.Desugar.desugar_prog program) with
+           | D.Prog (_, _, classes, _, _, _) ->
                assert_equal 2 (List.length classes);
                List.iter (fun (c : D.cdecl) -> assert_equal [] c.impls) classes
          );

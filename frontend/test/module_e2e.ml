@@ -1,8 +1,8 @@
 open OUnit2
 open Module_test_support
+open Test_support
 open Native_test_support
 
-let compiler = executable_path "../src/blink.exe"
 let wrapper = executable_path "../../../../compile"
 
 let example_source name =
@@ -14,45 +14,29 @@ let cuda_launch_stub = executable_path "fixtures/cuda_launch_stub.c"
 let stdlib_source = executable_path "../../../../runtime/stdlib/io.bl"
 
 let command ?(options = []) filename =
-  String.concat " "
-    (List.map Filename.quote
-       ((compiler :: "-module-root" :: Sys.getcwd () :: options) @ [ filename ]))
+  compiler_command
+    ~options:("-module-root" :: Sys.getcwd () :: options)
+    filename
 
 let cuda_arch_options = [ "--cuda-arch"; "sm_53" ]
 
 let cuda_command ?(options = []) filename =
   command ~options:(cuda_arch_options @ options) filename
 
-let assert_missing_outputs files =
-  List.iter
-    (fun file ->
-      assert_bool ("unexpected output " ^ file) (not (Sys.file_exists file)))
-    files
-
-let compiler_outputs = [ "new_output.ll"; "new_output.ptx" ]
-
 let native ?(options = []) name files =
-  List.map
-    (fun optimization ->
-      name ^ optimization >:: fun context ->
+  at_both_levels name (fun optimization context ->
       in_temp_dir ~prefix:"blink-module-native" context (fun () ->
           write_sources (Sys.getcwd ()) files;
           assert_success_silently "module compilation"
             (command ~options:(optimization :: options) "main.bl");
           compile_and_run ~expected_exit:42))
-    [ "-O0"; "-O2" ]
 
 let negative ?(options = []) ?(also = []) name files expected =
   name >:: fun context ->
   in_temp_dir ~prefix:"blink-module-errors" context (fun () ->
       write_sources (Sys.getcwd ()) files;
-      assert_exit_code 1
-        (command ~options "main.bl" ^ " > compiler.stdout 2> compiler.stderr");
-      let stderr = Core.In_channel.read_all "compiler.stderr" in
-      List.iter
-        (fun substring -> assert_contains ~substring stderr)
-        (expected :: also);
-      assert_missing_outputs compiler_outputs)
+      assert_compiler_error ~expected:(expected :: also)
+        (command ~options "main.bl"))
 
 let check_gpu_frontend expected =
   assert_success_silently "GPU frontend check"
@@ -195,10 +179,7 @@ fun main() { kernel<<<1, 1>>>(); }|}
   let rejects name mode expected =
     name >:: fun context ->
     with_cuda_source context (fun () ->
-        assert_exit_code 1 (compile mode "main.bl" ^ " 2> compiler.stderr");
-        assert_contains ~substring:expected
-          (Core.In_channel.read_all "compiler.stderr");
-        assert_missing_outputs compiler_outputs)
+        assert_compiler_error ~expected:[ expected ] (compile mode "main.bl"))
   in
   "CUDA architecture detection"
   >::: [
@@ -266,7 +247,8 @@ fun main() => i32 { inspect<<<(2, 3, 4), (4, 8, 2)>>>(64); return 42; }|}
     List.iter
       (fun substring -> assert_contains ~substring ptx)
       [ ".target " ^ arch; ".visible .entry _BLM1_7kernels_7inspect(" ];
-    assert_bool "PTX contains no host main" (not (contains ptx "main("));
+    assert_bool "PTX contains no host main"
+      (not (Core.String.is_substring ptx ~substring:"main("));
     if check_builtins then (
       assert_contains ~substring:"_BLM1_7helpers_8position" ptx;
       List.iter
@@ -379,7 +361,7 @@ fun main() => i32 {
                     "1, (1, bad)",
                     "main.bl[5.20-5.23] block.y" );
                 ])
-         [ "-O0"; "-O2" ]
+         optimization_levels
 
 let cuda_buffer_launch_tests =
   let example = executable_path "../../../../examples/cu/vector_add.bl" in
@@ -443,7 +425,7 @@ let cuda_buffer_launch_tests =
                        ("download", "cuMemcpyDtoH");
                      ]) );
            ])
-         [ "-O0"; "-O2" ]
+         optimization_levels
 
 let cuda_shared_memory_test =
   let example = executable_path "fixtures/cuda/shared_memory.bl" in
@@ -575,6 +557,21 @@ let suite =
   >::: List.concat
          [
            [
+             negative ~options:[ "-check-only" ]
+               ~also:[ "main.bl:6:10"; "main.bl[5.8-5.14]" ]
+               "a consuming call invalidates the caller's owner"
+               [
+                 ( "main.bl",
+                   {|class Item { let value = 42; }
+fun take(x: Unique<Item>) {}
+fun main() => i32 {
+  let x = unique Item {};
+  take(move x);
+  return x.value;
+}|}
+                 );
+               ]
+               "Use of moved owner x";
              gpu_launch_tests;
              gpu_target_tests;
              cuda_arch_detection_tests;
@@ -664,6 +661,27 @@ fun main() => i32 { return 0; }|}
                [ ("main.bl", "fun main() => i32 { return 42; }") ]
                "-print-desugared-ast requires code generation";
            ];
+           native "imported owners preserve the defining module's generic class"
+             [
+               ( "model.bl",
+                 {|export class Box<T> { let value: T; }
+export type Owned = Unique<Box<i32>>;
+export fun make() => Owned { return unique Box<i32> { value = 41 }; }
+export fun read<T>(box: Unique<Box<T>>) => T { return box.value; }|}
+               );
+               ( "main.bl",
+                 {|import model as m;
+fun bump(value: m.Owned) => Unique<m.Box<i32>> {
+  value.value += 1;
+  return move value;
+}
+fun main() => i32 {
+  let a: m.Owned = m.make();
+  let b = bump(move a);
+  return m.read(move b);
+}|}
+               );
+             ];
            native "tuple aliases generic inference and module-owned elements"
              [
                ( "model.bl",
@@ -1450,7 +1468,7 @@ fun main() => i32 {
                  let ir = Core.In_channel.read_all "new_output.ll" in
                  assert_contains ~substring:"declare i32 @abs(i32)" ir;
                  assert_bool "no LLVM-renamed duplicate C prototype"
-                   (not (contains ir "@abs."));
+                   (not (Core.String.is_substring ir ~substring:"@abs."));
                  assert_contains ~substring:"define i32 @main(" ir;
                  compile_and_run ~expected_exit:42) );
            ( "stdlib output and isolation" >:: fun context ->
@@ -1552,9 +1570,9 @@ fun main() => i32 {
                    (Core.In_channel.read_all "wrapper.stderr");
                  assert_bool "no successful build after error"
                    (not
-                      (contains
+                      (Core.String.is_substring
                          (Core.In_channel.read_all "wrapper.stdout")
-                         "Build completed"));
+                         ~substring:"Build completed"));
                  assert_exit_code 1
                    (invoke [ "-stdlib-root" ]
                   ^ " > wrapper.stdout 2> wrapper.stderr")) );
