@@ -93,7 +93,7 @@ let test_for_loop _ =
 let test_array_foreach _ =
   let array_ty = TRef (RArray (int_ty, 2)) in
   let collection = Array ([ int 3; int 5 ], array_ty, false) in
-  let loop = ForEach ("item", collection, array_ty, []) in
+  let loop = ForEach (None, "item", collection, array_ty, []) in
   match desugar_exn (function_program [ loop ]) |> only_function_body with
   | [ DA.Decl _; DA.Decl _; DA.While (_, [ DA.Decl _; DA.Assn _ ]) ] -> ()
   | body ->

@@ -414,6 +414,100 @@ fun f(p: Unique<Parent>, q: Unique<Parent>) {
 |}
     )
 
+let iteration_prelude =
+  header
+  ^ {|
+type Users = Unique<[Unique<User>; 2]>;
+class Group { let users: Users; let other: Unique<User>; }
+fun age(u: &User) => i32 { return u.age; }
+fun bump(u: &mut User) { u.age += 1; }
+fun change(g: &mut Group) {}
+|}
+
+let test_borrowed_iteration _ =
+  assert_checked
+    (iteration_prelude
+   ^ {|
+fun visit(g: &mut Group) {
+  for &u in g.users {
+    for &v in g.users { let sum = age(&u) + age(&v) + g.users[0].age; }
+    bump(&mut g.other);
+  }
+  for &mut u in g.users {
+    u.age += age(&u);
+    bump(&mut u);
+    if u.age == 1 { continue; }
+    break;
+  }
+  change(&mut g);
+  g.users[1] = make();
+}
+fun f() {
+  let xs = [make(), make()];
+  let ys = unique [make(), make()];
+  for &mut x in xs {
+    for &mut y in ys { y.age += x.age; break; }
+    ys[0].age += 1;
+  }
+  let moved = move xs;
+  let heap = move ys;
+}
+|}
+    )
+
+let test_invalid_iteration _ =
+  check_errors
+    (fun body ->
+      iteration_prelude ^ "fun f() { let xs = [make(), make()]; " ^ body ^ " }")
+    [
+      ("for &x in [1, 2] {}", "array of uniquely owned class");
+      ( "let a = [new User {}]; for &mut x in a {}",
+        "array of uniquely owned class" );
+      ("let a = [(make(), 1)]; for &x in a {}", "array of uniquely owned class");
+      ("for &x in xs { x.age += 1; }", "read-only borrow");
+      ("for &x in xs { bump(&mut x); }", "read-only borrow");
+      ("for &mut x in xs { x = x; }", "constant binding");
+      ("for &mut x in xs { let y = x; }", "cannot be copied");
+      ("for &mut x in xs { take(move x); }", "unique owner");
+      ("for &x in xs { free x; }", "cannot be freed");
+      ( "for &x in xs { let f = fn[x]() -> i32 { return x.age; }; }",
+        "cannot be captured" );
+      ("for &x in xs {} let n = x.age;", "not defined");
+      ("for &x in xs { xs[0].age = 0; }", "Conflicting access");
+      ("for &x in xs { xs[0] = make(); }", "Conflicting access");
+      ("for &x in xs { let i = 1; bump(&mut xs[i]); }", "Conflicting access");
+      ( "for &mut x in xs { let n = xs[1].age; }",
+        "Conflicting access to xs[1].age while xs[_] is borrowed" );
+      ("for &mut x in xs { let n = age(&xs[0]); }", "Conflicting access");
+      ("for &mut x in xs { for &y in xs {} }", "Conflicting access");
+      ("for &x in xs { for &mut y in xs {} }", "Conflicting access");
+      ("for &x in xs { let a = move xs; }", "Conflicting access");
+      ("let a = move xs; for &x in xs {}", "Use of moved owner");
+    ];
+  check_errors
+    (fun source -> iteration_prelude ^ source)
+    [
+      ("fun f(g: &Group) { for &mut u in g.users {} }", "read-only borrow");
+      ( "fun f(g: &mut Group) { for &u in g.users { change(&mut g); } }",
+        "Conflicting access" );
+      ( "fun f(g: Unique<Group>) { for &u in g.users { let a = move g; } }",
+        "Conflicting access" );
+      ( "fun f(g: Unique<Group>) { for &u in g.users { g.users = unique \
+         [make(), make()]; } }",
+        "Conflicting access" );
+      ( "class Row { let values: Unique<[i32; 2]>; }\n\
+        \         fun f(rows: Unique<[Unique<Row>; 2]>) {\n\
+        \           for &mut row in rows { for x in rows[0].values {} }\n\
+        \         }",
+        "Conflicting access to rows[0].values while rows[_] is borrowed" );
+      ( "fun f(groups: Unique<[Unique<Group>; 2]>) {\n\
+        \           for &mut g in groups {\n\
+        \             for &u in g.users { g.users[0].age += 1; }\n\
+        \           }\n\
+        \         }",
+        "Conflicting access" );
+    ]
+
 let test_aggregate_rules _ =
   let prelude = header ^ "type Pair = (Unique<User>, i32); " in
   check_errors
@@ -578,6 +672,8 @@ let suite =
   "unique locals"
   >::: [
          "function borrows" >:: test_borrow_rules;
+         "iteration borrows" >:: test_borrowed_iteration;
+         "invalid iteration borrows" >:: test_invalid_iteration;
          "owned aggregate rules" >:: test_aggregate_rules;
          "conditional tuple cleanup flag" >:: test_tuple_flags;
          "destructor rules" >:: test_destructors;

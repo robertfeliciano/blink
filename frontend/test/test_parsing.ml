@@ -49,6 +49,8 @@ let invalid_programs =
     ("unclosed block", "fun main() => i32 { return 1;");
     ("invalid declaration", "fun main() => i32 { let = 1; return 0; }");
     ("shared is reserved", "fun main() { let shared = 1; }");
+    ("ranges cannot be borrowed", "fun f() { for &mut i in 0..2 {} }");
+    ("iterator must bind a name", "fun f() { for &xs[0] in xs {} }");
     ("shared declarations need a type", "@global fun kernel() { shared tile; }");
     ( "shared declarations have no initializer",
       "@global fun kernel() { shared tile: i32 = 1; }" );
@@ -86,6 +88,34 @@ let test_borrow_prefix _ =
   | _ ->
       assert_failure
         "Borrow prefixes must preserve bitwise & and contextual mut"
+
+let test_borrowed_iterators _ =
+  let functions, _, _, _ =
+    partition_declarations
+      (parse_exn
+         "fun f() {\n\
+          for &mut in xs {}\n\
+          for &mut x in xs {}\n\
+          for mut in ys {}\n\
+          for mut in 0..2 {}\n\
+          }")
+  in
+  match (List.hd functions).elt.body with
+  | [
+   { elt = ForEach (Some { elt = ReadOnly; loc }, { elt = "mut"; _ }, _, _); _ };
+   {
+     elt =
+       ForEach
+         (Some { elt = Mutable; loc = prefix }, { elt = "x"; loc = name }, _, _);
+     _;
+   };
+   { elt = ForEach (None, { elt = "mut"; _ }, _, _); _ };
+   { elt = For ({ elt = "mut"; _ }, _, None, _); _ };
+  ] ->
+      assert_equal ("", (2, 5), (2, 6)) loc;
+      assert_equal ("", (3, 5), (3, 9)) prefix;
+      assert_equal ("", (3, 10), (3, 11)) name
+  | _ -> assert_failure "Expected read-only, mutable, ordinary and range loops"
 
 let test_char_literals _ =
   let prefix = "const letter': char = " in
@@ -527,6 +557,7 @@ let suite =
          "valid programs" >::: valid_tests;
          "invalid programs" >::: invalid_tests;
          "borrow prefixes and bitwise and" >:: test_borrow_prefix;
+         "borrowed iterators and contextual mut" >:: test_borrowed_iterators;
          "character literals and source ranges" >:: test_char_literals;
          "invalid character literals" >:: test_invalid_char_literals;
          "shared declaration and source ranges" >:: test_shared_declaration;

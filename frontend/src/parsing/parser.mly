@@ -647,9 +647,10 @@ stmt:
       { loc $startpos $endpos @@ Ret(e) }
   | WHILE e=exp b=block
       { loc $startpos $endpos @@ While(e, b) }
-  | FOR iter=iterator IN iterable=exp b=block
-      { loc $startpos $endpos @@ ForEach(iter, iterable, b) }
-  | FOR iter=iterator IN over=range step=by_step b=block 
+  | FOR binding=iterator_binding IN iterable=exp b=block
+      { let kind, iter = binding in
+        loc $startpos $endpos @@ ForEach(kind, iter, iterable, b) }
+  | FOR iter=iterator IN over=range step=by_step b=block
       { loc $startpos $endpos @@ For(iter, over, step, b) }
   | CONT SEMI
       { loc $startpos $endpos @@ Continue }
@@ -673,6 +674,12 @@ call_stmt:
 
 iterator:
   | i=IDENT { loc $startpos $endpos @@ i }
+
+(* Inline so plain iteration and ranges can share the "for name in" prefix. *)
+%inline iterator_binding:
+  | i=iterator { (None, i) }
+  | k=borrow_prefix i=iterator
+      { (Some (loc $startpos(k) $endpos(k) k), i) }
 
 block:
   | LBRACE stmts=list(stmt) RBRACE { stmts }

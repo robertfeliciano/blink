@@ -168,7 +168,8 @@ A separating space distinguishes it from indexing a variable named `unique`.
 The expected owner type supplies the element type and length for `unique []`.
 Typing records owner references and move operands with source ranges. It
 checks types, valid ownership targets, binding declarations, and signatures.
-`TBorrow` distinguishes read-only and mutable concrete class parameters.
+`TBorrow` distinguishes read-only and mutable concrete class parameters and
+iterators. Source and typed `ForEach` retain the optional located borrow prefix.
 `Borrow` records an explicit call argument. The parser keeps `mut` contextual
 and reuses the bitwise `&` token. Desugaring erases both borrow forms.
 
@@ -281,11 +282,14 @@ only the concrete AST, so typing contexts stay in the type checker.
 and annotations. `analysis.ml` checks each body, including nested lambdas.
 It tracks located reads and moves, joins reachable branches, saves return
 values before cleanup, and inserts drops or calls to cleanup functions.
-`borrowing.ml` tracks overlapping access paths for each call. Both statement
+`borrowing.ml` tracks overlapping access paths for calls and loops. Both statement
 and expression calls evaluate arguments left to right. Nested calls inherit
 active borrows and release their own borrows on return. A mutable borrow
 cannot invalidate a pending store, index operation or array iteration.
-Borrowed parameters never enter the set of owners scheduled for cleanup.
+For arrays of uniquely owned class instances, `for &user in users` and
+`for &mut user in users` borrow a dynamically indexed element for the body
+of each iteration. Borrowed bindings never enter the set of owners scheduled
+for cleanup.
 `cleanup.ml` generates one typed function for each concrete class
 with owned fields or a `fun drop()` method. It calls the destructor while the
 fields are live, destroys the children in reverse declaration order, then

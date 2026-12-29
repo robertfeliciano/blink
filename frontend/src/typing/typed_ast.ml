@@ -129,7 +129,7 @@ and stmt =
       * exp
       * ty (* type of iterator, i.e. float, i32, u8, etc *)
       * block (* iterator, start, stop, incl, step, body *)
-  | ForEach of id * exp * ty * block
+  | ForEach of Ast.borrow_kind Ast.node option * id * exp * ty * block
   | While of exp * block
   | Break
   | Continue

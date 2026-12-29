@@ -180,7 +180,8 @@ let check_unique_target tc node = function
 let rec typecheck_ty ?(allow_unique = false) ?(allow_owned_elements = false)
     (l : 'a Ast.node) (tc : Tctxt.t) (t : Ast.ty) : unit =
   match t with
-  | TBorrow _ -> type_error l "Borrows are only allowed on function parameters."
+  | TBorrow _ ->
+      type_error l "Borrow types are only allowed on function parameters."
   | TUnique inner ->
       if not allow_unique then
         type_error l

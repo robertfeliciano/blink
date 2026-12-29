@@ -5,7 +5,7 @@ exception Error of string
 let error loc message =
   raise (Error (Typing.Type_util.format_error loc message))
 
-(* A place is rooted in an owner or a parameter borrowed from our caller.
+(* A place is rooted in an owner or a borrowed binding.
    Different fields and literal indices are disjoint. A dynamic index may
    name any element of the same array. *)
 type place = { path : string list; ty : ty; loc : Util.Range.t }
@@ -14,7 +14,8 @@ let place exp =
   let rec walk fields = function
     | OwnerRead (name, ty, loc) -> Some { path = name :: fields; ty; loc }
     | Proj (base, field, _, _) -> walk (field :: fields) base
-    | TupleProj (base, i, _) -> walk (string_of_int i :: fields) base
+    | TupleProj (base, i, _) ->
+        walk (("[" ^ string_of_int i ^ "]") :: fields) base
     | Index (base, index, _, _) ->
         let key =
           match index with Int (n, _) -> "[" ^ Z.to_string n ^ "]" | _ -> "[]"
@@ -32,7 +33,7 @@ let rec prefix a b =
 
 let overlaps a b = prefix a b || prefix b a
 
-(* Argument loans live only in the remainder of the current call. Held
+(* Loans last for the remainder of a call or the body of a loop. Held
    addresses protect a pending store, index calculation or array loop from
    having its backing object replaced by a nested call. *)
 type scope = {
@@ -48,10 +49,13 @@ let protect scope exp =
   | None -> scope
   | Some p -> { scope with held = p.path :: scope.held }
 
-let iterate scope exp =
-  match place exp with
-  | None -> scope
-  | Some p -> { scope with iterated = p.path :: scope.iterated }
+let show_path path =
+  let append base part =
+    if part = "[]" then base ^ "[_]"
+    else if base = "" || String.starts_with ~prefix:"[" part then base ^ part
+    else base ^ "." ^ part
+  in
+  List.fold_left append "" path
 
 let check_conflict scope loc path kind =
   List.iter
@@ -59,8 +63,8 @@ let check_conflict scope loc path kind =
       if (kind = Ast.Mutable || previous = Ast.Mutable) && overlaps path other
       then
         error loc
-          ("Conflicting access to " ^ String.concat "." path ^ " while "
-         ^ String.concat "." other ^ " is borrowed."))
+          ("Conflicting access to " ^ show_path path ^ " while "
+         ^ show_path other ^ " is borrowed."))
     scope.active
 
 let check_write p =
@@ -79,23 +83,35 @@ let check_transfer scope loc path =
   check_conflict scope loc path Ast.Mutable;
   if List.exists (prefix path) scope.iterated then
     error loc
-      ("Cannot move or replace " ^ String.concat "." path
-     ^ " while iterating over it.")
+      ("Cannot move or replace " ^ show_path path ^ " while iterating over it.")
 
-let borrow scope kind value loc =
+let borrow ?(element = false) scope kind value loc =
   match place value with
-  | None -> error loc "A borrow requires a named owner or borrowed parameter."
+  | None -> error loc "A borrow requires a named owner or borrowed binding."
   | Some p ->
-      check_conflict scope loc p.path kind;
+      (* The iterator is a separate access path. Protect the original element
+         against aliases through any index until the body exits. *)
+      let path = if element then p.path @ [ "[]" ] else p.path in
+      check_conflict scope loc path kind;
       if kind = Ast.Mutable then (
         check_write p;
         if
-          List.exists (prefix p.path) scope.iterated
-          || List.exists (prefix p.path) scope.held
+          List.exists (prefix path) scope.iterated
+          || List.exists (prefix path) scope.held
         then
           error loc
             "Cannot mutably borrow an object while its storage is in use.");
-      { scope with active = (kind, p.path) :: scope.active }
+      { scope with active = (kind, path) :: scope.active }
+
+let iterate scope kind exp =
+  match kind with
+  | Some { Ast.elt; loc } -> borrow ~element:true scope elt exp loc
+  | None -> (
+      match place exp with
+      | None -> scope
+      | Some p ->
+          check_conflict scope p.loc p.path Ast.ReadOnly;
+          { scope with iterated = p.path :: scope.iterated })
 
 (* The outer scope is restored by the caller when this fold returns.
    Inner calls inherit earlier arguments, never loans from a completed call. *)

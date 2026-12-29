@@ -30,7 +30,8 @@ fun main() => i32 {
 Use `move` to transfer a named owner without destroying the object.
 Fresh allocations and owning call results transfer directly.
 
-A borrow lasts through the remaining arguments and ends when the call returns.
+A call argument borrow lasts through the remaining arguments and ends when
+the call returns.
 Readers can overlap. A mutable borrow excludes overlapping access, so Blink
 rejects `update(&mut parent, &parent.child)`. Distinct fields can be borrowed
 separately. Dynamic indices may overlap any element of the same array.
@@ -59,10 +60,40 @@ for every owned field. Tuples and arrays containing owners are move-only.
 Partial moves such as `move pair[0]` are rejected. Destructure the whole tuple
 with `let (user, _) = move pair;` to take one element and destroy discarded owners.
 
-Initialize every owner in an array. Use indices to access or replace elements.
+Initialize every owner in an array. Use an index to replace an element.
 Cleanup visits elements from last to first. A heap array such as
 `Unique<[Unique<User>; 2]>` also releases its storage. A stack array such as
 `[Unique<User>; 2]` stays local to the function and releases only its elements.
+
+## Borrowing array elements in loops
+
+Use `&` to read each uniquely owned class instance and `&mut` to update it.
+Both forms work with stack and heap arrays.
+
+```blink
+let users = unique [unique User { age = 19 }, unique User { age = 21 }];
+for &mut user in users {
+    birthday(&mut user);
+}
+let total = 0;
+for &user in users {
+    total += user.age;
+}
+return total; // 42
+```
+
+Blink evaluates the array expression once. Each iteration borrows one element
+until the body ends, including on `continue`, `break`, or `return`. The array
+keeps ownership. The iterator can be reborrowed for a call, but cannot be
+reassigned, stored, captured, returned, moved, or freed.
+
+The current index could match any index into the same array. During a
+read-only iteration, other reads such as `users[0].age` are allowed. During a
+mutable iteration, access the element through `user` alone. Neither loop allows
+replacing an element or moving or replacing the array or an owning parent.
+
+Plain `for user in users` would copy an owner and is rejected. Use ordinary
+iteration for scalar values and indices for arrays of owning tuples.
 
 ## Explicit method receivers (planned)
 
@@ -88,7 +119,6 @@ and lowers generated `Drop` statements to `Free`.
 
 | Area | Work still open |
 | --- | --- |
-| Iteration | Borrow each element for one iteration, including early exits through `continue` or `break`. |
 | Whole aggregates | Let functions borrow entire arrays and tuples while protecting their owned elements. |
 | Local borrows | Decide when a local reference expires. Prevent moves or replacement of its owner until then. |
 | Borrowed results | Tie a returned reference to an input. Reject references to locals destroyed on return. |

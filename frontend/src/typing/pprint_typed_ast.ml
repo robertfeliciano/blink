@@ -259,8 +259,9 @@ and show_stmt ?(lvl = 0) = function
         (String.concat ";\n"
            (List.map (fun s -> show_stmt ~lvl:(lvl + 2) s) eblock))
         (indent lvl)
-  | ForEach (id, iter, iter_ty, body) ->
-      Printf.sprintf "%sForEach(%s in %s : %s [\n%s\n%s])" (indent lvl) id
+  | ForEach (kind, id, iter, iter_ty, body) ->
+      Printf.sprintf "%sForEach(%s%s in %s : %s [\n%s\n%s])" (indent lvl)
+        (Ast.iterator_prefix kind) id
         (show_exp ~lvl:(lvl + 1) iter)
         (show_ty iter_ty)
         (String.concat ";\n"
