@@ -28,17 +28,13 @@ let program lexbuf =
   let next checkpoint =
     let token, start, stop = read () in
     (* Keep move(...) calls and unique[i] indexing intact. A space or
-       comment separates the allocation prefix in unique [elements]. Recognize
-       mut only in a borrow prefix, keeping bitwise & and identifiers intact. *)
+       comment separates the allocation prefix in unique [elements]. *)
     let token =
       match token with
-      | Parser.IDENT (("move" | "unique" | "mut") as name) -> (
+      | Parser.IDENT (("move" | "unique") as name) -> (
           let lookahead = read () in
           pending := lookahead :: !pending;
           match lookahead with
-          | Parser.IDENT _, _, _ when String.equal name "mut" ->
-              if I.acceptable checkpoint Parser.MUT start then Parser.MUT
-              else token
           | Parser.IDENT _, _, _ ->
               if String.equal name "move" then Parser.MOVE else Parser.UNIQUE
           | Parser.LBRACKET, bracket, _

@@ -421,6 +421,9 @@ type Pair = [i32; 2];
 class Box { let values: Unique<Pair>; }
 fun first(values: &Pair) => i32 { return values[0]; }
 fun read_both(a: &Pair, b: &Pair) => i32 { return first(&a) + first(&b); }
+fun bump(values: &mut [i32; 2]) { values[0] += 1; }
+fun bump_both(a: &mut Pair, b: &mut Pair) { bump(&mut a); bump(&mut b); }
+fun bump_after(a: &Pair, b: &mut Pair) { b[0] += first(&a); }
 fun consume(owner: Unique<Pair>) {}
 fun consume_after(values: &Pair, owner: Unique<Pair>) {}
 fun read_after(values: &Pair, n: i32) {}
@@ -433,6 +436,9 @@ fun replace(box: &mut Box) => i32 { box.values = unique [0, 0]; return 0; }
 fun read(box: Unique<Box>) => i32 {
   return read_both(&box.values, &box.values);
 }
+fun update(box: &mut Box, other: &mut Pair) {
+  bump_both(&mut box.values, &mut other);
+}
 |}
     );
   check_errors
@@ -440,10 +446,11 @@ fun read(box: Unique<Box>) => i32 {
     [
       ("fun bad(xs: &Pair) { xs[0] = 1; }", "read-only borrow");
       ("fun bad(xs: &Pair) { let alias = xs; }", "cannot be copied");
-      ("fun bad(xs: &mut Pair) {}", "Array borrows are read-only");
+      ("fun bad(xs: &Pair) { bump(&mut xs); }", "read-only borrow");
+      ("fun bad(box: &Box) { bump(&mut box.values); }", "read-only borrow");
       ("fun bad(xs: &[string; 2]) {}", "scalar elements");
-      ( "fun bad(xs: Unique<Pair>) { first(&mut xs); }",
-        "Array borrows are read-only" );
+      ("fun bad(xs: &mut [string; 2]) {}", "scalar elements");
+      ("fun bad(xs: Unique<Pair>) { bump(&xs); }", "Expected type &mut");
       ( "fun bad(xs: Unique<[i32; 1]>) { first(&xs); }",
         "Expected type &i32_x_2, received type &i32_x_1" );
       ( "fun bad(xs: Unique<[u32; 2]>) { first(&xs); }",
@@ -453,6 +460,12 @@ fun read(box: Unique<Box>) => i32 {
         "Use of moved owner xs" );
       ( "fun bad(xs: Unique<Pair>) { consume_after(&xs, move xs); }",
         "Conflicting access" );
+      ( "fun bad(xs: Unique<Pair>) { bump_both(&mut xs, &mut xs); }",
+        "Conflicting access" );
+      ( "fun bad(xs: Unique<Pair>) { bump_after(&xs, &mut xs); }",
+        "Conflicting access" );
+      ( "fun bad(xs: Unique<Pair>) { for value in xs { bump(&mut xs); } }",
+        "storage is in use" );
       ( "fun bad(box: Unique<Box>) { read_after(&box.values, replace(&mut \
          box)); }",
         "Conflicting access" );
@@ -622,7 +635,7 @@ let suite =
   "unique locals"
   >::: [
          "function borrows" >:: test_borrow_rules;
-         "read-only unique array borrows" >:: test_array_borrows;
+         "unique array borrows" >:: test_array_borrows;
          "owned aggregate rules" >:: test_aggregate_rules;
          "conditional tuple cleanup flag" >:: test_tuple_flags;
          "destructor rules" >:: test_destructors;

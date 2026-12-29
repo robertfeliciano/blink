@@ -56,9 +56,9 @@ fun choose(flag: bool) => Unique<User> {
 
 ## Call-scoped borrowing
 
-Host function parameters support `&T` and `&mut T` for concrete classes.
-Use `&[T; N]` to read a unique fixed-size scalar array through indexing or
-iteration.
+Host function parameters support read-only and mutable borrows for concrete
+classes and unique fixed-size scalar arrays. Use `&[T; N]` to read an array
+and `&mut [T; N]` to also update its elements.
 The caller keeps ownership. A borrow covers the remaining argument
 evaluations and the call, including nested calls. Shared reads can overlap.
 A mutable borrow excludes overlapping accesses. The ownership pass checks

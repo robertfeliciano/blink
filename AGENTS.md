@@ -168,10 +168,10 @@ A separating space distinguishes it from indexing a variable named `unique`.
 The expected owner type supplies the element type and length for `unique []`.
 Typing records owner references and move operands with source ranges. It
 checks types, valid ownership targets, binding declarations, and signatures.
-`TBorrow` distinguishes read-only and mutable concrete class parameters and
-represents read-only borrows of unique fixed-size scalar arrays.
-`Borrow` records an explicit call argument. The parser keeps `mut` contextual
-and reuses the bitwise `&` token. Desugaring erases both borrow forms.
+`TBorrow` distinguishes read-only and mutable parameters for concrete classes
+and unique fixed-size scalar arrays. `Borrow` records an explicit call argument.
+The lexer reserves `mut` and the parser reuses the bitwise `&` token.
+Desugaring erases both borrow forms.
 
 Type aliases use `type Callback = (i32) -> i32;` and support exports, imports,
 forward references, and concrete generic targets, without alias type parameters.

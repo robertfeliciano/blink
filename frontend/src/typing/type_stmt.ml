@@ -1329,7 +1329,7 @@ and type_borrow tc enclosing_class arg kind source =
   let target =
     match ty with
     | Typed_ast.TUnique t | TBorrow (_, t) ->
-        check_borrow_target tc arg kind t;
+        check_borrow_target tc arg t;
         t
     | _ ->
         type_error source

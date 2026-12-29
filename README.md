@@ -119,10 +119,10 @@ Concrete class instances owned by `Unique` can be borrowed through fields,
 tuples, and array indices.
 See [borrowing and transferring ownership](examples/classes/unique_transfer.bl).
 
-Use `&[T; N]` to borrow a unique fixed-size array of scalars for reading.
-The element type and length must match the parameter. The callee can index,
-iterate, or pass the array on with another read-only borrow. The caller keeps
-the array and can modify it after the call.
+Use `&[T; N]` to read a unique fixed-size array of scalars and `&mut [T; N]`
+to also update its elements. The element type and length must match the
+parameter. The callee can index, iterate, or reborrow the array. The caller
+keeps ownership. `mut` is a reserved keyword.
 
 ```blink
 fun sum(values: &[i32; 2]) => i32 {
@@ -131,8 +131,11 @@ fun sum(values: &[i32; 2]) => i32 {
     return total;
 }
 
+fun bump(values: &mut [i32; 2]) { values[1] += 1; }
+
 fun main() => i32 {
-    let values = unique [20, 22];
+    let values = unique [20, 21];
+    bump(&mut values);
     return sum(&values);
 }
 ```

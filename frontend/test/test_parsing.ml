@@ -48,6 +48,7 @@ let invalid_programs =
     ("missing semicolon", "fun main() => i32 { return 1 }");
     ("unclosed block", "fun main() => i32 { return 1;");
     ("invalid declaration", "fun main() => i32 { let = 1; return 0; }");
+    ("mut is reserved", "fun main() { let mut = 0; }");
     ("shared is reserved", "fun main() { let shared = 1; }");
     ("shared declarations need a type", "@global fun kernel() { shared tile; }");
     ( "shared declarations have no initializer",
@@ -67,7 +68,8 @@ let test_invalid_program source _ = assert_parse_error source
 let test_borrow_prefix _ =
   let functions, _, _, _ =
     partition_declarations
-      (parse_exn "fun f(a: &User, b: &mut User) { g(&a, &mut b, x & mut); }")
+      (parse_exn
+         "fun f(a: &[i32; 2], b: &mut [i32; 2]) { g(&a, &mut b, x & mask); }")
   in
   let fn = (List.hd functions).elt in
   let args =
@@ -76,16 +78,17 @@ let test_borrow_prefix _ =
     | _ -> assert_failure "Expected a call"
   in
   match (fn.args, args) with
-  | ( [ (TBorrow (ReadOnly, _), "a"); (TBorrow (Mutable, _), "b") ],
+  | ( [
+        (TBorrow (ReadOnly, TRef (RArray _)), "a");
+        (TBorrow (Mutable, TRef (RArray _)), "b");
+      ],
       [
         { elt = Borrow (ReadOnly, _); _ };
         { elt = Borrow (Mutable, _); loc };
-        { elt = Bop (BAnd, _, { elt = Id "mut"; _ }); _ };
+        { elt = Bop (BAnd, _, { elt = Id "mask"; _ }); _ };
       ] ) ->
-      assert_equal ("", (1, 39), (1, 45)) loc
-  | _ ->
-      assert_failure
-        "Borrow prefixes must preserve bitwise & and contextual mut"
+      assert_equal ("", (1, 47), (1, 53)) loc
+  | _ -> assert_failure "Array borrow prefixes must preserve bitwise &"
 
 let test_char_literals _ =
   let prefix = "const letter': char = " in

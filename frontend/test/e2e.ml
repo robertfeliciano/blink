@@ -1099,11 +1099,13 @@ fun sum(values: &Pair) => i32 {
     return total;
 }
 fun forward(values: &Pair) => i32 { return sum(&values); }
+fun bump(values: &mut [i32; 2]) { values[0] += 1; }
+fun update(values: &mut Pair) { bump(&mut values); }
 fun main() => i32 {
     let values = unique [20, 21];
     if first(&values) != 20 { return 1; }
     if forward(&values) != 41 { return 2; }
-    values[0] += 1;
+    update(&mut values);
     return forward(&values);
 }|};
     expected_exit = 42;

@@ -102,6 +102,7 @@ rule read = parse
   | "let" { LET }
   | "new" { NEW }
   | "const" { CONST }
+  | "mut" { MUT }
   | "shared" { SHARED }
   | "type" { TYPE }
   | "void" { TVOID }
