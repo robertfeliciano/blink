@@ -168,9 +168,10 @@ A separating space distinguishes it from indexing a variable named `unique`.
 The expected owner type supplies the element type and length for `unique []`.
 Typing records owner references and move operands with source ranges. It
 checks types, valid ownership targets, binding declarations, and signatures.
-`TBorrow` distinguishes read-only and mutable parameters for concrete classes
-and unique fixed-size scalar arrays, as well as iterators over uniquely owned
-class elements. Source and typed `ForEach` retain the optional located borrow
+`TBorrow` distinguishes read-only and mutable parameters for concrete classes,
+unique scalar arrays, and stack or heap arrays of uniquely owned class instances.
+It also represents iterators over uniquely owned class elements.
+Source and typed `ForEach` retain the optional located borrow
 prefix. `Borrow` records an explicit call argument. The lexer reserves `mut`
 and the parser reuses the bitwise `&` token. Desugaring erases the borrow types.
 

@@ -1114,6 +1114,46 @@ fun main() => i32 {
 let unique_fixtures =
   [
     {
+      name = "borrowed-arrays-of-owners";
+      source =
+        {|let drops = 0;
+class User {
+    let tag: i32;
+    let age: i32;
+    fun drop() { drops = drops * 10 + this.tag; }
+}
+fun make(tag: i32, age: i32) => Unique<User> {
+    return unique User { tag = tag, age = age };
+}
+fun total(users: &[Unique<User>; 2]) => i32 {
+    let sum = 0;
+    for &user in users { sum += user.age; }
+    return sum;
+}
+fun replace<T>(items: &mut [Unique<T>; 2], item: Unique<T>) {
+    items[0] = move item;
+}
+fun update(users: &mut [Unique<User>; 2], tag: i32) => i32 {
+    for &mut user in users { user.age += 1; }
+    let next = make(tag, users[0].age);
+    replace(&mut users, move next);
+    return total(&users);
+}
+fun run() => i32 {
+    let local = [make(1, 9), make(2, 10)];
+    let heap = unique [make(3, 9), make(4, 10)];
+    if update(&mut local, 5) != 21 or drops != 1 { return 1; }
+    if update(&mut heap, 6) != 21 or drops != 13 { return 2; }
+    return total(&local) + total(&heap);
+}
+fun main() => i32 {
+    let result = run();
+    if drops != 134625 { return 3; }
+    return result;
+}|};
+      expected_exit = 42;
+    };
+    {
       name = "borrowed-array-iteration";
       source =
         {|let drops = 0;

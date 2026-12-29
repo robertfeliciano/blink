@@ -36,9 +36,10 @@ Readers can overlap. A mutable borrow excludes overlapping access, so Blink
 rejects `update(&mut parent, &parent.child)`. Distinct fields can be borrowed
 separately. Dynamic indices may overlap any element of the same array.
 A callee can reborrow a parameter for another call. It cannot store, return,
-capture, move, or free it. Functions can borrow uniquely owned class instances
-and unique fixed-size scalar arrays. Use `&[T; N]` to read a scalar array or
-`&mut [T; N]` to update its elements.
+capture, move, or free it. Functions can borrow uniquely owned class instances,
+unique fixed-size scalar arrays, and stack or heap arrays of uniquely owned
+class instances. For example, `&[Unique<User>; 2]` allows reading and
+`&mut [Unique<User>; 2]` also allows mutation and element replacement.
 Owners cannot be copied, freed manually, captured, stored in globals, or
 transferred through C or CUDA signatures.
 
@@ -121,7 +122,7 @@ and lowers generated `Drop` statements to `Free`.
 
 | Area | Work still open |
 | --- | --- |
-| Whole aggregates | Extend whole-array borrows to arrays containing owners and add tuple borrows. |
+| Whole aggregates | Add tuple borrows and borrowing of arrays containing owning tuples. |
 | Local borrows | Decide when a local reference expires. Prevent moves or replacement of its owner until then. |
 | Borrowed results | Tie a returned reference to an input. Reject references to locals destroyed on return. |
 | Borrowed fields | Keep the referenced object alive for as long as the field can be used. |

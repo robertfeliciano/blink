@@ -119,10 +119,11 @@ Concrete class instances owned by `Unique` can be borrowed through fields,
 tuples, and array indices.
 See [borrowing and transferring ownership](examples/classes/unique_transfer.bl).
 
-Use `&[T; N]` to read a unique fixed-size array of scalars and `&mut [T; N]`
-to also update its elements. The element type and length must match the
+Use `&[T; N]` to read a fixed-size array and `&mut [T; N]` to also update its
+elements. The element type and length must match the
 parameter. The callee can index, iterate, or reborrow the array. The caller
-keeps ownership. `mut` is a reserved keyword.
+keeps ownership. Scalar arrays require `unique` storage. Arrays of uniquely
+owned class instances can use stack or heap storage. `mut` is a reserved keyword.
 
 ```blink
 fun sum(values: &[i32; 2]) => i32 {
@@ -238,8 +239,13 @@ individual owner out of a tuple or array is an error.
   transfer it through a function parameter, return value, or owned field.
 - `[Unique<User>; 2]` uses stack storage. Initialize it with an ordinary
   literal such as `[unique User { age = 20 }, unique User { age = 22 }]`.
-  You can move it between locals in the same function. It cannot escape
-  through a parameter, result, field, capture, or enclosing aggregate.
+  You can move it between locals in the same function and lend it to a
+  function for the duration of a call.
+
+Both forms can be passed to `users: &[Unique<User>; 2]` for reading or
+`users: &mut [Unique<User>; 2]` for mutation. A mutable borrow lets the callee
+update fields or replace an entire element. Replacing an element destroys
+its old value. The caller owns the replacement when the call returns.
 
 Initialize every owner. For arrays of uniquely owned class instances,
 `for &user in users` gives read-only access and

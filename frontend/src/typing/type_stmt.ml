@@ -1337,14 +1337,14 @@ and type_borrow tc enclosing_class arg kind source =
   let value, ty = type_exp tc source enclosing_class in
   let target =
     match ty with
-    | Typed_ast.TUnique t | TBorrow (_, t) ->
-        check_borrow_target tc arg t;
-        t
+    | Typed_ast.TUnique t | TBorrow (_, t) -> t
+    | t when stack_owner t -> t
     | _ ->
         type_error source
-          "Borrow a unique class instance or a unique scalar array, or \
-           reborrow an existing borrow."
+          "Borrow a unique class instance, a unique array, or a local array of \
+           owners, or reborrow an existing borrow."
   in
+  check_borrow_target tc arg target;
   (Typed_ast.Borrow (kind, value, arg.loc), Typed_ast.TBorrow (kind, target))
 
 and type_argument tc enclosing_class expected arg =

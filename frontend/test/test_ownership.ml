@@ -458,7 +458,7 @@ fun update_all(boxes: Unique<[Unique<Box>; 2]>) {
         "Expected type &i32_x_2, received type &i32_x_1" );
       ( "fun bad(xs: Unique<[u32; 2]>) { first(&xs); }",
         "Expected type &i32_x_2, received type &u32_x_2" );
-      ("fun bad(xs: Pair) { first(&xs); }", "unique scalar array");
+      ("fun bad(xs: Pair) { first(&xs); }", "unique array");
       ( "fun bad(xs: Unique<Pair>) { consume(move xs); first(&xs); }",
         "Use of moved owner xs" );
       ( "fun bad(xs: Unique<Pair>) { consume_after(&xs, move xs); }",
@@ -483,6 +483,46 @@ fun age(u: &User) => i32 { return u.age; }
 fun bump(u: &mut User) { u.age += 1; }
 fun change(g: &mut Group) {}
 |}
+
+let test_owner_array_borrows _ =
+  let prelude =
+    iteration_prelude
+    ^ {|
+type Pair = [Unique<User>; 2];
+fun inspect(xs: &Pair) => i32 { return age(&xs[0]); }
+fun update(xs: &mut Pair) { bump(&mut xs[0]); }
+fun both(xs: &mut Pair, user: &User) {}
+fun consumeAfter(xs: &Pair, owner: Users) {}
+|}
+  in
+  assert_checked
+    (prelude
+   ^ {|
+fun visit(g: &mut Group) {
+  update(&mut g.users);
+  both(&mut g.users, &g.other);
+  let total = inspect(&g.users);
+}
+|}
+    );
+  check_errors
+    (fun source -> prelude ^ source)
+    [
+      ("fun f(xs: &Pair) { xs[0].age += 1; }", "read-only borrow");
+      ("fun f(xs: &Pair) { xs[0] = make(); }", "read-only borrow");
+      ("fun f(xs: &Pair) { bump(&mut xs[0]); }", "read-only borrow");
+      ("fun f(xs: &Pair) { for &mut u in xs {} }", "read-only borrow");
+      ("fun f(xs: &mut Pair) { let a = xs[0]; }", "array element");
+      ("fun f(xs: &mut Pair) { take(move xs[0]); }", "partially move");
+      ("fun f(xs: &mut Pair) { free xs; }", "cannot be freed");
+      ("fun f(xs: &mut Pair) { both(&mut xs, &xs[1]); }", "Conflicting access");
+      ("fun f(xs: Users) { consumeAfter(&xs, move xs); }", "Conflicting access");
+      ( "fun f() { let xs = [make(), make()]; let ys = move xs; update(&mut \
+         xs); }",
+        "Use of moved owner xs" );
+      ("fun f(xs: &[User; 2]) {}", "scalar elements");
+      ("fun f(xs: &[(Unique<User>, i32); 2]) {}", "scalar elements");
+    ]
 
 let test_borrowed_iteration _ =
   assert_checked
@@ -733,6 +773,7 @@ let suite =
   >::: [
          "function borrows" >:: test_borrow_rules;
          "unique array borrows" >:: test_array_borrows;
+         "borrowing arrays of owners" >:: test_owner_array_borrows;
          "iteration borrows" >:: test_borrowed_iteration;
          "invalid iteration borrows" >:: test_invalid_iteration;
          "owned aggregate rules" >:: test_aggregate_rules;

@@ -181,12 +181,15 @@ let check_borrow_target tc node = function
   | Typed_ast.TRef (RClass name)
     when Option.is_some (Tctxt.lookup_class_option name tc) ->
       ()
+  | TRef (RArray (TUnique (TRef (RClass _)), _)) -> ()
   | TRef (RArray (element, _)) ->
       if not (is_scalar element) then
-        type_error node "Array borrows require scalar elements."
+        type_error node
+          "Array borrows require scalar elements or uniquely owned class \
+           instances."
   | _ ->
       type_error node
-        "A borrow requires a concrete class or a fixed-size scalar array."
+        "A borrow requires a concrete class or a fixed-size array."
 
 let rec typecheck_ty ?(allow_unique = false) ?(allow_owned_elements = false)
     (l : 'a Ast.node) (tc : Tctxt.t) (t : Ast.ty) : unit =
@@ -234,7 +237,8 @@ and typecheck_rty ~allow_unique ~allow_owned_elements (l : 'a Ast.node)
 
 and typecheck_parameter node tc = function
   | TBorrow (_, target) ->
-      typecheck_ty node tc target;
+      (* The array stays with its caller, including when its storage is local. *)
+      typecheck_ty ~allow_unique:true ~allow_owned_elements:true node tc target;
       check_borrow_target tc node (Conversions.convert_ty target)
   | ty -> typecheck_ty ~allow_unique:true node tc ty
 
