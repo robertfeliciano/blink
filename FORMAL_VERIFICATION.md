@@ -93,3 +93,12 @@ fun distance(a: Natural, b: Natural) => Natural {
 
 Swap the arguments in the final call to test that the verifier reports the
 failed precondition at the call site and points back to its declaration.
+
+Future work could let refinements with the same base type compose.
+
+```blink
+type PositiveEven = Positive and Even;
+type NonZero = Positive or Negative;
+type Odd = not Even;
+type PositiveXorEven = Positive xor Even;
+```
