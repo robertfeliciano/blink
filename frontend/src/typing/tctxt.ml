@@ -78,8 +78,7 @@ let show_tctxt tc =
   Printf.sprintf "Types:\n%s\n%s" (show_tys locals) (show_classes tc)
 
 (* locals ------------------------------------------------------------------- *)
-(* Keep the known value on the binding so shadowing also hides its value. *)
-let add_local ?integer ?refined ?definition (c : t) id binding =
+let add_local ?refined (c : t) id binding =
   let uid =
     match c.refinements with
     | None -> 0
@@ -87,7 +86,7 @@ let add_local ?integer ?refined ?definition (c : t) id binding =
         state.next_uid <- state.next_uid + 1;
         state.next_uid
   in
-  let local = { uid; name = id; binding; integer; refined; definition } in
+  let local = { uid; name = id; binding; refined } in
   { c with locals = (id, local) :: c.locals }
 
 let record c step = { c with verification = step :: c.verification }
@@ -95,9 +94,6 @@ let scoped c source = { source; scope = c.locals }
 
 let lookup_local_option id c =
   Option.map (fun local -> local.binding) (List.assoc_opt id c.locals)
-
-let lookup_integer c id =
-  Option.bind (List.assoc_opt id c.locals) (fun local -> local.integer)
 
 (* globals ------------------------------------------------------------------ *)
 let add_global (c : t) (id : id) (bnd : ty * bool) : t =

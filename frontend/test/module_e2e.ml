@@ -712,17 +712,17 @@ fun main() {
            "Divisor may be zero";
          local_copy "an iterator hides the outer refinement"
            "const n: Natural = 42; for n in -1..2 { const x: Natural = n; }"
-           "compile-time integer initializer";
-         local_copy "mutable locals cannot supply a constant value"
+           "Verification Error";
+         local_copy "reassignment discards the previous value"
            "let n = 42; n = -1; const x: Natural = n;"
-           "compile-time integer initializer";
+           "does not satisfy refinement";
          local_copy "iterator shadows an outer constant"
            "const n = 42; for n in -1..2 { const x: Natural = n; }"
-           "compile-time integer initializer";
+           "Verification Error";
          local_copy "captured variables are mutable within a lambda"
            "const n = 42; let f = fn[n]() -> i32 { n = -1; const x: Natural = \
             n; return x; };"
-           "compile-time integer initializer";
+           "Verification Error";
          negative ~options:[ "-check-only" ]
            "base type checked before verification" (refined_local "true")
            "Type Error";
@@ -740,7 +740,7 @@ fun main() {
                "type Nat = { v: i32 | v >= 0 }; fun f(n: i32) { const x: Nat = \
                 n; }" );
            ]
-           "compile-time integer initializer";
+           "Verification Error";
          negative ~options:[ "-check-only" ]
            ~also:[ "model.Natural"; "model.bl[1." ]
            "generic body checks an inherited predicate through an import"

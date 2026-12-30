@@ -274,19 +274,12 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         | Typed_ast.TInt base ->
             let loc = match init with Some e -> e.loc | None -> stmt_n.loc in
             let source = { elt = te; loc } in
-            let definition = if const then Some source else None in
-            let integer =
-              Option.bind definition (fun _ ->
-                  integer_constant ~lookup:(Tctxt.lookup_integer tc) te)
-            in
             let refined =
               Option.map
                 (fun (name, predicates) -> Typed_ast.{ name; base; predicates })
                 refinement
             in
-            let next =
-              Tctxt.add_local ?integer ?refined ?definition tc i (ty, const)
-            in
+            let next = Tctxt.add_local ?refined tc i (ty, const) in
             Tctxt.record next
               (Bind (List.assoc i next.locals, Tctxt.scoped tc source))
         | _ -> Tctxt.add_local tc i (ty, const)

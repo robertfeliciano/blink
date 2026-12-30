@@ -90,7 +90,7 @@ let type_program source =
   Frontend_test_support.parse_exn source
   |> Typing.Type.type_prog |> Frontend_test_support.get_ok
 
-let verify source = Verification.Refinement.check_program (type_program source)
+let verify source = Verification.Flow.check_program (type_program source)
 
 let test_structure _ =
   let open Typing.Typed_ast in
@@ -127,50 +127,26 @@ let test_structure _ =
   | _ -> assert_failure "expected isolated lambda and specialized function flow"
 
 let test_symbolic _ =
-  let module T = Typing.Typed_ast in
-  let site body =
-    let _, checks =
-      type_program
-        ({|type Small = { v: i32 | v >= 0 and v <= 100 };
-         type Natural = { n: i32 | n >= 0 };
-         fun main() {
-           const a: Small = 10;
-           const b: Small = 20;
-           const c = a + b;
-           const copy = c;
-       |}
-       ^ body ^ " }")
-    in
-    match checks with
-    | [
-     {
-       steps =
-         [
-           _; _; _; _; (T.Bind (_, result) | T.Loop (_, [ T.Bind (_, result) ]));
-         ];
-       _;
-     };
-    ] ->
-        result
-    | _ -> assert_failure "only explicitly refined constants need checks"
+  let program =
+    type_program
+      {|
+    type Small = { v: i32 | v >= 0 and v <= 100 };
+    type Natural = { n: i32 | n >= 0 };
+    fun main() {
+      const a: Small = 10;
+      const b: Small = 20;
+      const c = a + b;
+      const copy = c;
+      const d: Natural = copy * 2 + c;
+    }|}
   in
-  let result = site "const d: Natural = copy * 2 + c;" in
-  let c = List.assoc "c" result.scope in
-  assert_equal (T.TInt (TSigned Ti32), true) c.binding;
-  assert_equal None c.refined;
-  (match Verification.Symbolic.translate result with
-  | Error msg -> assert_failure msg
-  | Ok expr ->
-      assert_equal [ "a"; "b" ] (List.map fst expr.inputs);
-      assert_equal
-        [
-          ("a", Int (Z.of_int 10)); ("b", Int (Z.of_int 20)); ("c", Add (a, b));
-        ]
-        (List.map (fun (id, x) -> (id, x.Ast.elt)) expr.definitions);
-      assert_equal (Add (Mul (Var "c", Int (Z.of_int 2)), Var "c")) expr.value);
-  let shadow = site "for a in 0..2 { const d: Natural = c + a; }" in
-  assert_bool "iterator must not inherit cached facts"
-    (Result.is_error (Verification.Symbolic.translate shadow))
+  ignore
+    (Frontend_test_support.get_ok (Verification.Flow.check_program program));
+  match snd program with
+  | [ { steps = [ _; _; Bind (c, _); _; _ ]; _ } ] ->
+      assert_equal Typing.Typed_ast.(TInt (TSigned Ti32), true) c.binding;
+      assert_equal None c.refined
+  | _ -> assert_failure "missing intermediate"
 
 let arithmetic_program body =
   verify
@@ -213,8 +189,23 @@ let test_arithmetic_proofs _ =
     [ "Failed predicate of 'Small'" ];
   rejects "const c: Natural = a - 11;" [ "Failed predicate of 'Natural'" ];
   rejects "const c = (a + b) as i8; const d: Natural = c;"
-    [ "compile-time integer" ];
-  rejects "let c = 1; const d: Natural = a + c;" [ "compile-time integer" ]
+    [ "does not satisfy" ];
+  accepts "let c = 1; const d: Natural = a + c;"
+
+let test_versions _ =
+  accepts "let x = 10; const copy = x; x = -1; const p: Positive = copy;";
+  accepts "let x = 0; x = x + 1; const p: Positive = x;";
+  accepts "let x = 2; let y = x; x -= 3; const z: Zero = y - x - 3;";
+  accepts "let x = 255; x = 1; const n: Positive = x as i8;";
+  rejects "let x = 1; x = -1; const p: Positive = x;" [ "Positive" ];
+  rejects "let x = 1; x = a & 0; const p: Positive = x;" [ "Positive" ];
+  rejects "let x = 1; if a > 0 { x = 0; } const p: Positive = x;" [ "Positive" ];
+  rejects "let x = 1; while x > 0 { x = 0; } const p: Positive = x;"
+    [ "Positive" ];
+  ignore
+    (Frontend_test_support.get_ok
+       (verify
+          "type P = {v:i32 | v > 0}; fun f(n:i32) { n = 1; const p:P = n; }"))
 
 let test_division _ =
   accepts "const d: Positive = a + 1; const q: Natural = b / d;";
@@ -272,9 +263,11 @@ let test_subtyping _ =
        _;
      };
     ] ->
-        Verification.Refinement.check_expression target site
-          Verification.Symbolic.
-            { value = Var "x"; inputs = [ ("x", source) ]; definitions = [] }
+        let module R = Verification.Refinement in
+        let facts =
+          Frontend_test_support.get_ok (R.input_assumptions [] ("x", source))
+        in
+        R.check_expression target site.source.loc facts (Var "x")
     | _ -> assert_failure "expected source and target refinements"
   in
   let accepts declarations =
@@ -325,6 +318,7 @@ let suite =
          "translate typed predicates" >:: test_predicates;
          "reject unsupported operations" >:: test_unsupported;
          "record verification control flow" >:: test_structure;
+         "track mutable value versions" >:: test_versions;
          "track typed arithmetic through immutable locals" >:: test_symbolic;
          "prove arithmetic against inherited refinements"
          >:: test_arithmetic_proofs;

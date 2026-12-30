@@ -165,15 +165,12 @@ type annotation = id * exp list option
 type refinement = { alias : id; binder : id; predicate : exp Ast.node }
 type refined_type = { name : id; base : int_ty; predicates : refinement list }
 
-(* Each check shares the persistent local scope from its initializer.
-   Only immutable integer bindings expose a definition to verification. *)
+(* Binding identities survive writes and distinguish shadowed locals. *)
 type local = {
   uid : int;
   name : id;
   binding : ty * bool;
-  integer : Z.t option;
   refined : refined_type option;
-  definition : exp Ast.node option;
 }
 
 type scoped_expression = { source : exp Ast.node; scope : (id * local) list }

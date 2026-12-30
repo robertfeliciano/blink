@@ -65,6 +65,11 @@ let input_assumptions acc (id, (ty : T.refined_type)) =
     ty.predicates
 
 let counterexample values =
+  let values =
+    List.map
+      (fun (name, n) -> (List.hd (String.split_on_char '$' name), n))
+      values
+  in
   match values with
   | [] -> ""
   | _ ->
@@ -98,22 +103,6 @@ let check_divisors facts loc =
   in
   check
 
-let assumptions (expr : Symbolic.expression) =
-  let rec inputs acc = function
-    | [] -> Ok acc
-    | input :: rest ->
-        let* acc = input_assumptions acc input in
-        inputs acc rest
-  in
-  let* facts = inputs [] expr.inputs in
-  let rec define acc = function
-    | [] -> Ok acc
-    | (id, rhs) :: rest ->
-        let* () = check_divisors acc rhs.Ast.loc rhs.elt in
-        define (Eq (Var id, rhs.elt) :: acc) rest
-  in
-  define facts expr.definitions
-
 let explain value target values =
   match value with
   | Int n ->
@@ -123,55 +112,24 @@ let explain value target values =
       Printf.sprintf "Expression does not satisfy refinement '%s'.%s" target
         (counterexample values)
 
-let check_expression (target : T.refined_type) (site : T.scoped_expression) expr
-    =
-  let* facts = assumptions expr in
-  let* () = check_divisors facts site.source.loc expr.value in
+let check_expression (target : T.refined_type) loc facts value =
   let rec verify = function
     | [] -> Ok ()
     | r :: rest -> (
-        match with_assumptions expr.value facts r with
+        match with_assumptions value facts r with
         | Error message -> failure r.T.predicate.loc message
         | Ok goal -> (
             match Z3_solver.prove goal with
             | Verified -> verify rest
             | Unknown reason ->
-                failure site.source.loc
+                failure loc
                   (Printf.sprintf "Could not verify refinement '%s': %s" r.alias
                      reason)
             | Counterexample values ->
-                failure site.source.loc
+                failure loc
                   (Printf.sprintf "%s\nFailed predicate of '%s' at %s."
-                     (explain expr.value target.name values)
+                     (explain value target.name values)
                      r.alias
                      (Ast.Range.string_of_range r.predicate.loc))))
   in
   verify target.predicates
-
-let check target (site : T.scoped_expression) =
-  match Symbolic.translate site with
-  | Ok expr -> check_expression target site expr
-  | Error message -> failure site.source.loc message
-
-let rec check_block = function
-  | [] -> Ok ()
-  | step :: rest ->
-      let* () =
-        match step with
-        | T.Bind ({ refined = Some target; _ }, site) -> check target site
-        | Branch (_, yes, no) ->
-            let* () = check_block yes in
-            check_block no
-        | Loop (_, body) -> check_block body
-        | Bind _ | Write _ | Exit _ -> Ok ()
-      in
-      check_block rest
-
-let check_program ((program : T.program), bodies) =
-  let rec loop = function
-    | [] -> Ok program
-    | body :: rest ->
-        let* () = check_block body.T.steps in
-        loop rest
-  in
-  loop bodies
