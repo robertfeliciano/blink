@@ -15,6 +15,8 @@ let binary op x y =
   | T.Add -> Add (x, y)
   | Sub -> Sub (x, y)
   | Mul -> Mul (x, y)
+  | Div -> Div (x, y)
+  | Mod -> Rem (x, y)
   | _ -> raise (Unsupported "Unsupported integer expression in refinement.")
 
 (* Lookup also yields the scope in which the initializer was typed. In
@@ -51,6 +53,9 @@ let translate (site : T.refinement_check) =
           match U.integer_constant ~lookup cast with
           | Some n -> (Int n, dest)
           | None -> unsupported ())
+    | Uop (Neg, x, TInt (TSigned _ as base)) ->
+        let value, _ = term scope x in
+        (Neg value, base)
     | Bop (op, a, b, TInt base) ->
         let x, _ = term scope a in
         let y, _ = term scope b in

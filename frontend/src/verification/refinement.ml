@@ -14,12 +14,7 @@ let translate binder (r : T.refinement) =
   let rec term = function
     | T.Id (name, TInt _) when name = r.binder -> binder
     | Cast (expr, TInt _) -> term expr
-    | Bop (Mod, lhs, rhs, _) -> (
-        match term rhs with
-        | Int n when Z.sign n > 0 -> Rem (term lhs, Int n)
-        | _ ->
-            raise
-              (Unsupported "Remainder requires a positive constant divisor."))
+    | Uop (Neg, x, TInt (TSigned _)) -> Neg (term x)
     | Bop (op, a, b, TInt _) -> Symbolic.binary op (term a) (term b)
     | expr -> (
         match Typing.Type_util.integer_literal_value expr with
@@ -69,6 +64,30 @@ let input_assumptions acc (id, (ty : T.refined_type)) =
     (Ge (binder, Int lower) :: Ge (Int upper, binder) :: acc)
     ty.predicates
 
+(* Check divisors before assuming the equation for a local. Otherwise
+   assuming a defined quotient would silently exclude the zero case. *)
+let check_divisors facts loc =
+  let rec check = function
+    | Int _ | Var _ -> Ok ()
+    | Neg x -> check x
+    | Add (x, y) | Sub (x, y) | Mul (x, y) ->
+        let* () = check x in
+        check y
+    | Div (x, y) | Rem (x, y) -> (
+        let* () = check x in
+        let* () = check y in
+        match y with
+        | Int n when not (Z.equal n Z.zero) -> Ok ()
+        | _ -> (
+            let goal = Not (Eq (y, Int Z.zero)) in
+            match Z3_solver.prove { assumptions = facts; goal } with
+            | Verified -> Ok ()
+            | Counterexample _ -> failure loc "Divisor may be zero."
+            | Unknown reason ->
+                failure loc ("Could not verify nonzero divisor: " ^ reason)))
+  in
+  check
+
 let assumptions (expr : Symbolic.expression) =
   let rec inputs acc = function
     | [] -> Ok acc
@@ -77,8 +96,13 @@ let assumptions (expr : Symbolic.expression) =
         inputs acc rest
   in
   let* facts = inputs [] expr.inputs in
-  let define acc (id, rhs) = Eq (Var id, rhs.Ast.elt) :: acc in
-  Ok (List.fold_left define facts expr.definitions)
+  let rec define acc = function
+    | [] -> Ok acc
+    | (id, rhs) :: rest ->
+        let* () = check_divisors acc rhs.Ast.loc rhs.elt in
+        define (Eq (Var id, rhs.elt) :: acc) rest
+  in
+  define facts expr.definitions
 
 let explain (expr : Symbolic.expression) target values =
   match expr.value with
@@ -103,6 +127,7 @@ let check (site : T.refinement_check) =
     | Error message -> failure site.source.loc message
   in
   let* facts = assumptions expr in
+  let* () = check_divisors facts site.source.loc expr.value in
   let rec verify = function
     | [] -> Ok ()
     | r :: rest -> (

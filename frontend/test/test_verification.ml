@@ -71,7 +71,12 @@ let test_predicates _ =
   check "v > 0 xor v == 2" 2 false;
   check "v % 2 == 0" 42 true;
   check "v % 2 == -1" (-3) true;
-  check "v % 2 == 1" (-3) false
+  check "v % 2 == 1" (-3) false;
+  check "v % v == 0" (-3) true;
+  check "v % v == 0" 0 false;
+  check "v % 0 == 0" 1 false;
+  check "-v / 3 == -2" 7 true;
+  check "v / -3 == 2" (-7) true
 
 let test_unsupported _ =
   List.iter
@@ -79,7 +84,7 @@ let test_unsupported _ =
       assert_bool source
         (Result.is_error
            (Verification.Refinement.obligation (refinement source) Z.one)))
-    [ "v % 0 == 0"; "v % v == 0"; "(v & 1) == 0"; "v > 1.5" ]
+    [ "(v & 1) == 0"; "v > 1.5" ]
 
 let type_program source =
   Frontend_test_support.parse_exn source
@@ -161,6 +166,22 @@ let test_arithmetic_proofs _ =
     [ "compile-time integer" ];
   rejects "let c = 1; const d: Natural = a + c;" [ "compile-time integer" ]
 
+let test_division _ =
+  accepts "const d: Positive = a + 1; const q: Natural = b / d;";
+  accepts "const d = a + 1; const r: Zero = d % d;";
+  accepts "const d: Positive = a + 1; const q: Positive = d / d;";
+  accepts "const q = -a / -3; const r: Natural = q;";
+  accepts "const x = -7; const q: Zero = x / 3 + 2;";
+  accepts "const x = -7; const r: Zero = x % -3 + 1;";
+  accepts "const unused = b / a; const ok: Natural = a + b;";
+  rejects "const q: Natural = b / a;" [ "Divisor may be zero" ];
+  rejects "const r: Natural = b % a;" [ "Divisor may be zero" ];
+  rejects "const q = b / (a - a); const d: Zero = q - q;"
+    [ "Divisor may be zero" ];
+  rejects "const q: Natural = a / (1 / (b + 1));" [ "Divisor may be zero" ];
+  rejects "const q: Natural = -a;" [ "Expression"; "Natural" ];
+  rejects "const q: Positive = a / 2;" [ "Expression"; "Positive" ]
+
 let test_subtyping _ =
   let copy declarations =
     verify
@@ -223,6 +244,7 @@ let suite =
          "track typed arithmetic through immutable locals" >:: test_symbolic;
          "prove arithmetic against inherited refinements"
          >:: test_arithmetic_proofs;
+         "verify signed division, remainder and negation" >:: test_division;
          "prove subtyping from source predicates and integer bounds"
          >:: test_subtyping;
        ]
