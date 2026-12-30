@@ -2,8 +2,12 @@
 type term =
   | Int of Z.t
   | Var of string
+  | Add of term * term
   | Sub of term * term
-  | Rem of term * Z.t
+  | Mul of term * term
+  | Neg of term
+  | Div of term * term
+  | Rem of term * term
 
 type predicate =
   | Bool of bool

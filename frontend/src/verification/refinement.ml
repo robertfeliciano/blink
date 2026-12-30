@@ -16,7 +16,7 @@ let translate binder (r : T.refinement) =
     | Cast (expr, TInt _) -> term expr
     | Bop (Mod, lhs, rhs, _) -> (
         match term rhs with
-        | Int n when Z.sign n > 0 -> Rem (term lhs, n)
+        | Int n when Z.sign n > 0 -> Rem (term lhs, Int n)
         | _ ->
             raise
               (Unsupported "Remainder requires a positive constant divisor."))

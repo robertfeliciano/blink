@@ -15,6 +15,30 @@ let test_difference _ =
   | Verified -> assert_failure "the second proof inherited an assumption"
   | Unknown message -> assert_failure message
 
+let test_arithmetic _ =
+  let int n = Int (Z.of_int n) in
+  let check x y q r =
+    let assumptions = [ Eq (a, int x); Eq (b, int y) ] in
+    let goal =
+      And
+        ( Eq (Div (a, b), int q),
+          And
+            (Eq (Rem (a, b), int r), Eq (Add (Mul (b, int q), Neg a), int (-r)))
+        )
+    in
+    assert_equal Verified (prove { assumptions; goal })
+  in
+  check 7 3 2 1;
+  check (-7) 3 (-2) (-1);
+  check 7 (-3) (-2) 1;
+  check (-7) (-3) 2 (-1);
+  List.iter
+    (fun expr ->
+      match prove { assumptions = []; goal = Eq (expr, expr) } with
+      | Counterexample values -> assert_equal Z.zero (List.assoc "b" values)
+      | _ -> assert_failure "possible zero divisor went unchecked")
+    [ Div (a, b); Rem (a, b) ]
+
 let test_integer_precision _ =
   let lower = Z.neg (Z.shift_left Z.one 100) in
   let assumptions = [ Ge (a, Int lower) ] in
@@ -117,6 +141,7 @@ let suite =
   "Verification"
   >::: [
          "difference with and without a premise" >:: test_difference;
+         "signed arithmetic and possible zero divisors" >:: test_arithmetic;
          "exact negative counterexample" >:: test_integer_precision;
          "translate typed predicates" >:: test_predicates;
          "reject unsupported operations" >:: test_unsupported;
