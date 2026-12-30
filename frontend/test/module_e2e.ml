@@ -627,14 +627,9 @@ fun main() {
            "a weaker intermediate annotation replaces the earlier refinement"
            [
              ( "main.bl",
-               {|type Positive = { p: i32 | p > 0 };
-type Natural = { n: i32 | n >= 0 };
-fun main() {
-  const p: Positive = 42;
-  const n: Natural = p;
-  const q: Positive = n;
-}|}
-             );
+               Core.In_channel.read_all
+                 (executable_path
+                    "../../../../examples/verification/invalid_subtype.bl") );
            ]
            "Counterexample: 0";
          local_copy "an iterator hides the outer refinement"

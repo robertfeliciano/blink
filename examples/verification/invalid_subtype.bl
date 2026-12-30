@@ -1,0 +1,10 @@
+// This example intentionally fails verification.
+type Positive = { p: i32 | p > 0 };
+type Natural = { n: i32 | n >= 0 };
+
+fun main() => i32 {
+    const p: Positive = 42;
+    const n: Natural = p;   // Every Positive is a Natural.
+    const q: Positive = n;  // Natural permits zero. Replace n with p to pass.
+    return q;
+}

@@ -42,6 +42,14 @@ echo $?
 
 The character example prints `BLINK!` followed by a newline.
 
+The [refinement subtyping example](verification/invalid_subtype.bl) intentionally
+fails verification with exit code `1`. Blink reports `0` as a counterexample
+because `Natural` includes zero and `Positive` excludes it.
+
+```sh
+./blink -check-only examples/verification/invalid_subtype.bl
+```
+
 The module example also needs the standard library root:
 
 ```sh
