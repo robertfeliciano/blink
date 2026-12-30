@@ -62,6 +62,30 @@ fun main() => i32 {
 }|}
              );
            ];
+         ( "refinement resolves its base and keeps the binder local" >:: fun _ ->
+           let (Prog (_, declarations)) =
+             resolved
+               [
+                 ([ "helper" ], "export type Number = i32;");
+                 ( [ "main" ],
+                   "import helper; const x = 1; type Positive = { x: \
+                    helper.Number | x > 0 };" );
+               ]
+           in
+           match List.map (fun d -> d.elt.declaration) declarations with
+           | [ TypeAlias number; Global _; TypeAlias positive ] -> (
+               (match positive.elt.target.elt with
+               | TRef (RClass name) ->
+                   assert_equal number.elt.aname.elt (show_qualified_name name)
+               | _ -> assert_failure "expected a resolved base name");
+               let { binder; predicate } =
+                 (Option.get positive.elt.refinement).elt
+               in
+               assert_equal "x" binder.elt;
+               match predicate.elt with
+               | Bop (Gt, x, _) -> assert_equal (Id "x") x.elt
+               | _ -> assert_failure "expected the original predicate")
+           | _ -> assert_failure "expected both aliases and the global" );
          rejects "private alias" "is private"
            [
              ([ "helper" ], "type Number = i32;");

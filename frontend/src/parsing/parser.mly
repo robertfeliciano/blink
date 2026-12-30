@@ -4,6 +4,30 @@ open Ast
 let loc (startpos:Lexing.position) (endpos:Lexing.position) (elt:'a) : 'a node =
   { elt ; loc = Range.mk_lex_range startpos endpos }
 
+(* A named refinement is closed over its binder. Check both operands even
+   after finding the binder, so a later typo cannot pass unnoticed. *)
+let refinement binder predicate =
+  let rec check expr =
+    match expr.elt with
+    | Id name ->
+        if name <> binder.elt then
+          raise (InvalidRefinement (expr.loc,
+            Printf.sprintf "Expected refinement variable '%s', found '%s'." binder.elt name));
+        true
+    | Bool _ | Int _ | Float _ | Char _ -> false
+    | Uop (_, operand) -> check operand
+    | Bop (_, left, right) ->
+        let left_uses_binder = check left in
+        check right || left_uses_binder
+    | _ ->
+        raise (InvalidRefinement (expr.loc,
+          "Expected a scalar expression in a refinement predicate."))
+  in
+  if not (check predicate) then
+    raise (InvalidRefinement (predicate.loc,
+      Printf.sprintf "Refinement predicate must use '%s'." binder.elt));
+  { binder; predicate }
+
 %}
 
 /* tokens */
@@ -179,10 +203,17 @@ tdecl:
           { d.elt with export_loc = Some (Range.mk_lex_range $startpos $endpos($1)) } }
 
 alias_decl:
-  | TYPE name=IDENT EQUAL target=ty SEMI
-      { loc $startpos $endpos
-          { aname = loc $startpos(name) $endpos(name) name;
-            target = loc $startpos(target) $endpos(target) target } }
+  | TYPE name=IDENT EQUAL rhs=alias_target SEMI
+      { let target, refinement = rhs in
+        loc $startpos $endpos
+          { aname = loc $startpos(name) $endpos(name) name; target; refinement } }
+
+alias_target:
+  | t=ty { loc $startpos $endpos t, None }
+  | LBRACE name=IDENT COLON t=ty BOR predicate=exp RBRACE
+      { let binder = loc $startpos(name) $endpos(name) name in
+        loc $startpos(t) $endpos(t) t,
+        Some (loc $startpos $endpos (refinement binder predicate)) }
 
 qualified_name:
   | name=IDENT %prec QUALIFIED_NAME_END

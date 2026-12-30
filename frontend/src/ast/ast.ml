@@ -5,6 +5,7 @@ type 'a node = { elt : 'a; loc : Range.t }
 exception ParserError of Lexing.position * string
 exception InvalidObjectType of Range.t
 exception Unknown_enable_target of string node
+exception InvalidRefinement of Range.t * string
 
 let show_node show_elt { elt; loc } =
   Printf.sprintf "{ elt = %s; loc = %s }" (show_elt elt)
@@ -260,7 +261,13 @@ type import_selection =
 
 type import = { path : qualified_name node; selection : import_selection }
 type directive = Import of import | Enable_cuda
-type alias_decl = { aname : id node; target : ty node }
+type refinement = { binder : id node; predicate : exp node }
+
+type alias_decl = {
+  aname : id node;
+  target : ty node;
+  refinement : refinement node option;
+}
 
 type top_level_decl =
   | Function of fdecl node
@@ -903,9 +910,15 @@ let show_top_level { elt = { declaration; export_loc }; _ } =
     | Class cn -> show_cdecl ~lvl:1 cn
     | Prototype pn -> show_proto ~lvl:1 pn
     | TypeAlias alias ->
-        "type " ^ alias.elt.aname.elt ^ " = "
-        ^ show_ty alias.elt.target.elt
-        ^ ";"
+        let target = show_ty alias.elt.target.elt in
+        let rhs =
+          match alias.elt.refinement with
+          | None -> target
+          | Some { elt = { binder; predicate }; _ } ->
+              Printf.sprintf "{ %s: %s | %s }" binder.elt target
+                (show_node show_exp predicate)
+        in
+        "type " ^ alias.elt.aname.elt ^ " = " ^ rhs ^ ";"
     | Interface value ->
         "interface " ^ value.elt.iname
         ^ show_type_params value.elt.iparams

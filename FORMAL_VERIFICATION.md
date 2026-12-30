@@ -5,6 +5,27 @@ The first release targets partial correctness for scalar host functions.
 If a function's preconditions hold and it returns normally, its postconditions
 must hold. Termination proofs come later.
 
+## Current parser support
+
+Blink parses named refinements and displays them with `-print-ast`.
+Type checking stops at a refinement declaration until verification is available.
+
+```blink
+type Natural = { v: i64 | v >= 0 };
+type Positive = { n: Natural | n > 0 };
+type Even = { x: i64 | x % 2 == 0 };
+type SmallEven = { x: i64 | x % 2 == 0 and x <= 100 };
+```
+
+The name before `:` binds the value within the predicate. The predicate must
+use that name at least once and cannot refer to other variables. For example,
+`{ n: i64 | v > 0 }` fails at `v`. Predicates currently support scalar literals,
+the bound name, parentheses, and Blink's unary and binary operators.
+
+The parser preserves a named base such as `Natural`. A later verification pass
+will combine its predicate with the new constraint, so `Positive` above will
+mean `{ n: i64 | n >= 0 and n > 0 }`.
+
 ## Reading order
 
 1. [Hoare Logic I](https://softwarefoundations.cis.upenn.edu/plf-current/Hoare.html)

@@ -20,6 +20,7 @@ let test_parser _ =
         [ { elt = { declaration = TypeAlias alias; export_loc = Some _ }; _ } ]
       ) ->
       assert_equal "Callback" alias.elt.aname.elt;
+      assert_equal None alias.elt.refinement;
       assert_equal ("aliases.bl", (1, 13), (1, 21)) alias.elt.aname.loc;
       assert_equal ("aliases.bl", (1, 24), (1, 36)) alias.elt.target.loc;
       assert_equal
@@ -30,6 +31,74 @@ let test_parser _ =
         (Core.String.is_prefix (show_prog program)
            ~prefix:"Program{\nexport type Callback = ")
   | _ -> assert_failure "alias declaration or export metadata was lost"
+
+let test_refinement _ =
+  let program = parse "export type Natural = { value: i32 | value >= 0 };" in
+  match program with
+  | Prog
+      ( [],
+        [ { elt = { declaration = TypeAlias alias; export_loc = Some _ }; _ } ]
+      ) ->
+      assert_equal "Natural" alias.elt.aname.elt;
+      assert_equal (TInt (TSigned Ti32)) alias.elt.target.elt;
+      assert_equal (filename, (1, 32), (1, 35)) alias.elt.target.loc;
+      let refinement = Option.get alias.elt.refinement in
+      let { binder; predicate } = refinement.elt in
+      assert_equal (filename, (1, 23), (1, 50)) refinement.loc;
+      assert_equal "value" binder.elt;
+      assert_equal (filename, (1, 25), (1, 30)) binder.loc;
+      assert_equal (filename, (1, 38), (1, 48)) predicate.loc;
+      Test_support.assert_diagnostic
+        [
+          "export type Natural = { value: ";
+          show_binop Gte;
+          "Id(value)";
+          "Int(0)";
+        ]
+        (show_prog program)
+  | _ -> assert_failure "expected an exported refinement"
+
+let test_refinement_predicates _ =
+  ignore (parse "type Masked = { n: i32 | not ((n | 1) == 3) };");
+  let program =
+    parse
+      {|type Natural = { v: i64 | v >= 0 };
+type Positive = { n: Natural | 0 < n };
+type Even = { x: i64 | x >= 0 and x % 2 == 0 };|}
+  in
+  let (Prog (_, declarations)) = program in
+  match List.map (fun d -> d.elt.declaration) declarations with
+  | [ TypeAlias _; TypeAlias positive; TypeAlias even ] -> (
+      (match positive.elt.target.elt with
+      | TRef (RClass name) -> assert_equal "Natural" (show_qualified_name name)
+      | _ -> assert_failure "expected a named base type");
+      let refinement = Option.get even.elt.refinement in
+      match refinement.elt.predicate.elt with
+      | Bop
+          ( And,
+            { elt = Bop (Gte, _, _); _ },
+            { elt = Bop (Eqeq, { elt = Bop (Mod, _, _); _ }, _); _ } ) ->
+          ()
+      | _ -> assert_failure "wrong predicate precedence")
+  | _ -> assert_failure "expected three refinement declarations"
+
+let test_refinement_errors _ =
+  List.iter assert_parse_error
+    [
+      "type Bad = { v: i32 | w >= 0 };";
+      "type Bad = { v: i32 | true };";
+      "type Bad = { v: i32 | check(v) };";
+      "type Bad = { v: i32 v >= 0 };";
+      "type Bad = { v: i32 | };";
+      "type Bad = { v: i32 | v >= 0 }";
+    ];
+  let source = "type Bad = { x: i32 | x > 0 and y < 8 };" in
+  match Parsing.Parse.parse_prog_diagnostic (Lexing.from_string source) with
+  | Error diagnostic ->
+      assert_equal ("", (1, 33), (1, 34)) diagnostic.loc;
+      assert_equal "Parser Error: Expected refinement variable 'x', found 'y'."
+        diagnostic.message
+  | Ok _ -> assert_failure "unexpected variable in the second comparison"
 
 let test_parser_boundaries _ =
   List.iter assert_parse_error
@@ -122,6 +191,11 @@ let suite =
   "Type aliases"
   >::: [
          "parser and ranges" >:: test_parser;
+         "refinement syntax and ranges" >:: test_refinement;
+         "refinement bases and precedence" >:: test_refinement_predicates;
+         "refinement diagnostics" >:: test_refinement_errors;
+         rejects "unchecked refinements cannot be erased" "Refinement types"
+           "type Natural = { v: i32 | v >= 0 };";
          "parser boundaries" >:: test_parser_boundaries;
          "typed and lowered transparency" >:: test_transparency;
          "nominal generics and interface bounds"

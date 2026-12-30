@@ -9,6 +9,12 @@ let expand (Prog (directives, declarations)) =
     (fun item ->
       match item.elt.declaration with
       | TypeAlias alias ->
+          (* Transparent expansion would silently erase the predicate. *)
+          Option.iter
+            (fun refinement ->
+              type_error refinement
+                "Refinement types are not yet supported by the type checker.")
+            alias.elt.refinement;
           let name = alias.elt.aname in
           if Hashtbl.mem aliases name.elt then
             type_error name ("Duplicate type alias " ^ name.elt ^ ".");

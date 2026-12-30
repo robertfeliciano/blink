@@ -127,6 +127,11 @@ aliases `u8`, so characters use ordinary integer promotion. The desugared
 `Char of char` constructor is appended to the expression variants and crosses
 the bridge as an immediate byte code, lowered through the existing `u8` path.
 
+Named refinements such as `type Natural = { v: i32 | v >= 0 };` store the
+base in the alias target and the located binder and predicate in the optional
+`refinement` field. The parser checks binder use. Alias expansion rejects
+refinements until verification is available. See `FORMAL_VERIFICATION.md`.
+
 When adding syntax, update the lexer, parser, AST, and parser tests together.
 Preserve source ranges on newly constructed parser nodes.
 Check operator precedence explicitly for new unary or binary operators.

@@ -424,6 +424,7 @@ let resolve graph : (program, diagnostic) result =
                     value with
                     elt =
                       {
+                        value.elt with
                         aname = { value.elt.aname with elt = identity };
                         target =
                           {
