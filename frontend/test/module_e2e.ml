@@ -564,6 +564,25 @@ fun main() => i32 {
         value );
   ]
 
+let arithmetic ~refined =
+  let input, output =
+    if refined then ("Small", "Natural") else ("i32", "i32")
+  in
+  [
+    ( "main.bl",
+      Printf.sprintf
+        {|type Natural = { v: i32 | v >= 0 };
+type Small = { v: Natural | v <= 100 };
+fun main() => i32 {
+    const a: %s = 10;
+    const b: %s = 11;
+    const c = a + b;
+    const d: %s = c * 2;
+    return d;
+}|}
+        input input output );
+  ]
+
 let refinement_tests =
   let local_copy name body expected =
     negative ~options:[ "-check-only" ] name
@@ -627,11 +646,68 @@ fun main() {
            "a weaker intermediate annotation replaces the earlier refinement"
            [
              ( "main.bl",
-               Core.In_channel.read_all
-                 (executable_path
-                    "../../../../examples/verification/invalid_subtype.bl") );
+               {|type Positive = { p: i32 | p > 0 };
+type Natural = { n: i32 | n >= 0 };
+fun main() {
+    const p: Positive = 42;
+    const n: Natural = p;
+    const q: Positive = n;
+}|}
+             );
            ]
            "Counterexample: 0";
+         ( "check-only verifies arithmetic without emitting code"
+         >:: fun context ->
+           in_temp_dir ~prefix:"blink-arithmetic" context (fun () ->
+               write_sources (Sys.getcwd ()) (arithmetic ~refined:true);
+               assert_success_silently "verify arithmetic"
+                 (command ~options:[ "-check-only" ] "main.bl");
+               assert_missing_outputs compiler_outputs) );
+         ( "refinement proofs leave arithmetic IR unchanged" >:: fun context ->
+           in_temp_dir ~prefix:"blink-arithmetic" context (fun () ->
+               let compile ~refined =
+                 write_sources (Sys.getcwd ()) (arithmetic ~refined);
+                 assert_success_silently "compile arithmetic"
+                   (command "main.bl");
+                 Core.In_channel.read_all "new_output.ll"
+               in
+               let plain = compile ~refined:false in
+               assert_equal ~msg:"refinements must erase completely" plain
+                 (compile ~refined:true)) );
+         negative ~options:[ "-check-only" ]
+           ~also:
+             [
+               "main.bl:7:";
+               "Counterexample: a = 0, b = 0, c = 0.";
+               "main.bl[2.";
+             ]
+           "a sum can be zero even when both initializers are positive"
+           [
+             ( "main.bl",
+               {|type Small = { v: i32 | v >= 0 and v <= 100 };
+type Positive = { n: i32 | n > 0 };
+fun main() {
+    const a: Small = 10;
+    const b: Small = 20;
+    const c = a + b;
+    const d: Positive = c * 2;
+}|}
+             );
+           ]
+           "Expression does not satisfy refinement 'main.Positive'";
+         negative ~also:[ "main.bl:4:"; "n = 0" ]
+           "ordinary compilation reports a possible zero at the division"
+           [
+             ( "main.bl",
+               {|type Natural = { n: i32 | n >= 0 };
+fun main() {
+    const n: Natural = 2;
+    const q = 42 / n;
+    const x: Natural = q;
+}|}
+             );
+           ]
+           "Divisor may be zero";
          local_copy "an iterator hides the outer refinement"
            "const n: Natural = 42; for n in -1..2 { const x: Natural = n; }"
            "compile-time integer initializer";
@@ -800,6 +876,22 @@ fun main() => i32 { return 0; }|}
                [ ("main.bl", "fun main() => i32 { return 42; }") ]
                "-print-desugared-ast requires code generation";
            ];
+           native "verified arithmetic uses ordinary integers"
+             (arithmetic ~refined:true);
+           native "signed quotient and remainder agree with verification"
+             [
+               ( "main.bl",
+                 {|type Answer = { v: i32 | v == 42 };
+fun main() => i32 {
+    const x = -7;
+    const y = -3;
+    const q = x / y;
+    const r = x % y;
+    const result: Answer = q * 20 - r * 2;
+    return result;
+}|}
+               );
+             ];
            native "verified integer lowers to its base type"
              (refined_local "40 + 2");
            native "prove a subtype through an imported alias and two binders"

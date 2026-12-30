@@ -64,6 +64,15 @@ let input_assumptions acc (id, (ty : T.refined_type)) =
     (Ge (binder, Int lower) :: Ge (Int upper, binder) :: acc)
     ty.predicates
 
+let counterexample values =
+  match values with
+  | [] -> ""
+  | _ ->
+      let assignment (id, n) = id ^ " = " ^ Z.to_string n in
+      " Counterexample: "
+      ^ String.concat ", " (List.map assignment values)
+      ^ "."
+
 (* Check divisors before assuming the equation for a local. Otherwise
    assuming a defined quotient would silently exclude the zero case. *)
 let check_divisors facts loc =
@@ -82,7 +91,8 @@ let check_divisors facts loc =
             let goal = Not (Eq (y, Int Z.zero)) in
             match Z3_solver.prove { assumptions = facts; goal } with
             | Verified -> Ok ()
-            | Counterexample _ -> failure loc "Divisor may be zero."
+            | Counterexample values ->
+                failure loc ("Divisor may be zero." ^ counterexample values)
             | Unknown reason ->
                 failure loc ("Could not verify nonzero divisor: " ^ reason)))
   in
@@ -118,7 +128,9 @@ let explain (expr : Symbolic.expression) target values =
       in
       Printf.sprintf "Refinement '%s' is not a subtype of '%s'.%s" source.name
         target witness
-  | _ -> Printf.sprintf "Expression does not satisfy refinement '%s'." target
+  | _ ->
+      Printf.sprintf "Expression does not satisfy refinement '%s'.%s" target
+        (counterexample values)
 
 let check (site : T.refinement_check) =
   let* expr =

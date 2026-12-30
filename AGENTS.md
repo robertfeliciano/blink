@@ -293,6 +293,10 @@ against all its predicates before ownership, including in `-check-only` mode.
 For copies of refined constants, prove the target predicates using the source
 integer bounds and predicates over one shared variable. Inferred copies keep
 the source refinement. A new refinement annotation replaces that guarantee.
+`symbolic.ml` follows the saved local scope on demand, sharing one symbol
+per refined input and one equation per arithmetic intermediate. Inferred
+arithmetic results keep their base type. Check nonzero divisors before using
+an equation as an assumption. Proofs assume arithmetic stays in range.
 Only ordinary base types reach ownership and lowering. See `FORMAL_VERIFICATION.md`.
 
 ### Ownership
@@ -463,8 +467,8 @@ The native module targets the build host and uses position-independent code.
 - `frontend/test/test_gpu.ml` covers GPU annotations, built-ins, and typing rules.
 - `frontend/test/test_type_aliases.ml` covers alias syntax, source ranges,
   expansion, generic interactions, diagnostics, and transparent lowering.
-- `frontend/test/test_verification.ml` checks Blink's proof obligations and
-  exact integer counterexamples.
+- `frontend/test/test_verification.ml` checks Blink's proof obligations, symbolic
+  arithmetic, refinement subtyping, and integer counterexamples.
 - `frontend/test/test_tuples.ml` covers tuple parsing, typing, destructuring,
   source ranges, diagnostics, inference, and lowering.
 - `frontend/test/test_desugaring.ml` contains lowering unit tests.

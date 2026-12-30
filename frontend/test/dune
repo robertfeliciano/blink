@@ -149,7 +149,6 @@
   fixtures/cuda/shared_state.bl
   ../../examples/cu/block_sync.bl
   ../../examples/cu/vector_add.bl
-  ../../examples/verification/invalid_subtype.bl
   ../../examples/modules/main.bl
   ../../examples/modules/helper.bl
   ../../examples/modules/geometry.bl

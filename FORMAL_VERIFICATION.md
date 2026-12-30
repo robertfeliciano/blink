@@ -22,9 +22,10 @@ fun main() => i32 {
 ```
 
 Initializers may be integer literals, expressions Blink folds to integers,
-or copies of earlier local constants. Blink checks plain integer constants
-by value and refined constants by implication. Mutable bindings, globals, function
-signatures, and nested uses such as arrays of refined elements are unsupported.
+copies of earlier local constants, or arithmetic on those values. Blink checks
+plain integer constants by value and refined constants by implication. Mutable
+bindings, globals, function signatures, and nested uses such as arrays of
+refined elements are unsupported.
 Successful checks leave ordinary integers in the program with no runtime cost.
 
 ## Named refinements
@@ -76,6 +77,41 @@ predicate under the source integer bounds and all inherited source predicates.
 Ordinary integer conversion rules still apply. A cast that can change a source
 value drops the predicates and requires a known converted value for checking.
 
+## Symbolic arithmetic
+
+Verification begins at an explicit refinement annotation. Blink follows
+immutable local definitions needed for that proof. Other arithmetic receives
+the usual type and constant-expression checks.
+
+```blink
+type Natural = { n: i32 | n >= 0 };
+type Small = { v: Natural | v <= 100 };
+
+fun main() => i32 {
+    const a: Small = 10;
+    const b: Small = 20;
+    const c = a + b;
+    const d: Natural = c * 2;
+    return d;
+}
+```
+
+Blink infers `i32` for `c`. The verifier remembers `c = a + b` without
+synthesizing a refinement. Each input has its own symbol with the guarantees
+of `Small`. Since both inputs are nonnegative, `c * 2` satisfies `Natural`.
+A strictly positive result would fail verification. The counterexample
+`a = 0, b = 0, c = 0` shows a possibility allowed by the annotations.
+
+Initializers and predicates support integer `+`, `-`, `*`, `/`, `%`, and
+signed unary negation. Division truncates toward zero. A nonzero remainder
+has the dividend's sign. Divisors must be provably nonzero, including in
+intermediate expressions. Unsupported inputs such as calls or mutable
+variables fail verification when needed by a proof.
+
+**Overflow is outside the proof.** Arithmetic uses mathematical integers
+and assumes each operation stays in range. Existing typing rules for literals
+and constant folding still apply. Verification inserts no runtime checks.
+
 ## Reading order
 
 1. [Hoare Logic I](https://softwarefoundations.cis.upenn.edu/plf-current/Hoare.html)
@@ -104,8 +140,8 @@ The `blink.verification` library uses the [Z3 OCaml bindings](https://opam.ocaml
 `Verification.Z3_solver.prove` checks a `Verification.Logic` obligation and
 returns `Verified`, `Counterexample` with integer assignments, or `Unknown`
 with a reason. The logic uses mathematical integers. `Verification.Refinement`
-translates integer comparisons, Boolean connectives, and remainder with a
-positive constant divisor. Remainder follows the sign of the dividend.
+translates integer comparisons, arithmetic, and Boolean connectives.
+`Verification.Symbolic` tracks inputs and local definitions for each proof.
 The [Z3 OCaml API](https://github.com/Z3Prover/z3/blob/master/src/api/ml/z3.mli)
 lists the types and functions for constructing formulas and reading models.
 
@@ -133,7 +169,7 @@ Only `unsat` proves the goal. For `sat`, report a counterexample. Treat
 | M2 | Named refinement typing and expansion | Preserve inherited predicates and reject non-Boolean constraints. |
 | M3 | Immutable local verification and compiler integration | Accept `const x: Natural = 42;` and reject `-1` with `-check-only`. |
 | M4 | Refinement subtyping | Prove that every positive integer is a natural number. |
-| M5 | Symbolic arithmetic and overflow checking | Reject possible overflow in `x + 1`. |
+| M5 | Refinement-driven symbolic arithmetic | Prove `(a + b) * 2` is a natural number for two `Small` inputs. |
 | M6 | Mutable locals and path-sensitive reasoning | Invalidate stale facts after reassignment. |
 | M7 | Refined parameters and results | Verify arguments and return values. |
 | M8 | Logical composition | Combine compatible predicates with `and`, `or`, `not`, and `xor`. |
@@ -143,8 +179,7 @@ Later work includes anonymous and dependent refinements, loop invariants and
 termination, array bounds, ownership-aware heap reasoning, and inference.
 
 Run verification after typing and generic specialization, before
-ownership inserts cleanup. Preserve source locations for diagnostics. Model
-integers with explicit range checks because Blink emits LLVM no-wrap flags.
+ownership inserts cleanup. Preserve source locations for diagnostics.
 Erase specifications before desugaring so the native bridge and ABI stay unchanged.
 
 ## Future function contract example
@@ -183,6 +218,10 @@ type PositiveXorEven = Positive xor Even;
 ```
 
 ## Future research on integer overflow and wrapping
+
+Step 5.3 is deferred. A future `-check-overflow` flag could request proofs
+that every intermediate result fits its machine integer type. Blink currently
+has no such flag.
 
 Compare how C++ and Rust handle signed and unsigned overflow in addition,
 subtraction, and multiplication. Should Blink require proof that ordinary
