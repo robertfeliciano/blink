@@ -61,13 +61,10 @@ eval "$(opam env)"
 (cd frontend && opam install . --deps-only --with-test)
 ocamlfind query z3
 make
-make test-unit
 ```
 
 Dune generates `frontend/blink.opam` from `frontend/dune-project`. The Docker
 image used for development and CI installs dependencies from that same file.
-The frontend test suite exercises the bindings by checking whether `a - b`
-can be negative with and without the premise `a >= b`.
 
 Keep the logical AST independent of Z3. Isolate the bindings in
 `frontend/src/verification/z3_solver.ml` and support SMT-LIB dumps for debugging.

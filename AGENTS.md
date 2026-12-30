@@ -454,8 +454,6 @@ The native module targets the build host and uses position-independent code.
 - `frontend/test/test_gpu.ml` covers GPU annotations, built-ins, and typing rules.
 - `frontend/test/test_type_aliases.ml` covers alias syntax, source ranges,
   expansion, generic interactions, diagnostics, and transparent lowering.
-- `frontend/test/test_verification.ml` checks the Z3 OCaml bindings and
-  counterexample generation over integers.
 - `frontend/test/test_tuples.ml` covers tuple parsing, typing, destructuring,
   source ranges, diagnostics, inference, and lowering.
 - `frontend/test/test_desugaring.ml` contains lowering unit tests.

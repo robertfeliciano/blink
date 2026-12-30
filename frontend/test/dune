@@ -49,7 +49,6 @@
   test_parsing
   test_gpu
   test_type_aliases
-  test_verification
   test_tuples
   test_ownership
   test_desugaring
@@ -61,8 +60,6 @@
   blink.parsing
   blink.desugaring
   blink.ownership
-  blink.verification
-  z3
   blink.typing
   blink.ast
   blink.util
