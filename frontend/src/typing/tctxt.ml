@@ -2,7 +2,13 @@ open Typed_ast
 module Printer = Pprint_typed_ast
 
 type ctxt = (id * (ty * bool)) list (* id -> type and is_const *)
-type local = { binding : ty * bool; integer : Z.t option }
+
+type local = {
+  binding : ty * bool;
+  integer : Z.t option;
+  refined : refined_type option;
+}
+
 type method_header = id * ret_ty * (ty * id) list
 
 type class_ctxt =
@@ -77,14 +83,17 @@ let show_tctxt tc =
 
 (* locals ------------------------------------------------------------------- *)
 (* Keep the known value on the binding so shadowing also hides its value. *)
-let add_local ?integer (c : t) id binding =
-  { c with locals = (id, { binding; integer }) :: c.locals }
+let add_local ?integer ?refined (c : t) id binding =
+  { c with locals = (id, { binding; integer; refined }) :: c.locals }
 
 let lookup_local_option id c =
   Option.map (fun local -> local.binding) (List.assoc_opt id c.locals)
 
 let lookup_integer c id =
   Option.bind (List.assoc_opt id c.locals) (fun local -> local.integer)
+
+let lookup_refined c id =
+  Option.bind (List.assoc_opt id c.locals) (fun local -> local.refined)
 
 (* globals ------------------------------------------------------------------ *)
 let add_global (c : t) (id : id) (bnd : ty * bool) : t =

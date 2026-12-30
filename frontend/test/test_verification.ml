@@ -57,6 +57,62 @@ let test_unsupported _ =
            (Verification.Refinement.obligation (refinement source) Z.one)))
     [ "v % 0 == 0"; "v % v == 0"; "v + 1 > 0"; "v > 1.5" ]
 
+let verify source =
+  Frontend_test_support.parse_exn source
+  |> Typing.Type.type_prog |> Frontend_test_support.get_ok
+  |> Verification.Refinement.check_program
+
+let test_subtyping _ =
+  let copy declarations =
+    verify
+      (declarations
+     ^ {|
+fun main() {
+    const original: Source = 42;
+    const copy = original;
+    const result: Target = copy;
+}|}
+      )
+  in
+  let accepts declarations =
+    ignore (Frontend_test_support.get_ok (copy declarations))
+  in
+  let rejects declarations expected =
+    match copy declarations with
+    | Ok _ -> assert_failure "expected a counterexample"
+    | Error error ->
+        Test_support.assert_diagnostic
+          ("is not a subtype" :: expected)
+          (Core.Error.to_string_hum error)
+  in
+  accepts
+    {|type Source = { p: i32 | p > 0 };
+            type Target = { n: i32 | n >= 0 };|};
+  rejects
+    {|type Source = { n: i32 | n >= 0 };
+            type Target = { p: i32 | p > 0 };|}
+    [ "Counterexample: 0." ];
+  accepts
+    {|type Natural = { x: i32 | x >= 0 };
+            type Small = { y: Natural | y <= 100 };
+            type Source = Small;
+            type Target = { n: i32 | n >= 0 and n < 101 };|};
+  rejects
+    {|type Source = { x: i32 | x <= 100 };
+            type Natural = { n: i32 | n >= 0 };
+            type Target = { p: Natural | p <= 100 };|}
+    [ "Failed predicate of 'Natural'" ];
+  accepts
+    {|type Source = { x: u8 | x % 2 == 0 };
+            type Target = { y: i32 | y >= 0 and y < 256 };|};
+  accepts
+    {|type Source = { x: i8 | x != 0 };
+            type Target = { y: i64 | y >= -128 and y <= 127 };|};
+  rejects
+    {|type Source = { x: i32 | x > 0 };
+            type Target = { y: i32 | y % 2 == 0 };|}
+    [ "Counterexample" ]
+
 let suite =
   "Verification"
   >::: [
@@ -64,4 +120,6 @@ let suite =
          "exact negative counterexample" >:: test_integer_precision;
          "translate typed predicates" >:: test_predicates;
          "reject unsupported operations" >:: test_unsupported;
+         "prove subtyping from source predicates and integer bounds"
+         >:: test_subtyping;
        ]

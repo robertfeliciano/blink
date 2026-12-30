@@ -597,6 +597,49 @@ let refinement_tests =
          local_copy "verify the converted integer value"
            "const seed = 255; const x: Natural = seed as i8;"
            "Value -1 does not satisfy refinement";
+         local_copy "a narrowing cast discards the source predicate"
+           "const seed: Natural = 255; const x: Natural = seed as i8;"
+           "Value -1 does not satisfy refinement";
+         negative ~options:[ "-check-only" ]
+           ~also:
+             [
+               "main.bl:5:23";
+               "model.Natural";
+               "main.Positive";
+               "Counterexample: 0";
+               "main.bl[2.";
+             ]
+           "a refined copy needs implication even when its initializer is \
+            positive"
+           [
+             ("model.bl", "export type Natural = { n: i32 | n >= 0 };");
+             ( "main.bl",
+               {|import Natural from model;
+type Positive = { x: i32 | x > 0 };
+fun main() {
+  const n: Natural = 42;
+  const p: Positive = n;
+}|}
+             );
+           ]
+           "is not a subtype";
+         negative
+           "a weaker intermediate annotation replaces the earlier refinement"
+           [
+             ( "main.bl",
+               {|type Positive = { p: i32 | p > 0 };
+type Natural = { n: i32 | n >= 0 };
+fun main() {
+  const p: Positive = 42;
+  const n: Natural = p;
+  const q: Positive = n;
+}|}
+             );
+           ]
+           "Counterexample: 0";
+         local_copy "an iterator hides the outer refinement"
+           "const n: Natural = 42; for n in -1..2 { const x: Natural = n; }"
+           "compile-time integer initializer";
          local_copy "mutable locals cannot supply a constant value"
            "let n = 42; n = -1; const x: Natural = n;"
            "compile-time integer initializer";
@@ -764,6 +807,23 @@ fun main() => i32 { return 0; }|}
            ];
            native "verified integer lowers to its base type"
              (refined_local "40 + 2");
+           native "prove a subtype through an imported alias and two binders"
+             [
+               ( "model.bl",
+                 {|type Positive = { p: i32 | p > 0 };
+export type Small = { s: Positive | s <= 100 };|}
+               );
+               ( "main.bl",
+                 {|import model;
+type Count = model.Small;
+type Natural = { n: i32 | n >= 0 };
+fun main() => i32 {
+    const count: Count = 42;
+    const answer: Natural = count;
+    return answer;
+}|}
+               );
+             ];
            native "verify a widened constant in a nested scope"
              [
                ( "main.bl",

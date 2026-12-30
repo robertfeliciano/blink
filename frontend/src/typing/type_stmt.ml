@@ -156,6 +156,17 @@ let rec integer_constant ?(lookup = fun _ -> None) = function
         (integer_constant ~lookup value)
   | value -> integer_literal_value value
 
+(* Preserve the source predicates across a copy only when every possible
+   source value survives each conversion unchanged. *)
+let rec refined_source tc = function
+  | Typed_ast.Id (id, TInt _) -> Tctxt.lookup_refined tc id
+  | Cast (value, TInt dest) ->
+      Option.bind (refined_source tc value) (fun source ->
+          let lo, hi = integer_bounds source.base in
+          if fits_in_int_ty lo dest && fits_in_int_ty hi dest then Some source
+          else None)
+  | _ -> None
+
 let validate_assignment_operator stmt_n op lhs_ty =
   let require_number () =
     if not (is_number lhs_ty) then
@@ -285,14 +296,29 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
           integer_constant ~lookup:(Tctxt.lookup_integer tc) te
         else None
       in
-      Option.iter
-        (fun ((state : Tctxt.refinements), expected_alias, predicates) ->
-          let loc = match init with Some e -> e.loc | None -> stmt_n.loc in
-          let value = { elt = integer; loc } in
-          state.checks <-
-            Typed_ast.{ expected_alias; value; predicates } :: state.checks)
-        refinement;
-      let tc' = Tctxt.add_local ?integer tc i (ty, const) in
+      let refined =
+        match ty with
+        | Typed_ast.TInt base when const -> (
+            let copied = refined_source tc te in
+            match refinement with
+            | None -> copied
+            | Some (state, name, predicates) ->
+                let target = Typed_ast.{ name; base; predicates } in
+                let loc =
+                  match init with Some e -> e.loc | None -> stmt_n.loc
+                in
+                let elt =
+                  match (copied, integer) with
+                  | Some source, _ -> Typed_ast.Refined_value source
+                  | None, Some n -> Integer_value n
+                  | None, None -> Unknown_value
+                in
+                state.checks <-
+                  Typed_ast.{ target; source = { elt; loc } } :: state.checks;
+                Some target)
+        | _ -> None
+      in
+      let tc' = Tctxt.add_local ?integer ?refined tc i (ty, const) in
       let decl = (i, ty, Gpu.Initialized te, const) in
       let stmt =
         if contains_owner ty then Typed_ast.UniqueDecl decl

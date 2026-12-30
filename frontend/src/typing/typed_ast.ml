@@ -163,11 +163,16 @@ type annotation = id * exp list option
 
 (* Each inherited predicate retains its own binder and declaration site. *)
 type refinement = { alias : id; binder : id; predicate : exp Ast.node }
+type refined_type = { name : id; base : int_ty; predicates : refinement list }
+
+type refinement_source =
+  | Integer_value of Z.t
+  | Refined_value of refined_type
+  | Unknown_value
 
 type refinement_check = {
-  expected_alias : id;
-  value : Z.t option Ast.node;
-  predicates : refinement list;
+  target : refined_type;
+  source : refinement_source Ast.node;
 }
 
 (* Preserve specialization diagnostics for checks on the concrete body. *)

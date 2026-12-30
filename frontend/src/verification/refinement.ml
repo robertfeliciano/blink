@@ -3,10 +3,14 @@ module T = Typing.Typed_ast
 
 exception Unsupported of string
 
+let failure loc message =
+  Error
+    (Core.Error.of_string
+       ("Verification " ^ Typing.Type_util.format_error loc message))
+
 (* The parser admits only the binder as a variable, and no explicit casts.
    Integer promotions inserted by typing preserve the mathematical value. *)
-let obligation (r : T.refinement) value =
-  let binder = Var r.binder in
+let translate binder (r : T.refinement) =
   let rec term = function
     | T.Id (name, TInt _) when name = r.binder -> binder
     | Cast (expr, TInt _) -> term expr
@@ -36,50 +40,82 @@ let obligation (r : T.refinement) value =
     | Bop (Neq, a, b, _) -> Not (Eq (term a, term b))
     | _ -> raise (Unsupported "Unsupported Boolean expression in refinement.")
   in
-  try
-    Ok
-      {
-        assumptions = [ Eq (binder, Int value) ];
-        goal = predicate r.predicate.elt;
-      }
-  with Unsupported message -> Error message
+  try Ok (predicate r.predicate.elt) with Unsupported message -> Error message
 
-let failure loc message =
-  Error
-    (Core.Error.of_string
-       ("Verification " ^ Typing.Type_util.format_error loc message))
+let ( let* ) = Result.bind
+
+let with_assumptions binder assumptions r =
+  let* goal = translate binder r in
+  Ok { assumptions; goal }
+
+let obligation (r : T.refinement) value =
+  let binder = Var r.binder in
+  with_assumptions binder [ Eq (binder, Int value) ] r
+
+(* Rebind every predicate in both alias chains to one symbolic integer.
+   A subtype proof must hold for every inhabitant of the source type. *)
+let subtype_assumptions binder (ty : T.refined_type) =
+  let lower, upper = Typing.Type_util.integer_bounds ty.base in
+  let rec collect acc = function
+    | [] -> Ok acc
+    | r :: rest -> (
+        match translate binder r with
+        | Ok fact -> collect (fact :: acc) rest
+        | Error message -> failure r.predicate.loc message)
+  in
+  collect [ Ge (binder, Int lower); Ge (Int upper, binder) ] ty.predicates
 
 let check (site : T.refinement_check) =
-  let rec verify value = function
+  let rec verify make_goal explain = function
     | [] -> Ok ()
-    | (r : T.refinement) :: rest -> (
-        match obligation r value with
-        | Error message -> failure r.predicate.loc message
+    | r :: rest -> (
+        match make_goal r with
+        | Error message -> failure r.T.predicate.loc message
         | Ok goal -> (
             match Z3_solver.prove goal with
-            | Verified -> verify value rest
+            | Verified -> verify make_goal explain rest
             | Unknown reason ->
-                failure site.value.loc
+                failure site.source.loc
                   (Printf.sprintf "Could not verify refinement '%s': %s" r.alias
                      reason)
-            | Counterexample _ ->
-                failure site.value.loc
-                  (Printf.sprintf
-                     "Value %s does not satisfy refinement '%s'.\n\
-                      Failed predicate of '%s' at %s."
-                     (Z.to_string value) site.expected_alias r.alias
+            | Counterexample values ->
+                failure site.source.loc
+                  (Printf.sprintf "%s\nFailed predicate of '%s' at %s."
+                     (explain values) r.alias
                      (Ast.Range.string_of_range r.predicate.loc))))
   in
-  match site.value.elt with
-  | None ->
-      failure site.value.loc
-        "A refined local requires a compile-time integer initializer."
-  | Some value -> verify value site.predicates
+  match site.source.elt with
+  | Unknown_value ->
+      failure site.source.loc
+        "A refined local requires a compile-time integer initializer or a \
+         refined constant."
+  | Integer_value n ->
+      let explain _ =
+        Printf.sprintf "Value %s does not satisfy refinement '%s'."
+          (Z.to_string n) site.target.name
+      in
+      verify (fun r -> obligation r n) explain site.target.predicates
+  | Refined_value source ->
+      let binder = Var "value" in
+      let* assumptions = subtype_assumptions binder source in
+      let explain values =
+        let witness =
+          match values with
+          | [ (_, n) ] -> " Counterexample: " ^ Z.to_string n ^ "."
+          | _ -> ""
+        in
+        Printf.sprintf "Refinement '%s' is not a subtype of '%s'.%s" source.name
+          site.target.name witness
+      in
+      verify
+        (with_assumptions binder assumptions)
+        explain site.target.predicates
 
 let check_program ((program : T.program), checks) =
   let rec loop = function
     | [] -> Ok program
-    | site :: rest -> (
-        match check site with Ok () -> loop rest | Error _ as err -> err)
+    | site :: rest ->
+        let* () = check site in
+        loop rest
   in
   loop checks

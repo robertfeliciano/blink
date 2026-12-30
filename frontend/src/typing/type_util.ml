@@ -458,13 +458,16 @@ and subtype_ret_ty (tc : Tctxt.t) (t1 : Typed_ast.ret_ty)
   | RetVal t1', RetVal t2' -> subtype tc t1' t2'
   | _ -> false
 
-let fits_in_int_ty (n : Z.t) (t : Typed_ast.int_ty) : bool =
-  match t with
+let integer_bounds : Typed_ast.int_ty -> Z.t * Z.t = function
   | TSigned signed_ty ->
       let limit = Z.shift_left Z.one (sint_width signed_ty - 1) in
-      Z.geq n (Z.neg limit) && Z.lt n limit
+      (Z.neg limit, Z.pred limit)
   | TUnsigned unsigned_ty ->
-      Z.sign n >= 0 && Z.numbits n <= uint_width unsigned_ty
+      (Z.zero, Z.pred (Z.shift_left Z.one (uint_width unsigned_ty)))
+
+let fits_in_int_ty n t =
+  let lower, upper = integer_bounds t in
+  Z.leq lower n && Z.leq n upper
 
 let infer_integer_ty (n : Z.t) (e : exp node) : Typed_ast.int_ty =
   let candidates : Typed_ast.int_ty list =

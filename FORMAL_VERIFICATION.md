@@ -22,8 +22,8 @@ fun main() => i32 {
 ```
 
 Initializers may be integer literals, expressions Blink folds to integers,
-or copies of earlier local constants with known integer values. Checks use
-the value after integer conversions. Mutable bindings, globals, function
+or copies of earlier local constants. Blink checks plain integer constants
+by value and refined constants by implication. Mutable bindings, globals, function
 signatures, and nested uses such as arrays of refined elements are unsupported.
 Successful checks leave ordinary integers in the program with no runtime cost.
 
@@ -47,6 +47,34 @@ than the verifier. Unsupported expressions fail verification when used.
 Alias expansion retains every predicate in a chain, including through ordinary
 aliases. Each predicate keeps its own binder, so `Positive` above means
 `{ n: i64 | n >= 0 and n > 0 }`.
+
+## Refinement subtyping
+
+A refined constant can initialize another refined constant when every value
+allowed by the source type satisfies the target type. The two types can be
+declared independently and use different binder names.
+
+```blink
+type Positive = { p: i32 | p > 0 };
+type Natural = { n: i32 | n >= 0 };
+
+fun main() => i32 {
+    const p: Positive = 42;
+    const n: Natural = p;
+    // const q: Positive = n;  // Rejected because Natural permits 0.
+    return n;
+}
+```
+
+The annotation on `n` makes `Natural` its guarantee for subsequent copies.
+The counterexample `0` describes a value allowed by that type, even though
+this particular initializer was `42`. An unannotated `const copy = p;` keeps
+the source refinement.
+
+Blink uses a single symbolic integer for all binders. Z3 checks each target
+predicate under the source integer bounds and all inherited source predicates.
+Ordinary integer conversion rules still apply. A cast that can change a source
+value drops the predicates and requires a known converted value for checking.
 
 ## Reading order
 
