@@ -105,6 +105,35 @@ let split state guard =
   in
   (branch choice, branch (Not choice))
 
+(* Restrict counterexamples to visible bindings at the failing operation.
+   Never force an unrelated initializer just to print its value. A saved copy
+   may be the only remaining name for a previous version. *)
+let display state (site : T.scoped_expression) model =
+  let visible =
+    List.fold_left
+      (fun names (id, (local : T.local)) ->
+        if Facts.mem id names then names else Facts.add id local.uid names)
+      Facts.empty site.scope
+  in
+  let names =
+    Env.fold
+      (fun uid slot names ->
+        if
+          Facts.find_opt slot.local.name visible = Some uid
+          && Lazy.is_val slot.stored
+        then
+          match (Lazy.force slot.stored).term with
+          | Var key when not (Facts.mem key names) ->
+              Facts.add key slot.local.name names
+          | _ -> names
+        else names)
+      state.env Facts.empty
+  in
+  List.filter_map
+    (fun (symbol, n) ->
+      Option.map (fun id -> (id, n)) (Facts.find_opt symbol names))
+    model
+
 let evaluate state (local : T.local) name op (site : T.scoped_expression) =
   let loc = site.source.loc in
   let deps = ref Facts.empty in
@@ -121,7 +150,8 @@ let evaluate state (local : T.local) name op (site : T.scoped_expression) =
     | _ -> None
   in
   let facts = assumptions state !deps in
-  require (R.check_divisors facts loc term);
+  let display = display state site in
+  require (R.check_divisors ~display facts loc term);
   let define extra =
     let symbol = Var name in
     {
@@ -136,7 +166,7 @@ let evaluate state (local : T.local) name op (site : T.scoped_expression) =
   in
   match local.refined with
   | Some target ->
-      require (R.check_expression target loc facts term);
+      require (R.check_expression ~display target loc facts term);
       define (require (R.input_assumptions [] (name, target)))
   | None -> (
       match term with
@@ -190,7 +220,7 @@ let project incoming state =
     env = Env.mapi (fun uid _ -> Env.find uid state.env) incoming.env;
   }
 
-let join incoming left right =
+let join ?(complete = false) incoming left right =
   match (left, right) with
   | None, None -> None
   | None, Some state | Some state, None -> Some (project incoming state)
@@ -203,14 +233,17 @@ let join incoming left right =
       (* Give the joined condition its own name so consecutive branches
          share their prefix instead of expanding all paths. *)
       let path =
-        lazy
-          (let a, b, evidence = Lazy.force paths in
-           let id = fresh incoming "" in
-           let active = flag id in
-           {
-             active;
-             evidence = Facts.add id [ equivalent active (Or (a, b)) ] evidence;
-           })
+        if complete then incoming.path
+        else
+          lazy
+            (let a, b, evidence = Lazy.force paths in
+             let id = fresh incoming "" in
+             let active = flag id in
+             {
+               active;
+               evidence =
+                 Facts.add id [ equivalent active (Or (a, b)) ] evidence;
+             })
       in
       let merge uid original =
         let a = Env.find uid yes.env and b = Env.find uid no.env in
@@ -219,20 +252,30 @@ let join incoming left right =
           let name = fresh incoming original.local.name in
           let stored =
             lazy
-              (let x = Lazy.force a.stored and y = Lazy.force b.stored in
-               let left, right, evidence = Lazy.force paths in
-               let term = Var name in
-               let cases =
-                 [
-                   Implies (left, Eq (term, x.term));
-                   Implies (right, Eq (term, y.term));
-                 ]
-               in
-               let facts =
-                 Facts.add name cases (union evidence (union x.facts y.facts))
-               in
-               let known = if x.known = y.known then x.known else None in
-               { term; known; facts })
+              (* A plain value can be overwritten on every reachable path.
+               If forcing it fails, discard its arm only after proving
+               that arm unreachable. Reachable reads keep the original
+               obligation, including the original check for division. *)
+              (try
+                 let x = Lazy.force a.stored in
+                 let y = Lazy.force b.stored in
+                 let left, right, evidence = Lazy.force paths in
+                 let term = Var name in
+                 let cases =
+                   [
+                     Implies (left, Eq (term, x.term));
+                     Implies (right, Eq (term, y.term));
+                   ]
+                 in
+                 let facts =
+                   Facts.add name cases (union evidence (union x.facts y.facts))
+                 in
+                 let known = if x.known = y.known then x.known else None in
+                 { term; known; facts }
+               with Unproved _ as error ->
+                 if unreachable yes then Lazy.force b.stored
+                 else if unreachable no then Lazy.force a.stored
+                 else raise error)
           in
           { original with stored }
       in
@@ -252,7 +295,14 @@ let rec block breaks state = function
             let left, right = split state (Some guard) in
             let a = block breaks left yes in
             let b = block breaks right no in
-            join state a b
+            (* With two intact fallthrough paths the incoming condition
+               still holds. Only reads of merged values need the decision. *)
+            let complete =
+              match (a, b) with
+              | Some a, Some b -> a.path == left.path && b.path == right.path
+              | _ -> false
+            in
+            join ~complete state a b
         | Loop (kind, body) -> loop state kind body
         | Exit `Break ->
             breaks := state :: !breaks;

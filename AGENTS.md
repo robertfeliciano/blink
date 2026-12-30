@@ -41,7 +41,7 @@ The end-to-end flow is:
 3. `frontend/src/parsing/` turns each source file into `Ast.program`;
    `frontend/src/modules/` loads dependencies and resolves export-aware names.
 4. `frontend/src/typing/` validates and annotates the source AST.
-5. `frontend/src/verification/` proves refinement checks for host constants.
+5. `frontend/src/verification/` checks host integer refinements and writes.
 6. `frontend/src/ownership/` checks transfers and plans automatic cleanup.
 7. `frontend/src/desugaring/` lowers high-level constructs.
 8. `Desugared_ast.convert_caml_ast` calls the C++ OCaml FFI entry point.
@@ -287,17 +287,24 @@ meaning: `((i32, i32)) -> i32` takes one tuple argument.
 `logic.ml` defines solver-independent integer terms, predicates and obligations.
 `Z3_solver.prove` checks one obligation in a fresh context and returns a proof
 status or counterexample. `Typing.Type.type_prog` returns the typed program
-and the local refinement checks from the final specialization pass.
-`Verification.Refinement.check_program` verifies each host `const` initializer
-against all its predicates before ownership, including in `-check-only` mode.
-For each verified refined constant, keep its initializer equation alongside
-its integer bounds and inherited predicates. A particular value can satisfy
-a stronger target even when its declared type admits other values.
-`symbolic.ml` follows the saved local scope on demand, sharing one symbol
-and equation per refined constant or arithmetic intermediate. Inferred
-arithmetic results keep their base type. Check nonzero divisors before using
-an equation as an assumption. Proofs assume arithmetic stays in range.
-Only ordinary base types reach ownership and lowering. See `FORMAL_VERIFICATION.md`.
+and structured verification steps for each relevant concrete body. Typing
+allocates stable local identities and retains source scopes and locations.
+It isolates nested lambdas and discards steps from specialization retries.
+
+`Verification.Flow.check_program` runs before ownership in both normal and
+`-check-only` modes. `flow.ml` tracks versioned integer values, branch facts,
+and loop exits. Plain definitions are evaluated on demand in the state where
+they were written. Prove every refined initializer and write before assuming
+its equation and inherited predicates. Branches share one decision across all
+merged values. Loops forget exact values of changed locals at an arbitrary
+iteration and preserve checked refinements. Keep break exits separate from
+failed loop tests.
+
+`symbolic.ml` translates typed arithmetic and predicates. `refinement.ml`
+constructs obligations, checks divisors, and reports failures. Verification
+and desugaring share `Typed_ast.compound_operator` for assignments including
+`%=`. Proofs assume arithmetic stays in range. Only ordinary base types reach
+ownership and lowering. See `FORMAL_VERIFICATION.md`.
 
 ### Ownership
 
@@ -468,7 +475,7 @@ The native module targets the build host and uses position-independent code.
 - `frontend/test/test_type_aliases.ml` covers alias syntax, source ranges,
   expansion, generic interactions, diagnostics, and transparent lowering.
 - `frontend/test/test_verification.ml` checks Blink's proof obligations, symbolic
-  arithmetic, refinement subtyping, and integer counterexamples.
+  arithmetic, refinement subtyping, control flow, writes, and counterexamples.
 - `frontend/test/test_tuples.ml` covers tuple parsing, typing, destructuring,
   source ranges, diagnostics, inference, and lowering.
 - `frontend/test/test_desugaring.ml` contains lowering unit tests.

@@ -62,6 +62,16 @@ a `Positive`. Blink remembers that the value is `42`. The
 ./blink -check-only examples/verification/invalid_subtype.bl
 ```
 
+[Mutable refinements](verification/mutable.bl) checks an early return, saves
+the initial count, and decrements a `Natural` in a loop. It returns `42`.
+The [invalid write](verification/invalid_write.bl) decrements twice under
+one guard. The second write fails with `count = 0` and exit code `1`.
+
+```sh
+./blink -check-only examples/verification/mutable.bl
+./blink -check-only examples/verification/invalid_write.bl
+```
+
 The module example also needs the standard library root:
 
 ```sh

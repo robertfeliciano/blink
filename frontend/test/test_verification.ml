@@ -243,6 +243,10 @@ let test_guards _ =
     "Divisor may be zero"
 
 let test_joins _ =
+  passes "let q = 1 / x; if true { q = 1; } const p: Positive = q;";
+  passes "let q = 1 / x; if x != x {} else { q = 1; } const p: Positive = q;";
+  fails "let q = 1 / x; if y > 0 { q = 1; } const p: Positive = q;"
+    "Divisor may be zero";
   passes "if x < 0 { return; } const n: Natural = x;";
   passes "if x > 0 {} else { return; } const p: Positive = x;";
   passes "if x < 0 { x = 0; } const n: Natural = x;";
@@ -323,6 +327,23 @@ let test_loops _ =
   fails
     "let n: Natural = 5; while n > 0 { while x > 0 { n = 0; break; } n -= 1; }"
     "Natural"
+
+let test_flow_diagnostics _ =
+  let check body expected forbidden =
+    match flow_program body with
+    | Ok _ -> assert_failure "expected an invalid write"
+    | Error error ->
+        Test_support.assert_diagnostic ~forbidden:("$" :: forbidden) expected
+          (Core.Error.to_string_hum error)
+  in
+  check "let n: Natural = 1; n -= 1; n -= 1;"
+    [ "Counterexample: n = 0."; "Failed predicate of 'Natural'" ]
+    [ "n = 1" ];
+  check "let n = 0; const saved = n; n = 1; const p: Positive = saved;"
+    [ "saved = 0" ] [ "n = " ];
+  check "if x > 0 { y = 1; } else { y = 0; } const p: Positive = y;" [ "y = 0" ]
+    [ "y = 1" ];
+  check "let n: Natural = 2; n &= 1;" [ "Unsupported" ] [ "Counterexample" ]
 
 let test_division _ =
   accepts "const d: Positive = a + 1; const q: Natural = b / d;";
@@ -437,6 +458,7 @@ let suite =
          "record verification control flow" >:: test_structure;
          "check each refined write against the previous state"
          >:: test_mutable_refinements;
+         "counterexamples use current source names" >:: test_flow_diagnostics;
          "verify arbitrary loop iterations and exits" >:: test_loops;
          "merge reachable branches and correlated writes" >:: test_joins;
          "scope branch facts to the values tested" >:: test_guards;

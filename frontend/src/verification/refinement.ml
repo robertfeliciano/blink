@@ -42,14 +42,6 @@ let input_assumptions acc (id, (ty : T.refined_type)) =
     ty.predicates
 
 let counterexample values =
-  let values =
-    List.filter_map
-      (fun (name, n) ->
-        match String.split_on_char '$' name with
-        | "" :: _ | [] -> None
-        | id :: _ -> Some (id, n))
-      values
-  in
   match values with
   | [] -> ""
   | _ ->
@@ -60,7 +52,7 @@ let counterexample values =
 
 (* Check divisors before assuming the equation for a local. Otherwise
    assuming a defined quotient would silently exclude the zero case. *)
-let check_divisors facts loc =
+let check_divisors ?(display = Fun.id) facts loc =
   let rec check = function
     | Int _ | Var _ -> Ok ()
     | Neg x -> check x
@@ -77,7 +69,8 @@ let check_divisors facts loc =
             match Z3_solver.prove { assumptions = facts; goal } with
             | Verified -> Ok ()
             | Counterexample values ->
-                failure loc ("Divisor may be zero." ^ counterexample values)
+                failure loc
+                  ("Divisor may be zero." ^ counterexample (display values))
             | Unknown reason ->
                 failure loc ("Could not verify nonzero divisor: " ^ reason)))
   in
@@ -92,7 +85,8 @@ let explain value target values =
       Printf.sprintf "Expression does not satisfy refinement '%s'.%s" target
         (counterexample values)
 
-let check_expression (target : T.refined_type) loc facts value =
+let check_expression ?(display = Fun.id) (target : T.refined_type) loc facts
+    value =
   let rec verify = function
     | [] -> Ok ()
     | r :: rest -> (
@@ -108,7 +102,7 @@ let check_expression (target : T.refined_type) loc facts value =
             | Counterexample values ->
                 failure loc
                   (Printf.sprintf "%s\nFailed predicate of '%s' at %s."
-                     (explain value target.name values)
+                     (explain value target.name (display values))
                      r.alias
                      (Ast.Range.string_of_range r.predicate.loc))))
   in

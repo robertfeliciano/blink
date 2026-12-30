@@ -5,10 +5,10 @@ The first release targets partial correctness for scalar host functions.
 If a function's preconditions hold and it returns normally, its postconditions
 must hold. Termination proofs come later.
 
-## Checking local constants
+## Checking local integers
 
-Both `./blink -check-only main.bl` and normal compilation verify local
-constants in host functions. Save this example as `main.bl`. It passes with
+Both `./blink -check-only main.bl` and normal compilation verify refined
+`const` and `let` bindings in host functions. Save this example as `main.bl`. It passes with
 `42`. Change the initializer to `-1` to see the failing value and the location
 of the predicate. Check-only mode produces no LLVM output.
 
@@ -22,10 +22,10 @@ fun main() => i32 {
 ```
 
 Initializers may be integer literals, expressions Blink folds to integers,
-copies of earlier local constants, or arithmetic on those values. Blink retains
+copies of local integers, or arithmetic on those values. Blink retains
 known initializer values and the predicates of verified annotations.
-Mutable bindings, globals, function signatures, and nested uses such as
-arrays of refined elements are unsupported.
+Refinement annotations on globals, function signatures, fields, and nested
+types such as array elements remain unsupported.
 Successful checks leave ordinary integers in the program with no runtime cost.
 
 ## Named refinements
@@ -82,7 +82,7 @@ value drops the predicates and requires a known converted value for checking.
 ## Symbolic arithmetic
 
 Verification begins at an explicit refinement annotation. Blink follows
-immutable local definitions needed for that proof. Other arithmetic receives
+the local values and conditions needed for that proof. Other arithmetic receives
 the usual type and constant-expression checks.
 
 ```blink
@@ -107,12 +107,89 @@ even though the type `Small` alone permits zero.
 Initializers and predicates support integer `+`, `-`, `*`, `/`, `%`, and
 signed unary negation. Division truncates toward zero. A nonzero remainder
 has the dividend's sign. Divisors must be provably nonzero, including in
-intermediate expressions. Unsupported inputs such as calls or mutable
-variables fail verification when needed by a proof.
+intermediate expressions. A later guard cannot justify an earlier division.
+Unsupported expressions such as calls cannot directly establish a refinement.
+An unsupported write to an ordinary integer discards its previous value.
 
 **Overflow is outside the proof.** Arithmetic uses mathematical integers
 and assumes each operation stays in range. Existing typing rules for literals
 and constant folding still apply. Verification inserts no runtime checks.
+
+## Path-sensitive reasoning and mutable locals
+
+Every write to a refined integer must satisfy all its predicates. The check
+uses the values available immediately before the write. After it succeeds,
+Blink retains the new equation alongside the declared refinement. A copy
+continues to refer to the value it read.
+
+```blink
+type Natural = { n: i32 | n >= 0 };
+type Positive = { p: Natural | p > 0 };
+
+fun example() {
+    let x: Natural = 10;
+    x -= 1;                     // x is 9
+    const saved = x;
+    x = 0;
+    const p: Positive = saved;  // saved is still 9
+    // x -= 1;                  // Fails because x is now 0
+}
+```
+
+Plain assignment and `+=`, `-=`, `*=`, `/=`, and `%=` are supported.
+A declaration without an initializer checks the usual default integer
+value of zero. A later write cannot repair an earlier failed check.
+
+Ordinary integer parameters start with the bounds of their base type.
+Supported comparisons and Boolean combinations narrow possible values on
+each branch. After a return, the verifier uses only paths that continue.
+
+```blink
+fun decrement(n: i32) {
+    if n < 0 { return; }
+    let count: Natural = n;
+    if count > 0 {
+        count -= 1;
+    }
+}
+```
+
+Without the second guard, `n = 0` would be a counterexample. When both
+branches continue, the verifier relates changed values to the same branch
+choice. If one path assigns `(x, y)` the values `(1, 2)` and the other
+assigns `(2, 1)`, Blink can still prove `x + y == 3`. Unsupported guards
+leave both alternatives possible.
+
+### Loops
+
+A loop may run zero times. For an arbitrary iteration, Blink preserves
+unchanged bindings and saved copies. For outer locals the loop can write,
+it retains base bounds and verified refinements. The starting value alone
+cannot justify a decrement on every iteration.
+
+Inside `while count > 0`, a `Natural` counter can safely be decremented.
+Normal exit establishes that the condition was false. A `break` can leave
+with a positive counter, so Blink considers it separately. A `continue`
+returns to the next iteration. Each nested loop handles its own exits.
+Range and collection iterators have fresh bindings. Blink does not infer
+range limits, iteration counts, or general loop invariants, so some valid
+programs require stronger evidence than this analysis can establish.
+
+### M6 implementation
+
+| Step | What the verifier records or checks |
+| --- | --- |
+| 6.1 | Per-body declarations, writes, conditions, exits, and lexical scopes from the final typing pass. |
+| 6.2 | A new symbolic value for each write. Copies keep the version they read. |
+| 6.3 | The condition in the true branch and its negation in the false branch. |
+| 6.4 | Equations for values on paths that reach the next statement. |
+| 6.5 | Refined mutable initializers, defaults, and every reachable update. |
+| 6.6 | Arbitrary loop iterations, zero iterations, and separate break exits. |
+| 6.7 | Source-level diagnostics and identical lowering for refined and plain integers. |
+
+Run the [countdown](examples/verification/mutable.bl) and the
+[failing decrement](examples/verification/invalid_write.bl) with `-check-only`.
+The latter should report `count = 0` at the second decrement.
 
 ## Reading order
 
@@ -141,9 +218,10 @@ and constant folding still apply. Verification inserts no runtime checks.
 The `blink.verification` library uses the [Z3 OCaml bindings](https://opam.ocaml.org/packages/z3/).
 `Verification.Z3_solver.prove` checks a `Verification.Logic` obligation and
 returns `Verified`, `Counterexample` with integer assignments, or `Unknown`
-with a reason. The logic uses mathematical integers. `Verification.Refinement`
+with a reason. The logic uses mathematical integers. `Verification.Symbolic`
 translates integer comparisons, arithmetic, and Boolean connectives.
-`Verification.Symbolic` tracks inputs and local definitions for each proof.
+`Verification.Flow` tracks value versions and path conditions.
+`Verification.Refinement` builds and checks obligations for those values.
 The [Z3 OCaml API](https://github.com/Z3Prover/z3/blob/master/src/api/ml/z3.mli)
 lists the types and functions for constructing formulas and reading models.
 

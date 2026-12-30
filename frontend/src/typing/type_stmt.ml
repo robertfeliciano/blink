@@ -306,8 +306,9 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         | Typed_ast.Id (id, TInt _) -> (
             match List.assoc_opt id tc.locals with
             | Some local ->
+                let loc = if op = Typed_ast.Eq then rhs.loc else stmt_n.loc in
                 Tctxt.record tc
-                  (Write (local, op, Tctxt.scoped tc { rhs with elt = trhs }))
+                  (Write (local, op, Tctxt.scoped tc { elt = trhs; loc }))
             | None -> tc)
         | _ -> tc
       in

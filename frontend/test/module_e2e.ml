@@ -583,6 +583,36 @@ fun main() => i32 {
         input input output );
   ]
 
+let mutable_program ~refined =
+  let ty = if refined then "Natural" else "i32" in
+  [
+    ( "main.bl",
+      Printf.sprintf
+        {|type Natural = { n: i32 | n >= 0 };
+fun adjust(x: i32) => i32 {
+    if x < 0 { return 0; }
+    let n: %s = x;
+    if n > 0 { n -= 1; }
+    return n;
+}
+fun main() => i32 { return adjust(43); }|}
+        ty );
+  ]
+
+let invalid_write =
+  [
+    ("model.bl", "export type Natural = { n: i32 | n >= 0 };");
+    ( "main.bl",
+      {|import Natural from model;
+fun update<T>(item:T) {
+    let n: Natural = 1;
+    n -= 1;
+    n -= 1;
+}
+fun main() { update(42); }|}
+    );
+  ]
+
 let refinement_tests =
   let local_copy name body expected =
     negative ~options:[ "-check-only" ] name
@@ -665,17 +695,28 @@ fun main() {
                assert_success_silently "verify arithmetic"
                  (command ~options:[ "-check-only" ] "main.bl");
                assert_missing_outputs compiler_outputs) );
+         negative ~options:[ "-check-only" ]
+           ~also:[ "main.bl:5:5"; "model.Natural"; "model.bl[1."; "n = 0" ]
+           "check-only locates a write in a generic body" invalid_write
+           "Verification Error";
+         negative
+           ~also:[ "main.bl:5:5"; "Counterexample: n = 0." ]
+           "normal compilation rejects the same write before codegen"
+           invalid_write "Failed predicate of 'model.Natural'";
          ( "refinement proofs leave arithmetic IR unchanged" >:: fun context ->
            in_temp_dir ~prefix:"blink-arithmetic" context (fun () ->
-               let compile ~refined =
-                 write_sources (Sys.getcwd ()) (arithmetic ~refined);
+               let compile program ~refined =
+                 write_sources (Sys.getcwd ()) (program ~refined);
                  assert_success_silently "compile arithmetic"
                    (command "main.bl");
                  Core.In_channel.read_all "new_output.ll"
                in
-               let plain = compile ~refined:false in
-               assert_equal ~msg:"refinements must erase completely" plain
-                 (compile ~refined:true)) );
+               List.iter
+                 (fun program ->
+                   let plain = compile program ~refined:false in
+                   assert_equal ~msg:"refinements must erase completely" plain
+                     (compile program ~refined:true))
+                 [ arithmetic; mutable_program ]) );
          negative ~options:[ "-check-only" ]
            ~also:
              [
@@ -720,13 +761,13 @@ fun main() {
            "Failed predicate of 'main.Natural'";
          local_copy "an iterator hides the outer refinement"
            "const n: Natural = 42; for n in -1..2 { const x: Natural = n; }"
-           "Verification Error";
+           "does not satisfy refinement";
          local_copy "reassignment discards the previous value"
            "let n = 42; n = -1; const x: Natural = n;"
            "does not satisfy refinement";
          local_copy "iterator shadows an outer constant"
            "const n = 42; for n in -1..2 { const x: Natural = n; }"
-           "Verification Error";
+           "does not satisfy refinement";
          local_copy "captured variables are mutable within a lambda"
            "const n = 42; let f = fn[n]() -> i32 { n = -1; const x: Natural = \
             n; return x; };"
@@ -886,6 +927,8 @@ fun main() => i32 { return 0; }|}
                [ ("main.bl", "fun main() => i32 { return 42; }") ]
                "-print-desugared-ast requires code generation";
            ];
+           native "guarded updates and early returns"
+             (mutable_program ~refined:true);
            native "verified arithmetic uses ordinary integers"
              (arithmetic ~refined:true);
            native "signed quotient and remainder agree with verification"
