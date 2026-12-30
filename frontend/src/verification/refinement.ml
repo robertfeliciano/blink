@@ -84,18 +84,16 @@ let check (site : T.refinement_check) =
                      (explain values) r.alias
                      (Ast.Range.string_of_range r.predicate.loc))))
   in
-  match site.source.elt with
-  | Unknown_value ->
-      failure site.source.loc
-        "A refined local requires a compile-time integer initializer or a \
-         refined constant."
-  | Integer_value n ->
+  match Symbolic.translate site with
+  | Error message -> failure site.source.loc message
+  | Ok { value = Int n; _ } ->
       let explain _ =
         Printf.sprintf "Value %s does not satisfy refinement '%s'."
           (Z.to_string n) site.target.name
       in
       verify (fun r -> obligation r n) explain site.target.predicates
-  | Refined_value source ->
+  | Ok { value = Var id; inputs; _ } when List.mem_assoc id inputs ->
+      let source = List.assoc id inputs in
       let binder = Var "value" in
       let* assumptions = subtype_assumptions binder source in
       let explain values =
@@ -110,6 +108,7 @@ let check (site : T.refinement_check) =
       verify
         (with_assumptions binder assumptions)
         explain site.target.predicates
+  | Ok _ -> failure site.source.loc "Symbolic arithmetic is not yet supported."
 
 let check_program ((program : T.program), checks) =
   let rec loop = function

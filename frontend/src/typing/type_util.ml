@@ -513,6 +513,17 @@ let integer_literal_value = function
   | Typed_ast.Char c -> Some (char_value c)
   | _ -> None
 
+let rec integer_constant ?(lookup = fun _ -> None) = function
+  | Typed_ast.Id (id, TInt _) -> lookup id
+  | Typed_ast.Cast (value, TInt int_ty) ->
+      Option.map
+        (fun n ->
+          match int_ty with
+          | Typed_ast.TSigned ty -> Z.signed_extract n 0 (sint_width ty)
+          | Typed_ast.TUnsigned ty -> Z.extract n 0 (uint_width ty))
+        (integer_constant ~lookup value)
+  | value -> integer_literal_value value
+
 (* A typed operation supplies its width for bit-pattern operations. Untyped
    source expressions retain the existing arbitrary-precision rules. *)
 let rec eval_const_exp ?int_ty (e : exp node) : Z.t option =

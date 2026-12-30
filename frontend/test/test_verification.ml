@@ -81,10 +81,46 @@ let test_unsupported _ =
            (Verification.Refinement.obligation (refinement source) Z.one)))
     [ "v % 0 == 0"; "v % v == 0"; "v + 1 > 0"; "v > 1.5" ]
 
-let verify source =
+let type_program source =
   Frontend_test_support.parse_exn source
   |> Typing.Type.type_prog |> Frontend_test_support.get_ok
-  |> Verification.Refinement.check_program
+
+let verify source = Verification.Refinement.check_program (type_program source)
+
+let test_symbolic _ =
+  let module T = Typing.Typed_ast in
+  let site body =
+    let _, checks =
+      type_program
+        ({|type Small = { v: i32 | v >= 0 and v <= 100 };
+         type Natural = { n: i32 | n >= 0 };
+         fun main() {
+           const a: Small = 10;
+           const b: Small = 20;
+           const c = a + b;
+           const copy = c;
+       |}
+       ^ body ^ " }")
+    in
+    match checks with
+    | [ _; _; result ] -> result
+    | _ -> assert_failure "only explicitly refined constants need checks"
+  in
+  let result = site "const d: Natural = copy * 2 + c;" in
+  let c = List.assoc "c" result.scope in
+  assert_equal (T.TInt (TSigned Ti32), true) c.binding;
+  assert_equal None c.refined;
+  (match Verification.Symbolic.translate result with
+  | Error msg -> assert_failure msg
+  | Ok expr ->
+      assert_equal [ "a"; "b" ] (List.map fst expr.inputs);
+      assert_equal
+        [ ("c", Add (a, b)) ]
+        (List.map (fun (id, x) -> (id, x.Ast.elt)) expr.definitions);
+      assert_equal (Add (Mul (Var "c", Int (Z.of_int 2)), Var "c")) expr.value);
+  let shadow = site "for a in 0..2 { const d: Natural = c + a; }" in
+  assert_bool "iterator must not inherit cached facts"
+    (Result.is_error (Verification.Symbolic.translate shadow))
 
 let test_subtyping _ =
   let copy declarations =
@@ -145,6 +181,7 @@ let suite =
          "exact negative counterexample" >:: test_integer_precision;
          "translate typed predicates" >:: test_predicates;
          "reject unsupported operations" >:: test_unsupported;
+         "track typed arithmetic through immutable locals" >:: test_symbolic;
          "prove subtyping from source predicates and integer bounds"
          >:: test_subtyping;
        ]

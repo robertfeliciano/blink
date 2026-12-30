@@ -145,28 +145,6 @@ let type_integer_constant ?(description = "Constant expression result") node
       (description ^ " " ^ Z.to_string value ^ " does not fit in "
      ^ Printer.show_ty ty ^ ".")
 
-let rec integer_constant ?(lookup = fun _ -> None) = function
-  | Typed_ast.Id (id, TInt _) -> lookup id
-  | Typed_ast.Cast (value, TInt int_ty) ->
-      Option.map
-        (fun n ->
-          match int_ty with
-          | Typed_ast.TSigned ty -> Z.signed_extract n 0 (sint_width ty)
-          | Typed_ast.TUnsigned ty -> Z.extract n 0 (uint_width ty))
-        (integer_constant ~lookup value)
-  | value -> integer_literal_value value
-
-(* Preserve the source predicates across a copy only when every possible
-   source value survives each conversion unchanged. *)
-let rec refined_source tc = function
-  | Typed_ast.Id (id, TInt _) -> Tctxt.lookup_refined tc id
-  | Cast (value, TInt dest) ->
-      Option.bind (refined_source tc value) (fun source ->
-          let lo, hi = integer_bounds source.base in
-          if fits_in_int_ty lo dest && fits_in_int_ty hi dest then Some source
-          else None)
-  | _ -> None
-
 let validate_assignment_operator stmt_n op lhs_ty =
   let require_number () =
     if not (is_number lhs_ty) then
@@ -291,34 +269,27 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         type_variable_initializer ~local:true stmt_n tc annotation init
           enclosing_class
       in
-      let integer =
-        if const && is_integer ty then
-          integer_constant ~lookup:(Tctxt.lookup_integer tc) te
-        else None
-      in
-      let refined =
+      let tc' =
         match ty with
-        | Typed_ast.TInt base when const -> (
-            let copied = refined_source tc te in
-            match refinement with
-            | None -> copied
-            | Some (state, name, predicates) ->
-                let target = Typed_ast.{ name; base; predicates } in
-                let loc =
-                  match init with Some e -> e.loc | None -> stmt_n.loc
-                in
-                let elt =
-                  match (copied, integer) with
-                  | Some source, _ -> Typed_ast.Refined_value source
-                  | None, Some n -> Integer_value n
-                  | None, None -> Unknown_value
-                in
-                state.checks <-
-                  Typed_ast.{ target; source = { elt; loc } } :: state.checks;
-                Some target)
-        | _ -> None
+        | Typed_ast.TInt base when const ->
+            let loc = match init with Some e -> e.loc | None -> stmt_n.loc in
+            let definition = { elt = te; loc } in
+            let integer =
+              integer_constant ~lookup:(Tctxt.lookup_integer tc) te
+            in
+            let refined =
+              Option.map
+                (fun (state, name, predicates) ->
+                  let target = Typed_ast.{ name; base; predicates } in
+                  state.Tctxt.checks <-
+                    Typed_ast.{ target; source = definition; scope = tc.locals }
+                    :: state.Tctxt.checks;
+                  target)
+                refinement
+            in
+            Tctxt.add_local ?integer ?refined ~definition tc i (ty, const)
+        | _ -> Tctxt.add_local tc i (ty, const)
       in
-      let tc' = Tctxt.add_local ?integer ?refined tc i (ty, const) in
       let decl = (i, ty, Gpu.Initialized te, const) in
       let stmt =
         if contains_owner ty then Typed_ast.UniqueDecl decl
