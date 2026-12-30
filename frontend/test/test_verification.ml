@@ -207,6 +207,41 @@ let test_versions _ =
        (verify
           "type P = {v:i32 | v > 0}; fun f(n:i32) { n = 1; const p:P = n; }"))
 
+let flow_program body =
+  verify
+    ({|type Natural = { v: i32 | v >= 0 };
+            type Positive = { v: Natural | v > 0 };
+            type Zero = { v: i32 | v == 0 };
+            type NonZero = { v: i32 | v != 0 };
+            fun example(x: i32, y: i32) { |}
+   ^ body ^ " }")
+
+let passes body = ignore (Frontend_test_support.get_ok (flow_program body))
+
+let fails body message =
+  match flow_program body with
+  | Ok _ -> assert_failure ("expected verification failure for " ^ body)
+  | Error error ->
+      Test_support.assert_diagnostic [ message ]
+        (Core.Error.to_string_hum error)
+
+let test_guards _ =
+  passes "if x > 0 { const p: Positive = x; }";
+  passes "if x < 0 {} else { const n: Natural = x; }";
+  passes "if x > y { if y >= 0 { const p: Positive = x; } }";
+  passes "if x >= y and y > 0 { const p: Positive = x; }";
+  passes "if x < 0 or x > 0 { const n: NonZero = x; }";
+  passes "if x != 0 { const q: Positive = x / x; }";
+  passes "if x > 0 { const saved = x; x = 0; const p: Positive = saved; }";
+  passes "let z = x + 1; if z > 0 { const n: Natural = x; }";
+  fails "if x > 0 {} const p: Positive = x;" "Positive";
+  fails "if x > 0 {} else { const p: Positive = x; }" "Positive";
+  fails "if x > 0 { x = 0; const p: Positive = x; }" "Positive";
+  fails "if (x & 1) == 0 { const p: Positive = x; }" "Positive";
+  fails "if x / x == 1 { const n: NonZero = x; }" "NonZero";
+  fails "const q = x / x; if x != 0 { const p: Positive = q; }"
+    "Divisor may be zero"
+
 let test_division _ =
   accepts "const d: Positive = a + 1; const q: Natural = b / d;";
   accepts "const d = a + 1; const r: Zero = d % d;";
@@ -318,6 +353,7 @@ let suite =
          "translate typed predicates" >:: test_predicates;
          "reject unsupported operations" >:: test_unsupported;
          "record verification control flow" >:: test_structure;
+         "scope branch facts to the values tested" >:: test_guards;
          "track mutable value versions" >:: test_versions;
          "track typed arithmetic through immutable locals" >:: test_symbolic;
          "prove arithmetic against inherited refinements"

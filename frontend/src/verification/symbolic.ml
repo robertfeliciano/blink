@@ -49,3 +49,20 @@ let term lookup =
     | _ -> unsupported ()
   in
   fun expr -> fst (translate expr)
+
+let predicate term =
+  let rec predicate = function
+    | T.Bool b -> Bool b
+    | Uop (Not, p, _) -> Not (predicate p)
+    | Bop (And, a, b, _) -> And (predicate a, predicate b)
+    | Bop (Or, a, b, _) -> Or (predicate a, predicate b)
+    | Bop (Xor, a, b, _) -> Xor (predicate a, predicate b)
+    | Bop (Gte, a, b, _) -> Ge (term a, term b)
+    | Bop (Lte, a, b, _) -> Ge (term b, term a)
+    | Bop (Gt, a, b, _) -> Gt (term a, term b)
+    | Bop (Lt, a, b, _) -> Gt (term b, term a)
+    | Bop (Eqeq, a, b, _) -> Eq (term a, term b)
+    | Bop (Neq, a, b, _) -> Not (Eq (term a, term b))
+    | _ -> raise (Unsupported "Unsupported Boolean expression in refinement.")
+  in
+  predicate

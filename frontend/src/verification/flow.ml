@@ -7,7 +7,8 @@ module R = Refinement
 (* A value owns only its transitive dependencies. Plain definitions are lazy:
    a refinement that reads one forces it in the state where it was evaluated. *)
 type value = { term : term; known : Z.t option; facts : predicate list Facts.t }
-type state = { env : value Lazy.t Env.t; serial : int ref }
+type path = { active : predicate; evidence : predicate list Facts.t }
+type state = { env : value Lazy.t Env.t; serial : int ref; path : path Lazy.t }
 
 exception Unproved of Core.Error.t
 
@@ -49,6 +50,43 @@ let lookup state facts (site : T.scoped_expression) id =
   | None -> Symbolic.unsupported ()
   | Some local -> read state facts local
 
+let assumptions state deps =
+  let path = Lazy.force state.path in
+  path.active :: predicates (union path.evidence deps)
+
+(* A guard is evidence only if its operations were defined on entry. In
+   particular a divisor cannot justify its own nonzero assumption. *)
+let condition state (site : T.scoped_expression) =
+  let deps = ref Facts.empty in
+  let translate expr =
+    let value = Symbolic.term (lookup state deps site) expr in
+    require (R.check_divisors (assumptions state !deps) site.source.loc value);
+    value
+  in
+  try
+    let test = Symbolic.predicate translate site.source.elt in
+    Some (test, !deps)
+  with Symbolic.Unsupported _ | Unproved _ -> None
+
+let split state guard =
+  let decision = lazy (condition state guard) in
+  let branch positive =
+    let path =
+      lazy
+        (let incoming = Lazy.force state.path in
+         match Lazy.force decision with
+         | None -> incoming
+         | Some (test, deps) ->
+             let condition = if positive then test else Not test in
+             {
+               active = And (incoming.active, condition);
+               evidence = union incoming.evidence deps;
+             })
+    in
+    { state with path }
+  in
+  (branch true, branch false)
+
 let evaluate state (local : T.local) name op (site : T.scoped_expression) =
   let loc = site.source.loc in
   let deps = ref Facts.empty in
@@ -64,7 +102,7 @@ let evaluate state (local : T.local) name op (site : T.scoped_expression) =
           site.source.elt
     | _ -> None
   in
-  let facts = predicates !deps in
+  let facts = assumptions state !deps in
   require (R.check_divisors facts loc term);
   let define extra =
     let symbol = Var name in
@@ -118,9 +156,10 @@ let rec block state steps = List.fold_left step state steps
 and step state = function
   | T.Bind (local, site) -> store state local Eq site
   | Write (local, op, site) -> store state local op site
-  | Branch (_, yes, no) ->
-      ignore (block state yes);
-      ignore (block state no);
+  | Branch (guard, yes, no) ->
+      let left, right = split state guard in
+      ignore (block left yes);
+      ignore (block right no);
       forget_writes (forget_writes state yes) no
   | Loop (_, body) ->
       let state = forget_writes state body in
@@ -133,7 +172,13 @@ let check_body (body : T.verification_body) =
     match fst local.binding with TInt _ -> forget state local | _ -> state
   in
   let state =
-    List.fold_left parameter { env = Env.empty; serial = ref 0 } body.parameters
+    List.fold_left parameter
+      {
+        env = Env.empty;
+        serial = ref 0;
+        path = lazy { active = Bool true; evidence = Facts.empty };
+      }
+      body.parameters
   in
   ignore (block state body.steps)
 
