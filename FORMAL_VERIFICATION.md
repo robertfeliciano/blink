@@ -51,8 +51,10 @@ mean `{ n: i64 | n >= 0 and n > 0 }`.
 ## Z3 setup
 
 The `blink.verification` library uses the [Z3 OCaml bindings](https://opam.ocaml.org/packages/z3/).
-`Verification.Z3_solver.create ()` creates a fresh context and a solver with
-model generation enabled. The compiler does not yet generate proof obligations.
+`Verification.Z3_solver.prove` checks a `Verification.Logic` obligation and
+returns `Verified`, `Counterexample` with integer assignments, or `Unknown`
+with a reason. The first supported operations are subtraction and `>=` over
+mathematical integers. The compiler does not yet generate proof obligations.
 The [Z3 OCaml API](https://github.com/Z3Prover/z3/blob/master/src/api/ml/z3.mli)
 lists the types and functions for constructing formulas and reading models.
 
@@ -124,3 +126,16 @@ type NonZero = Positive or Negative;
 type Odd = not Even;
 type PositiveXorEven = Positive xor Even;
 ```
+
+## Future research on integer overflow and wrapping
+
+Compare how C++ and Rust handle signed and unsigned overflow in addition,
+subtraction, and multiplication. Should Blink require proof that ordinary
+arithmetic stays in range, check at runtime, or allow wrapping? Should wrapping
+require an explicit operation such as `wrapping_add`?
+
+Use `u32` addition at the maximum value as a test case. If adding one wraps to
+zero, the verifier cannot assume `x + 1 > x`. Compare Z3 bit-vectors with
+mathematical integers and explicit bounds or modular arithmetic. Check that
+LLVM's `nsw` and `nuw` flags agree with the chosen rules at every optimization
+level.

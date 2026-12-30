@@ -282,8 +282,9 @@ meaning: `((i32, i32)) -> i32` takes one tuple argument.
 ### Verification
 
 `frontend/src/verification/` defines the `blink.verification` library.
-`z3_solver.ml` creates fresh Z3 contexts and solvers with model generation
-enabled. Verification is not yet a compiler pass. See `FORMAL_VERIFICATION.md`
+`logic.ml` defines solver-independent integer terms, predicates and obligations.
+`Z3_solver.prove` checks one obligation in a fresh context and returns a proof
+status or counterexample. Verification is not yet a compiler pass. See `FORMAL_VERIFICATION.md`
 for the planned integration after typing and before ownership.
 
 ### Ownership
@@ -454,6 +455,8 @@ The native module targets the build host and uses position-independent code.
 - `frontend/test/test_gpu.ml` covers GPU annotations, built-ins, and typing rules.
 - `frontend/test/test_type_aliases.ml` covers alias syntax, source ranges,
   expansion, generic interactions, diagnostics, and transparent lowering.
+- `frontend/test/test_verification.ml` checks Blink's proof obligations and
+  exact integer counterexamples.
 - `frontend/test/test_tuples.ml` covers tuple parsing, typing, destructuring,
   source ranges, diagnostics, inference, and lowering.
 - `frontend/test/test_desugaring.ml` contains lowering unit tests.
