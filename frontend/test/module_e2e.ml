@@ -623,39 +623,41 @@ let refinement_tests =
            ~also:
              [
                "main.bl:5:23";
-               "model.Natural";
                "main.Positive";
-               "Counterexample: 0";
+               "Counterexample: n = 0";
                "main.bl[2.";
              ]
-           "a refined copy needs implication even when its initializer is \
-            positive"
+           "zero copied from an imported natural fails a positive check"
            [
              ("model.bl", "export type Natural = { n: i32 | n >= 0 };");
              ( "main.bl",
                {|import Natural from model;
 type Positive = { x: i32 | x > 0 };
 fun main() {
-  const n: Natural = 42;
+  const n: Natural = 0;
   const p: Positive = n;
 }|}
              );
            ]
-           "is not a subtype";
-         negative
-           "a weaker intermediate annotation replaces the earlier refinement"
-           [
-             ( "main.bl",
-               {|type Positive = { p: i32 | p > 0 };
+           "does not satisfy refinement";
+         ( "check-only preserves a known value through a weaker annotation"
+         >:: fun context ->
+           in_temp_dir ~prefix:"blink-refinement" context (fun () ->
+               write_sources (Sys.getcwd ())
+                 [
+                   ( "main.bl",
+                     {|type Positive = { p: i32 | p > 0 };
 type Natural = { n: i32 | n >= 0 };
 fun main() {
     const p: Positive = 42;
     const n: Natural = p;
     const q: Positive = n;
 }|}
-             );
-           ]
-           "Counterexample: 0";
+                   );
+                 ];
+               assert_success_silently "verify the copied value"
+                 (command ~options:[ "-check-only" ] "main.bl");
+               assert_missing_outputs compiler_outputs) );
          ( "check-only verifies arithmetic without emitting code"
          >:: fun context ->
            in_temp_dir ~prefix:"blink-arithmetic" context (fun () ->
@@ -678,10 +680,10 @@ fun main() {
            ~also:
              [
                "main.bl:7:";
-               "Counterexample: a = 0, b = 0, c = 0.";
+               "Counterexample: a = 10, b = 20, c = 0.";
                "main.bl[2.";
              ]
-           "a sum can be zero even when both initializers are positive"
+           "arithmetic counterexample preserves both initializers"
            [
              ( "main.bl",
                {|type Small = { v: i32 | v >= 0 and v <= 100 };
@@ -689,7 +691,7 @@ type Positive = { n: i32 | n > 0 };
 fun main() {
     const a: Small = 10;
     const b: Small = 20;
-    const c = a + b;
+    const c = b - a * 2;
     const d: Positive = c * 2;
 }|}
              );
@@ -701,7 +703,7 @@ fun main() {
              ( "main.bl",
                {|type Natural = { n: i32 | n >= 0 };
 fun main() {
-    const n: Natural = 2;
+    const n: Natural = 0;
     const q = 42 / n;
     const x: Natural = q;
 }|}
@@ -906,7 +908,8 @@ type Count = model.Small;
 type Natural = { n: i32 | n >= 0 };
 fun main() => i32 {
     const count: Count = 42;
-    const answer: Natural = count;
+    const n: Natural = count;
+    const answer: Count = n;
     return answer;
 }|}
                );

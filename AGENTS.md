@@ -290,11 +290,11 @@ status or counterexample. `Typing.Type.type_prog` returns the typed program
 and the local refinement checks from the final specialization pass.
 `Verification.Refinement.check_program` verifies each host `const` initializer
 against all its predicates before ownership, including in `-check-only` mode.
-For copies of refined constants, prove the target predicates using the source
-integer bounds and predicates over one shared variable. Inferred copies keep
-the source refinement. A new refinement annotation replaces that guarantee.
+For each verified refined constant, keep its initializer equation alongside
+its integer bounds and inherited predicates. A particular value can satisfy
+a stronger target even when its declared type admits other values.
 `symbolic.ml` follows the saved local scope on demand, sharing one symbol
-per refined input and one equation per arithmetic intermediate. Inferred
+and equation per refined constant or arithmetic intermediate. Inferred
 arithmetic results keep their base type. Check nonzero divisors before using
 an equation as an assumption. Proofs assume arithmetic stays in range.
 Only ordinary base types reach ownership and lowering. See `FORMAL_VERIFICATION.md`.

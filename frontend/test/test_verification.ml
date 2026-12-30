@@ -120,7 +120,9 @@ let test_symbolic _ =
   | Ok expr ->
       assert_equal [ "a"; "b" ] (List.map fst expr.inputs);
       assert_equal
-        [ ("c", Add (a, b)) ]
+        [
+          ("a", Int (Z.of_int 10)); ("b", Int (Z.of_int 20)); ("c", Add (a, b));
+        ]
         (List.map (fun (id, x) -> (id, x.Ast.elt)) expr.definitions);
       assert_equal (Add (Mul (Var "c", Int (Z.of_int 2)), Var "c")) expr.value);
   let shadow = site "for a in 0..2 { const d: Natural = c + a; }" in
@@ -157,11 +159,16 @@ let test_arithmetic_proofs _ =
   accepts "const c: Positive = a * b + 1;";
   accepts "const c = a & b; const d: Positive = a + 1;";
   accepts "const c: Natural = a; const d: Positive = c + 1;";
-  rejects "const c: Natural = b - a;" [ "Expression"; "Natural" ];
-  rejects "const c: Positive = a * b;" [ "Expression"; "Positive" ];
-  rejects "const c = a + b; const d: Small = c;"
+  accepts "const c: Natural = b - a;";
+  accepts "const c: Positive = a * b;";
+  accepts "const c = a + b; const d: Small = c;";
+  accepts "const c: Natural = a - 1;";
+  rejects "const c: Natural = a - b;"
+    [ "Expression"; "Natural"; "a = 10"; "b = 20" ];
+  rejects "const c: Positive = a * (b - 20);" [ "Expression"; "Positive" ];
+  rejects "const c = a * b; const d: Small = c;"
     [ "Failed predicate of 'Small'" ];
-  rejects "const c: Natural = a - 1;" [ "Failed predicate of 'Natural'" ];
+  rejects "const c: Natural = a - 11;" [ "Failed predicate of 'Natural'" ];
   rejects "const c = (a + b) as i8; const d: Natural = c;"
     [ "compile-time integer" ];
   rejects "let c = 1; const d: Natural = a + c;" [ "compile-time integer" ]
@@ -173,36 +180,64 @@ let test_division _ =
   accepts "const q = -a / -3; const r: Natural = q;";
   accepts "const x = -7; const q: Zero = x / 3 + 2;";
   accepts "const x = -7; const r: Zero = x % -3 + 1;";
-  accepts "const unused = b / a; const ok: Natural = a + b;";
-  rejects "const q: Natural = b / a;" [ "Divisor may be zero" ];
-  rejects "const r: Natural = b % a;" [ "Divisor may be zero" ];
+  accepts "const unused = b / (a - a); const ok: Natural = a + b;";
+  accepts "const q: Positive = b / a;";
+  accepts "const r: Zero = b % a;";
+  accepts "const q: Positive = a / 2;";
+  rejects "const d: Natural = 0; const q: Natural = b / d;"
+    [ "Divisor may be zero"; "d = 0" ];
+  rejects "const d: Natural = a - 10; const r: Natural = b % d;"
+    [ "Divisor may be zero" ];
   rejects "const q = b / (a - a); const d: Zero = q - q;"
     [ "Divisor may be zero" ];
   rejects "const q: Natural = a / (1 / (b + 1));" [ "Divisor may be zero" ];
   rejects "const q: Natural = -a;" [ "Expression"; "Natural" ];
-  rejects "const q: Positive = a / 2;" [ "Expression"; "Positive" ]
+  rejects "const q: Positive = a / 11;" [ "Expression"; "Positive" ]
+
+let test_refined_values _ =
+  accepts "const n: Natural = 42; const p: Positive = n;";
+  accepts "const n: Natural = 10; const x: Natural = n - 1;";
+  accepts
+    "const p: Positive = 42; const n: Natural = p; const copy = n; const q: \
+     Positive = copy;";
+  accepts
+    "const n: Natural = a + b; const p: Positive = n; const z: Zero = p - 30;";
+  rejects "const n: Natural = 0; const p: Positive = n;"
+    [ "does not satisfy refinement 'Positive'"; "n = 0" ];
+  rejects "const n: Natural = b - a; const copy = n; const z: Zero = copy;"
+    [ "Failed predicate of 'Zero'"; "n = 10" ];
+  rejects "const n: Natural = a - b; const p: Positive = n;"
+    [ "Failed predicate of 'Natural'" ]
 
 let test_subtyping _ =
-  let copy declarations =
-    verify
-      (declarations
-     ^ {|
-fun main() {
-    const original: Source = 42;
-    const copy = original;
-    const result: Target = copy;
-}|}
-      )
+  (* Check implication for an arbitrary source value. Adding the initializer
+     equation x = 42 here would mask counterexamples such as x = 0. *)
+  let implies declarations =
+    let _, checks =
+      type_program
+        (declarations
+       ^ "fun main() { const x: Source = 42; const y: Target = x; }")
+    in
+    match checks with
+    | [ source; target ] ->
+        Verification.Refinement.check_expression target
+          Verification.Symbolic.
+            {
+              value = Var "x";
+              inputs = [ ("x", source.target) ];
+              definitions = [];
+            }
+    | _ -> assert_failure "expected source and target refinements"
   in
   let accepts declarations =
-    ignore (Frontend_test_support.get_ok (copy declarations))
+    ignore (Frontend_test_support.get_ok (implies declarations))
   in
   let rejects declarations expected =
-    match copy declarations with
+    match implies declarations with
     | Ok _ -> assert_failure "expected a counterexample"
     | Error error ->
         Test_support.assert_diagnostic
-          ("is not a subtype" :: expected)
+          ("does not satisfy refinement" :: expected)
           (Core.Error.to_string_hum error)
   in
   accepts
@@ -211,7 +246,7 @@ fun main() {
   rejects
     {|type Source = { n: i32 | n >= 0 };
             type Target = { p: i32 | p > 0 };|}
-    [ "Counterexample: 0." ];
+    [ "Counterexample: x = 0." ];
   accepts
     {|type Natural = { x: i32 | x >= 0 };
             type Small = { y: Natural | y <= 100 };
@@ -245,6 +280,7 @@ let suite =
          "prove arithmetic against inherited refinements"
          >:: test_arithmetic_proofs;
          "verify signed division, remainder and negation" >:: test_division;
+         "retain values through refinement annotations" >:: test_refined_values;
          "prove subtyping from source predicates and integer bounds"
          >:: test_subtyping;
        ]

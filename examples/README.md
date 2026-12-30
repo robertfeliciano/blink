@@ -44,19 +44,21 @@ The character example prints `BLINK!` followed by a newline.
 
 [Refined arithmetic](verification/arithmetic.bl) verifies an intermediate
 sum and returns `42` when compiled. The [failing example](verification/invalid_arithmetic.bl)
-requires a strictly positive result. Both inputs could be zero under their
-declared refinements, so verification fails with exit code `1`.
+requires a strictly positive result. With `a = 10` and `b = 20`, the expression
+`b - a * 2` equals zero, so verification fails with exit code `1`.
 
 ```sh
 ./blink -check-only examples/verification/arithmetic.bl
 ./blink -check-only examples/verification/invalid_arithmetic.bl
 ```
 
-The [refinement subtyping example](verification/invalid_subtype.bl) intentionally
-fails verification with exit code `1`. Blink reports `0` as a counterexample
-because `Natural` includes zero and `Positive` excludes it.
+The [refinement example](verification/subtyping.bl) copies a `Natural` into
+a `Positive`. Blink remembers that the value is `42`. The
+[failing copy](verification/invalid_subtype.bl) uses `0`, which fails the
+`Positive` predicate and produces exit code `1`.
 
 ```sh
+./blink -check-only examples/verification/subtyping.bl
 ./blink -check-only examples/verification/invalid_subtype.bl
 ```
 

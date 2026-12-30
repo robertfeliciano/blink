@@ -69,19 +69,20 @@ let translate (site : T.refinement_check) =
         match Hashtbl.find_opt cache id with
         | Some result -> result
         | None ->
+            let value, base = term outer expr.elt in
+            let define base =
+              definitions := (id, { expr with elt = value }) :: !definitions;
+              (Var id, base)
+            in
             let result =
-              match refined with
-              | Some ty ->
+              match (refined, value) with
+              | Some ty, _ ->
+                  (* Keep the initializer equation alongside the declared
+                     predicates, even when the initializer is a literal or copy. *)
                   inputs := (id, ty) :: !inputs;
-                  (Var id, ty.base)
-              | None -> (
-                  let value, base = term outer expr.elt in
-                  match value with
-                  | Int _ | Var _ -> (value, base)
-                  | _ ->
-                      definitions :=
-                        (id, { expr with elt = value }) :: !definitions;
-                      (Var id, base))
+                  define ty.base
+              | None, (Int _ | Var _) -> (value, base)
+              | None, _ -> define base
             in
             Hashtbl.add cache id result;
             result)

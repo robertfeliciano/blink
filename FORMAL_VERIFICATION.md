@@ -22,10 +22,10 @@ fun main() => i32 {
 ```
 
 Initializers may be integer literals, expressions Blink folds to integers,
-copies of earlier local constants, or arithmetic on those values. Blink checks
-plain integer constants by value and refined constants by implication. Mutable
-bindings, globals, function signatures, and nested uses such as arrays of
-refined elements are unsupported.
+copies of earlier local constants, or arithmetic on those values. Blink retains
+known initializer values and the predicates of verified annotations.
+Mutable bindings, globals, function signatures, and nested uses such as
+arrays of refined elements are unsupported.
 Successful checks leave ordinary integers in the program with no runtime cost.
 
 ## Named refinements
@@ -51,29 +51,31 @@ aliases. Each predicate keeps its own binder, so `Positive` above means
 
 ## Refinement subtyping
 
-A refined constant can initialize another refined constant when every value
-allowed by the source type satisfies the target type. The two types can be
-declared independently and use different binder names.
+A subtype relationship holds when every value of the source type satisfies
+the target predicates. Every `Positive` is a `Natural`. The converse fails
+because `Natural` includes zero.
+
+An assignment concerns one specific value. Blink can use its initializer
+and every previously verified predicate to prove the assignment.
 
 ```blink
-type Positive = { p: i32 | p > 0 };
 type Natural = { n: i32 | n >= 0 };
+type Positive = { p: i32 | p > 0 };
 
 fun main() => i32 {
-    const p: Positive = 42;
-    const n: Natural = p;
-    // const q: Positive = n;  // Rejected because Natural permits 0.
-    return n;
+    const n: Natural = 42;
+    const p: Positive = n;     // Passes because n equals 42.
+    const zero: Natural = 0;
+    // const q: Positive = zero;  // Fails because zero equals 0.
+    return p;
 }
 ```
 
-The annotation on `n` makes `Natural` its guarantee for subsequent copies.
-The counterexample `0` describes a value allowed by that type, even though
-this particular initializer was `42`. An unannotated `const copy = p;` keeps
-the source refinement.
+When checking `p`, Z3 knows both `n = 42` and `n >= 0`. The target predicate
+becomes `n > 0`. The annotation on `p` adds a guarantee while preserving
+`p = n`. Copies and intermediate arithmetic retain these relationships.
 
-Blink uses a single symbolic integer for all binders. Z3 checks each target
-predicate under the source integer bounds and all inherited source predicates.
+Each source symbol carries its integer bounds and inherited predicates.
 Ordinary integer conversion rules still apply. A cast that can change a source
 value drops the predicates and requires a known converted value for checking.
 
@@ -97,10 +99,10 @@ fun main() => i32 {
 ```
 
 Blink infers `i32` for `c`. The verifier remembers `c = a + b` without
-synthesizing a refinement. Each input has its own symbol with the guarantees
-of `Small`. Since both inputs are nonnegative, `c * 2` satisfies `Natural`.
-A strictly positive result would fail verification. The counterexample
-`a = 0, b = 0, c = 0` shows a possibility allowed by the annotations.
+synthesizing a refinement. Both inputs satisfy `Small` and retain the
+equations `a = 10` and `b = 20`. Blink can therefore prove that `c * 2`
+is positive and equals `60`. It can also prove that `a` is a safe divisor
+even though the type `Small` alone permits zero.
 
 Initializers and predicates support integer `+`, `-`, `*`, `/`, `%`, and
 signed unary negation. Division truncates toward zero. A nonzero remainder
@@ -168,7 +170,7 @@ Only `unsat` proves the goal. For `sat`, report a counterexample. Treat
 | M1 | Standalone OCaml logic AST and Z3 adapter | Prove `a >= b ⇒ a - b >= 0` over integers. Remove the premise and get a counterexample. |
 | M2 | Named refinement typing and expansion | Preserve inherited predicates and reject non-Boolean constraints. |
 | M3 | Immutable local verification and compiler integration | Accept `const x: Natural = 42;` and reject `-1` with `-check-only`. |
-| M4 | Refinement subtyping | Prove that every positive integer is a natural number. |
+| M4 | Refinement subtyping and known values | Prove that every positive integer is a natural number. Accept a known `Natural` of `42` as `Positive` and reject `0`. |
 | M5 | Refinement-driven symbolic arithmetic | Prove `(a + b) * 2` is a natural number for two `Small` inputs. |
 | M6 | Mutable locals and path-sensitive reasoning | Invalidate stale facts after reassignment. |
 | M7 | Refined parameters and results | Verify arguments and return values. |

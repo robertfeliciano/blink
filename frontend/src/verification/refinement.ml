@@ -48,8 +48,8 @@ let obligation (r : T.refinement) value =
   let binder = Var r.binder in
   with_assumptions binder [ Eq (binder, Int value) ] r
 
-(* Each annotated input is independent. Its guarantees include all
-   inherited predicates, rebound to the same symbol for that input. *)
+(* These facts hold for every inhabitant of the declared type. The
+   initializer equations below further constrain this particular value. *)
 let input_assumptions acc (id, (ty : T.refined_type)) =
   let binder = Var id in
   let lower, upper = Typing.Type_util.integer_bounds ty.base in
@@ -114,30 +114,16 @@ let assumptions (expr : Symbolic.expression) =
   in
   define facts expr.definitions
 
-let explain (expr : Symbolic.expression) target values =
-  match expr.value with
+let explain value target values =
+  match value with
   | Int n ->
       Printf.sprintf "Value %s does not satisfy refinement '%s'."
         (Z.to_string n) target
-  | Var id when List.mem_assoc id expr.inputs ->
-      let source = List.assoc id expr.inputs in
-      let witness =
-        match List.assoc_opt id values with
-        | Some n -> " Counterexample: " ^ Z.to_string n ^ "."
-        | None -> ""
-      in
-      Printf.sprintf "Refinement '%s' is not a subtype of '%s'.%s" source.name
-        target witness
   | _ ->
       Printf.sprintf "Expression does not satisfy refinement '%s'.%s" target
         (counterexample values)
 
-let check (site : T.refinement_check) =
-  let* expr =
-    match Symbolic.translate site with
-    | Ok expr -> Ok expr
-    | Error message -> failure site.source.loc message
-  in
+let check_expression (site : T.refinement_check) expr =
   let* facts = assumptions expr in
   let* () = check_divisors facts site.source.loc expr.value in
   let rec verify = function
@@ -155,11 +141,16 @@ let check (site : T.refinement_check) =
             | Counterexample values ->
                 failure site.source.loc
                   (Printf.sprintf "%s\nFailed predicate of '%s' at %s."
-                     (explain expr site.target.name values)
+                     (explain expr.value site.target.name values)
                      r.alias
                      (Ast.Range.string_of_range r.predicate.loc))))
   in
   verify site.target.predicates
+
+let check (site : T.refinement_check) =
+  match Symbolic.translate site with
+  | Ok expr -> check_expression site expr
+  | Error message -> failure site.source.loc message
 
 let check_program ((program : T.program), checks) =
   let rec loop = function
