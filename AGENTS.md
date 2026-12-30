@@ -28,6 +28,7 @@ The primary implementation languages and tools are:
 - CMake for the backend build.
 - LLVM 16 for IR construction, optimization, and native lowering.
 - OUnit2 for tests.
+- Z3 OCaml bindings for the verification library.
 - Docker Compose for a reproducible development toolchain.
 
 ## Compiler pipeline
@@ -278,6 +279,13 @@ equality, tuple types in C ABI signatures, destructuring assignment, and
 patterns in loop headers are unsupported. Function type argument lists retain their
 meaning: `((i32, i32)) -> i32` takes one tuple argument.
 
+### Verification
+
+`frontend/src/verification/` defines the `blink.verification` library.
+`z3_solver.ml` creates fresh Z3 contexts and solvers with model generation
+enabled. Verification is not yet a compiler pass. See `FORMAL_VERIFICATION.md`
+for the planned integration after typing and before ownership.
+
 ### Ownership
 
 The compiler calls `Ownership.check_program` once after `Typing.Type.type_prog`
@@ -446,6 +454,8 @@ The native module targets the build host and uses position-independent code.
 - `frontend/test/test_gpu.ml` covers GPU annotations, built-ins, and typing rules.
 - `frontend/test/test_type_aliases.ml` covers alias syntax, source ranges,
   expansion, generic interactions, diagnostics, and transparent lowering.
+- `frontend/test/test_verification.ml` checks the Z3 OCaml bindings and
+  counterexample generation over integers.
 - `frontend/test/test_tuples.ml` covers tuple parsing, typing, destructuring,
   source ranges, diagnostics, inference, and lowering.
 - `frontend/test/test_desugaring.ml` contains lowering unit tests.

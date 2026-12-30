@@ -376,7 +376,10 @@ The frontend uses OCaml libraries for parsing, type checking, ownership analysis
 Before we install any of them, first 
 I recommend creating a custom opam switch to compile our OCaml code using Clang rather than GCC. I have a short Github gist [here](https://gist.github.com/robertfeliciano/5f650d0c9d73707b22e2ec2a1003433b) explaining how to do this. 
 
-Next, run `opam install . --deps-only` in `frontend/` which will install all the necessary dependencies listed in `blink.opam`. I've seen issues where `ounit2` won't be installed with this, but installing it separately should work. 
+Run `opam install . --deps-only --with-test` in `frontend/` to install the
+compiler dependencies, including the Z3 OCaml bindings and OUnit2. The first
+install can take several minutes while opam compiles Z3. Check that the
+bindings are available in the active switch with `ocamlfind query z3`.
 
 To build the backend of the langauge (LLVM codegen) we need to install LLVM. This project currently uses LLVM 16.0.0; I have plans to update to a newer version soon. I specifically used LLVM 16.0.0 installed to my machine from the Github repo. 
 

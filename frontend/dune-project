@@ -17,6 +17,7 @@
   core
   core_unix
   zarith
+  z3
   fmt
   
   ;; ppxs

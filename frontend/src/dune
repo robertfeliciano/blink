@@ -21,7 +21,15 @@
  (public_name blink)
  (name compiler)
  (modules compiler)
- (libraries core parsing util desugaring typing ownership modules)
+ (libraries
+  core
+  parsing
+  util
+  desugaring
+  typing
+  verification
+  ownership
+  modules)
  (preprocess
   (pps ppx_jane bisect_ppx --conditional))
  (lint

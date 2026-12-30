@@ -50,20 +50,24 @@ mean `{ n: i64 | n >= 0 and n > 0 }`.
 
 ## Z3 setup
 
-Use the [Z3 OCaml bindings](https://opam.ocaml.org/packages/z3/) in Blink's
-opam switch. Blink generates proof obligations and Z3 checks them.
+The `blink.verification` library uses the [Z3 OCaml bindings](https://opam.ocaml.org/packages/z3/).
+`Verification.Z3_solver.create ()` creates a fresh context and a solver with
+model generation enabled. The compiler does not yet generate proof obligations.
 The [Z3 OCaml API](https://github.com/Z3Prover/z3/blob/master/src/api/ml/z3.mli)
 lists the types and functions for constructing formulas and reading models.
 
 ```sh
 eval "$(opam env)"
-opam install z3
+(cd frontend && opam install . --deps-only --with-test)
 ocamlfind query z3
+make
+make test-unit
 ```
 
-When integrating, add `z3` to the dependencies in `frontend/dune-project`
-and the verification library's Dune `libraries` field. Dune generates
-`frontend/blink.opam`. Include the dependency in Docker and CI.
+Dune generates `frontend/blink.opam` from `frontend/dune-project`. The Docker
+image used for development and CI installs dependencies from that same file.
+The frontend test suite exercises the bindings by checking whether `a - b`
+can be negative with and without the premise `a >= b`.
 
 Keep the logical AST independent of Z3. Isolate the bindings in
 `frontend/src/verification/z3_solver.ml` and support SMT-LIB dumps for debugging.
