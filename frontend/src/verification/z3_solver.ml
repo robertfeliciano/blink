@@ -14,15 +14,38 @@ let prove { assumptions; goal } =
     let context = mk_context [ ("model", "true") ] in
     let solver = Solver.mk_solver context None in
     let variables = ref Variables.empty in
+    let numeral n = Integer.mk_numeral_s context (Z.to_string n) in
     let rec term = function
-      | Int n -> Integer.mk_numeral_s context (Z.to_string n)
+      | Int n -> numeral n
       | Var name ->
           let value = Integer.mk_const_s context name in
           variables := Variables.add name value !variables;
           value
       | Sub (a, b) -> Arithmetic.mk_sub context [ term a; term b ]
+      | Rem (a, divisor) ->
+          if Z.sign divisor <= 0 then
+            raise (Error "Expected a positive divisor.");
+          (* Blink's remainder follows the dividend's sign. Z3 mod is
+             nonnegative, so apply it to the magnitude and restore the sign. *)
+          let x = term a and d = numeral divisor in
+          let neg = Arithmetic.mk_unary_minus context in
+          let rem x = Integer.mk_mod context x d in
+          Boolean.mk_ite context
+            (Arithmetic.mk_lt context x (numeral Z.zero))
+            (neg (rem (neg x)))
+            (rem x)
     in
-    let predicate (Ge (a, b)) = Arithmetic.mk_ge context (term a) (term b) in
+    let rec predicate = function
+      | Bool true -> Boolean.mk_true context
+      | Bool false -> Boolean.mk_false context
+      | Ge (a, b) -> Arithmetic.mk_ge context (term a) (term b)
+      | Gt (a, b) -> Arithmetic.mk_gt context (term a) (term b)
+      | Eq (a, b) -> Boolean.mk_eq context (term a) (term b)
+      | Not p -> Boolean.mk_not context (predicate p)
+      | And (p, q) -> Boolean.mk_and context [ predicate p; predicate q ]
+      | Or (p, q) -> Boolean.mk_or context [ predicate p; predicate q ]
+      | Xor (p, q) -> Boolean.mk_xor context (predicate p) (predicate q)
+    in
     Solver.add solver (List.map predicate assumptions);
     Solver.add solver [ Boolean.mk_not context (predicate goal) ];
     match Solver.check solver [] with

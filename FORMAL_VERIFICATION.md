@@ -53,8 +53,9 @@ aliases. Each predicate keeps its own binder, so `Positive` above means
 The `blink.verification` library uses the [Z3 OCaml bindings](https://opam.ocaml.org/packages/z3/).
 `Verification.Z3_solver.prove` checks a `Verification.Logic` obligation and
 returns `Verified`, `Counterexample` with integer assignments, or `Unknown`
-with a reason. The first supported operations are subtraction and `>=` over
-mathematical integers. The compiler does not yet generate proof obligations.
+with a reason. The logic uses mathematical integers. `Verification.Refinement`
+translates integer comparisons, Boolean connectives, and remainder with a
+positive constant divisor. Remainder follows the sign of the dividend.
 The [Z3 OCaml API](https://github.com/Z3Prover/z3/blob/master/src/api/ml/z3.mli)
 lists the types and functions for constructing formulas and reading models.
 
