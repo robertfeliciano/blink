@@ -79,7 +79,7 @@ let test_unsupported _ =
       assert_bool source
         (Result.is_error
            (Verification.Refinement.obligation (refinement source) Z.one)))
-    [ "v % 0 == 0"; "v % v == 0"; "v + 1 > 0"; "v > 1.5" ]
+    [ "v % 0 == 0"; "v % v == 0"; "(v & 1) == 0"; "v > 1.5" ]
 
 let type_program source =
   Frontend_test_support.parse_exn source
@@ -121,6 +121,45 @@ let test_symbolic _ =
   let shadow = site "for a in 0..2 { const d: Natural = c + a; }" in
   assert_bool "iterator must not inherit cached facts"
     (Result.is_error (Verification.Symbolic.translate shadow))
+
+let arithmetic_program body =
+  verify
+    ({|type Natural = { v: i32 | v >= 0 };
+            type Small = { v: Natural | v <= 100 };
+            type Positive = { v: Natural | v > 0 };
+            type Zero = { v: i32 | v == 0 };
+            type DoubleSmall = { v: Natural | v + 1 <= 201 };
+            fun main() {
+              const a: Small = 10;
+              const b: Small = 20;
+          |}
+   ^ body ^ " }")
+
+let accepts body =
+  ignore (Frontend_test_support.get_ok (arithmetic_program body))
+
+let rejects body expected =
+  match arithmetic_program body with
+  | Ok _ -> assert_failure ("expected verification failure for " ^ body)
+  | Error error ->
+      Test_support.assert_diagnostic expected (Core.Error.to_string_hum error)
+
+let test_arithmetic_proofs _ =
+  accepts "const c = a + b; const d: Natural = c * 2;";
+  accepts "const c = a + b; const d: DoubleSmall = c;";
+  accepts "const c = a; const d: Zero = c - a;";
+  accepts "const c = a + b; const d: Zero = c - a - b;";
+  accepts "const c: Positive = a * b + 1;";
+  accepts "const c = a & b; const d: Positive = a + 1;";
+  accepts "const c: Natural = a; const d: Positive = c + 1;";
+  rejects "const c: Natural = b - a;" [ "Expression"; "Natural" ];
+  rejects "const c: Positive = a * b;" [ "Expression"; "Positive" ];
+  rejects "const c = a + b; const d: Small = c;"
+    [ "Failed predicate of 'Small'" ];
+  rejects "const c: Natural = a - 1;" [ "Failed predicate of 'Natural'" ];
+  rejects "const c = (a + b) as i8; const d: Natural = c;"
+    [ "compile-time integer" ];
+  rejects "let c = 1; const d: Natural = a + c;" [ "compile-time integer" ]
 
 let test_subtyping _ =
   let copy declarations =
@@ -182,6 +221,8 @@ let suite =
          "translate typed predicates" >:: test_predicates;
          "reject unsupported operations" >:: test_unsupported;
          "track typed arithmetic through immutable locals" >:: test_symbolic;
+         "prove arithmetic against inherited refinements"
+         >:: test_arithmetic_proofs;
          "prove subtyping from source predicates and integer bounds"
          >:: test_subtyping;
        ]

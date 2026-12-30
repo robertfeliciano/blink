@@ -1,7 +1,7 @@
 open Logic
 module T = Typing.Typed_ast
 
-exception Unsupported of string
+exception Unsupported = Symbolic.Unsupported
 
 let failure loc message =
   Error
@@ -20,6 +20,7 @@ let translate binder (r : T.refinement) =
         | _ ->
             raise
               (Unsupported "Remainder requires a positive constant divisor."))
+    | Bop (op, a, b, TInt _) -> Symbolic.binary op (term a) (term b)
     | expr -> (
         match Typing.Type_util.integer_literal_value expr with
         | Some n -> Int n
@@ -52,9 +53,10 @@ let obligation (r : T.refinement) value =
   let binder = Var r.binder in
   with_assumptions binder [ Eq (binder, Int value) ] r
 
-(* Rebind every predicate in both alias chains to one symbolic integer.
-   A subtype proof must hold for every inhabitant of the source type. *)
-let subtype_assumptions binder (ty : T.refined_type) =
+(* Each annotated input is independent. Its guarantees include all
+   inherited predicates, rebound to the same symbol for that input. *)
+let input_assumptions acc (id, (ty : T.refined_type)) =
+  let binder = Var id in
   let lower, upper = Typing.Type_util.integer_bounds ty.base in
   let rec collect acc = function
     | [] -> Ok acc
@@ -63,17 +65,52 @@ let subtype_assumptions binder (ty : T.refined_type) =
         | Ok fact -> collect (fact :: acc) rest
         | Error message -> failure r.predicate.loc message)
   in
-  collect [ Ge (binder, Int lower); Ge (Int upper, binder) ] ty.predicates
+  collect
+    (Ge (binder, Int lower) :: Ge (Int upper, binder) :: acc)
+    ty.predicates
+
+let assumptions (expr : Symbolic.expression) =
+  let rec inputs acc = function
+    | [] -> Ok acc
+    | input :: rest ->
+        let* acc = input_assumptions acc input in
+        inputs acc rest
+  in
+  let* facts = inputs [] expr.inputs in
+  let define acc (id, rhs) = Eq (Var id, rhs.Ast.elt) :: acc in
+  Ok (List.fold_left define facts expr.definitions)
+
+let explain (expr : Symbolic.expression) target values =
+  match expr.value with
+  | Int n ->
+      Printf.sprintf "Value %s does not satisfy refinement '%s'."
+        (Z.to_string n) target
+  | Var id when List.mem_assoc id expr.inputs ->
+      let source = List.assoc id expr.inputs in
+      let witness =
+        match List.assoc_opt id values with
+        | Some n -> " Counterexample: " ^ Z.to_string n ^ "."
+        | None -> ""
+      in
+      Printf.sprintf "Refinement '%s' is not a subtype of '%s'.%s" source.name
+        target witness
+  | _ -> Printf.sprintf "Expression does not satisfy refinement '%s'." target
 
 let check (site : T.refinement_check) =
-  let rec verify make_goal explain = function
+  let* expr =
+    match Symbolic.translate site with
+    | Ok expr -> Ok expr
+    | Error message -> failure site.source.loc message
+  in
+  let* facts = assumptions expr in
+  let rec verify = function
     | [] -> Ok ()
     | r :: rest -> (
-        match make_goal r with
+        match with_assumptions expr.value facts r with
         | Error message -> failure r.T.predicate.loc message
         | Ok goal -> (
             match Z3_solver.prove goal with
-            | Verified -> verify make_goal explain rest
+            | Verified -> verify rest
             | Unknown reason ->
                 failure site.source.loc
                   (Printf.sprintf "Could not verify refinement '%s': %s" r.alias
@@ -81,34 +118,11 @@ let check (site : T.refinement_check) =
             | Counterexample values ->
                 failure site.source.loc
                   (Printf.sprintf "%s\nFailed predicate of '%s' at %s."
-                     (explain values) r.alias
+                     (explain expr site.target.name values)
+                     r.alias
                      (Ast.Range.string_of_range r.predicate.loc))))
   in
-  match Symbolic.translate site with
-  | Error message -> failure site.source.loc message
-  | Ok { value = Int n; _ } ->
-      let explain _ =
-        Printf.sprintf "Value %s does not satisfy refinement '%s'."
-          (Z.to_string n) site.target.name
-      in
-      verify (fun r -> obligation r n) explain site.target.predicates
-  | Ok { value = Var id; inputs; _ } when List.mem_assoc id inputs ->
-      let source = List.assoc id inputs in
-      let binder = Var "value" in
-      let* assumptions = subtype_assumptions binder source in
-      let explain values =
-        let witness =
-          match values with
-          | [ (_, n) ] -> " Counterexample: " ^ Z.to_string n ^ "."
-          | _ -> ""
-        in
-        Printf.sprintf "Refinement '%s' is not a subtype of '%s'.%s" source.name
-          site.target.name witness
-      in
-      verify
-        (with_assumptions binder assumptions)
-        explain site.target.predicates
-  | Ok _ -> failure site.source.loc "Symbolic arithmetic is not yet supported."
+  verify site.target.predicates
 
 let check_program ((program : T.program), checks) =
   let rec loop = function

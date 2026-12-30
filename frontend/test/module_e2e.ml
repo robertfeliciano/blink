@@ -652,8 +652,8 @@ fun main() {
            "unsupported predicates fail closed"
            [
              ( "main.bl",
-               "type T = { x: i32 | x + 1 > 0 }; fun main() { const y: T = 0; }"
-             );
+               "type T = { x: i32 | (x & 1) == 0 }; fun main() { const y: T = \
+                0; }" );
            ]
            "Unsupported integer expression";
          negative ~options:[ "-check-only" ] "runtime inputs need a proof"

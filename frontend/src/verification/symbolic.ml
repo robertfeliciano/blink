@@ -10,6 +10,13 @@ type expression = {
 
 exception Unsupported of string
 
+let binary op x y =
+  match op with
+  | T.Add -> Add (x, y)
+  | Sub -> Sub (x, y)
+  | Mul -> Mul (x, y)
+  | _ -> raise (Unsupported "Unsupported integer expression in refinement.")
+
 (* Lookup also yields the scope in which the initializer was typed. In
    particular, a later iterator cannot change an earlier definition. *)
 let rec lookup name = function
@@ -44,13 +51,10 @@ let translate (site : T.refinement_check) =
           match U.integer_constant ~lookup cast with
           | Some n -> (Int n, dest)
           | None -> unsupported ())
-    | Bop (((Add | Sub | Mul) as op), a, b, TInt base) ->
+    | Bop (op, a, b, TInt base) ->
         let x, _ = term scope a in
         let y, _ = term scope b in
-        let value =
-          match op with Add -> Add (x, y) | Sub -> Sub (x, y) | _ -> Mul (x, y)
-        in
-        (value, base)
+        (binary op x y, base)
     | _ -> unsupported ()
   and local scope id =
     match lookup id scope with
