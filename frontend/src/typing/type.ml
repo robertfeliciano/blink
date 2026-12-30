@@ -148,7 +148,7 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
       args'
   in
   let _tc_final, typed_body, does_ret =
-    type_block body_context frtyp' body false enclosing_class
+    type_body body_context (List.map snd args') frtyp' body enclosing_class
   in
   let annotations' =
     List.filter
@@ -1063,13 +1063,13 @@ let type_program ?(cuda_enabled = false)
     let concrete = Nominal_generics.prepare nominals prog in
     (* A new nominal instance restarts typing. Only keep obligations from
        the successful pass, including those in concrete generic bodies. *)
-    let refinements = { aliases; checks = [] } in
+    let refinements = { aliases; next_uid = 0; bodies = [] } in
     try
       let typed =
         type_concrete_program nominals ~gpu_functions ~cuda_enabled ~refinements
           ~optimization_level concrete
       in
-      (typed, List.rev refinements.checks)
+      (typed, List.rev refinements.bodies)
     with Nominal_generics.New_instances -> specialize ()
   in
   try
@@ -1087,7 +1087,8 @@ let type_program ?(cuda_enabled = false)
 
 let type_prog ?cuda_enabled
     ?(optimization_level = Util.Optimization_level.default) (prog : Ast.program)
-    : (Typed_ast.program * Typed_ast.refinement_check list, Core.Error.t) result
+    :
+    (Typed_ast.program * Typed_ast.verification_body list, Core.Error.t) result
     =
   try Ok (type_program ?cuda_enabled ~optimization_level prog) with
   | Nominal_generics.Error (loc, msg)

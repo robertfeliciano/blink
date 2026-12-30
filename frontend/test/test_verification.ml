@@ -92,6 +92,40 @@ let type_program source =
 
 let verify source = Verification.Refinement.check_program (type_program source)
 
+let test_structure _ =
+  let open Typing.Typed_ast in
+  let _, bodies =
+    type_program
+      {|
+    type Nat = { v: i32 | v >= 0 };
+    fun check<T>(a: T) {
+        let x = 1;
+        if x > 0 { x = 2; } else { x = 3; }
+        while x > 0 { x -= 1; break; }
+        const n: Nat = 0;
+        let f = fn[]() -> i32 { const n: Nat = 1; return n; };
+    }
+    fun main() { check(1); }
+  |}
+  in
+  match bodies with
+  | [
+   { steps = [ Bind (inner, _); Exit `Return ]; _ };
+   {
+     parameters = [ _ ];
+     steps =
+       [
+         Bind (x, _);
+         Branch (_, [ Write (y, Eq, _) ], [ Write (z, Eq, _) ]);
+         Loop (Some _, [ Write (w, MinEq, _); Exit `Break ]);
+         Bind (outer, _);
+       ];
+   };
+  ] ->
+      assert_equal [ x.uid; x.uid; x.uid ] [ y.uid; z.uid; w.uid ];
+      assert_bool "lambda has its own bindings" (inner.uid <> outer.uid)
+  | _ -> assert_failure "expected isolated lambda and specialized function flow"
+
 let test_symbolic _ =
   let module T = Typing.Typed_ast in
   let site body =
@@ -108,7 +142,16 @@ let test_symbolic _ =
        ^ body ^ " }")
     in
     match checks with
-    | [ _; _; result ] -> result
+    | [
+     {
+       steps =
+         [
+           _; _; _; _; (T.Bind (_, result) | T.Loop (_, [ T.Bind (_, result) ]));
+         ];
+       _;
+     };
+    ] ->
+        result
     | _ -> assert_failure "only explicitly refined constants need checks"
   in
   let result = site "const d: Natural = copy * 2 + c;" in
@@ -219,14 +262,19 @@ let test_subtyping _ =
        ^ "fun main() { const x: Source = 42; const y: Target = x; }")
     in
     match checks with
-    | [ source; target ] ->
-        Verification.Refinement.check_expression target
+    | [
+     {
+       steps =
+         [
+           Bind ({ refined = Some source; _ }, _);
+           Bind ({ refined = Some target; _ }, site);
+         ];
+       _;
+     };
+    ] ->
+        Verification.Refinement.check_expression target site
           Verification.Symbolic.
-            {
-              value = Var "x";
-              inputs = [ ("x", source.target) ];
-              definitions = [];
-            }
+            { value = Var "x"; inputs = [ ("x", source) ]; definitions = [] }
     | _ -> assert_failure "expected source and target refinements"
   in
   let accepts declarations =
@@ -276,6 +324,7 @@ let suite =
          "exact negative counterexample" >:: test_integer_precision;
          "translate typed predicates" >:: test_predicates;
          "reject unsupported operations" >:: test_unsupported;
+         "record verification control flow" >:: test_structure;
          "track typed arithmetic through immutable locals" >:: test_symbolic;
          "prove arithmetic against inherited refinements"
          >:: test_arithmetic_proofs;

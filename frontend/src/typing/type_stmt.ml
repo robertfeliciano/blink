@@ -261,7 +261,7 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
             | Some (base, (_ :: _ as predicates)) ->
                 if in_device_code tc then
                   type_error name "Refinements are host-only.";
-                (Some base, Some (state, alias, predicates))
+                (Some base, Some (alias, predicates))
             | _ -> (annotation, None))
         | _ -> (annotation, None)
       in
@@ -271,23 +271,24 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       in
       let tc' =
         match ty with
-        | Typed_ast.TInt base when const ->
+        | Typed_ast.TInt base ->
             let loc = match init with Some e -> e.loc | None -> stmt_n.loc in
-            let definition = { elt = te; loc } in
+            let source = { elt = te; loc } in
+            let definition = if const then Some source else None in
             let integer =
-              integer_constant ~lookup:(Tctxt.lookup_integer tc) te
+              Option.bind definition (fun _ ->
+                  integer_constant ~lookup:(Tctxt.lookup_integer tc) te)
             in
             let refined =
               Option.map
-                (fun (state, name, predicates) ->
-                  let target = Typed_ast.{ name; base; predicates } in
-                  state.Tctxt.checks <-
-                    Typed_ast.{ target; source = definition; scope = tc.locals }
-                    :: state.Tctxt.checks;
-                  target)
+                (fun (name, predicates) -> Typed_ast.{ name; base; predicates })
                 refinement
             in
-            Tctxt.add_local ?integer ?refined ~definition tc i (ty, const)
+            let next =
+              Tctxt.add_local ?integer ?refined ?definition tc i (ty, const)
+            in
+            Tctxt.record next
+              (Bind (List.assoc i next.locals, Tctxt.scoped tc source))
         | _ -> Tctxt.add_local tc i (ty, const)
       in
       let decl = (i, ty, Gpu.Initialized te, const) in
@@ -306,7 +307,18 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       let tlhs, lhsty = type_lvalue tc lhs enclosing_class in
       validate_assignment_operator stmt_n op lhsty;
       let trhs, _ = type_exp_as lhsty tc rhs enclosing_class in
-      (tc, Typed_ast.Assn (tlhs, convert_aop op, trhs, lhsty), false)
+      let op = convert_aop op in
+      let tc =
+        match tlhs with
+        | Typed_ast.Id (id, TInt _) -> (
+            match List.assoc_opt id tc.locals with
+            | Some local ->
+                Tctxt.record tc
+                  (Write (local, op, Tctxt.scoped tc { rhs with elt = trhs }))
+            | None -> tc)
+        | _ -> tc
+      in
+      (tc, Typed_ast.Assn (tlhs, op, trhs, lhsty), false)
   | Ret expr ->
       let te_opt =
         match (expr, frtyp) with
@@ -323,7 +335,7 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
              ^ ", found void.")
         | None, RetVoid -> None
       in
-      (tc, Typed_ast.Ret te_opt, true)
+      (Tctxt.record tc (Exit `Return), Typed_ast.Ret te_opt, true)
   | SCall (f, args) ->
       let typed_callee, arg_types, typed_args, ret =
         type_call tc { stmt_n with elt = () } f args false enclosing_class
@@ -335,20 +347,27 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       (tc, Typed_ast.SCall (typed_callee, typed_args, arg_types, ret), false)
   | If (cond, then_branch, else_branch) ->
       let tcond, _ = type_exp_as Typed_ast.TBool tc cond enclosing_class in
-      let _tc_then, t_then, if_ret =
+      let tc_then, t_then, if_ret =
         type_block tc frtyp then_branch in_loop enclosing_class
       in
-      let _tc_else, t_else, else_ret =
+      let tc_else, t_else, else_ret =
         type_block tc frtyp else_branch in_loop enclosing_class
+      in
+      let guard = Tctxt.scoped tc { cond with elt = tcond } in
+      let tc =
+        Tctxt.record tc
+          (Branch (guard, tc_then.verification, tc_else.verification))
       in
       (tc, Typed_ast.If (tcond, t_then, t_else), if_ret && else_ret)
   | While (cond, body) ->
       let tcond, _ = type_exp_as Typed_ast.TBool tc cond enclosing_class in
-      let _tc_while, t_body, _body_returns =
+      let tc_while, t_body, _body_returns =
         type_block tc frtyp body true enclosing_class
       in
       (* A while body may execute zero times, so a return in the body does not
          guarantee that control cannot fall through the loop. *)
+      let guard = Tctxt.scoped tc { cond with elt = tcond } in
+      let tc = Tctxt.record tc (Loop (Some guard, tc_while.verification)) in
       (tc, Typed_ast.While (tcond, t_body), false)
   | For (i_node, (start, fin, incl), step_opt, body) ->
       let tstart, start_ty = type_exp tc start enclosing_class in
@@ -373,10 +392,10 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         | None -> (default_step start_ty stmt_n, start_ty)
       in
       let tc_loop = bind_iterator tc i_node start_ty in
-      let _tc_body, t_body, _body_returns =
+      let tc_body, t_body, _body_returns =
         type_block tc_loop frtyp body true enclosing_class
       in
-      ( tc,
+      ( Tctxt.record tc (Loop (None, tc_body.verification)),
         Typed_ast.For (i_node.elt, tstart, tfin, incl, t_step, s_ty, t_body),
         false )
   | ForEach (kind, i_node, iter_exp, body) ->
@@ -412,17 +431,19 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
           "Iteration would copy an owner. Use an index loop or borrow class \
            elements with & or &mut.";
       let tc_loop = bind_iterator tc i_node elem_ty in
-      let _tc_body, t_body, _body_returns =
+      let tc_body, t_body, _body_returns =
         type_block tc_loop frtyp body true enclosing_class
       in
-      (tc, Typed_ast.ForEach (kind, i_node.elt, titer, iter_ty, t_body), false)
+      ( Tctxt.record tc (Loop (None, tc_body.verification)),
+        Typed_ast.ForEach (kind, i_node.elt, titer, iter_ty, t_body),
+        false )
   | Break ->
       if not in_loop then type_error stmt_n "break can only be used inside loop"
-      else (tc, Typed_ast.Break, true)
+      else (Tctxt.record tc (Exit `Break), Typed_ast.Break, true)
   | Continue ->
       if not in_loop then
         type_error stmt_n "continue can only be used inside loop"
-      else (tc, Typed_ast.Continue, true)
+      else (Tctxt.record tc (Exit `Continue), Typed_ast.Continue, true)
   | Free ens ->
       let type_free_exp en =
         let te, ety = type_exp tc en enclosing_class in
@@ -1556,9 +1577,30 @@ and type_block (tc : Tctxt.t) (frtyp : Typed_ast.ret_ty)
           type_stmt enclosing_class tc_acc frtyp s in_loop
         in
         (tc', tstmt :: tstmts, stop))
-      (tc, [], false) stmts
+      ({ tc with verification = [] }, [], false)
+      stmts
   in
-  (tc_new, List.rev rev_stmts, terminated)
+  ( { tc_new with verification = List.rev tc_new.verification },
+    List.rev rev_stmts,
+    terminated )
+
+and type_body tc names ret body enclosing_class =
+  let ((final, _, _) as result) =
+    type_block tc ret body false enclosing_class
+  in
+  let rec needed = function
+    | Typed_ast.Bind ({ refined = Some _; _ }, _) -> true
+    | Branch (_, yes, no) -> List.exists needed yes || List.exists needed no
+    | Loop (_, body) -> List.exists needed body
+    | _ -> false
+  in
+  (match tc.refinements with
+  | Some state when List.exists needed final.verification ->
+      let parameters = List.map (fun name -> List.assoc name tc.locals) names in
+      state.bodies <-
+        Typed_ast.{ parameters; steps = final.verification } :: state.bodies
+  | _ -> ());
+  result
 
 and create_typed_lambda (lambda_node : exp node) (tc : Tctxt.t)
     (args : (id * Typed_ast.ty) list) (ret : Typed_ast.ret_ty) (body : block)
@@ -1568,7 +1610,9 @@ and create_typed_lambda (lambda_node : exp node) (tc : Tctxt.t)
       (fun tc' (i, t) -> bind_parameter lambda_node tc' i t)
       tc args
   in
-  let _, t_body, does_ret = type_block ltc ret body false enclosing_class in
+  let _, t_body, does_ret =
+    type_body ltc (List.map fst args) ret body enclosing_class
+  in
   check_body_return_completeness lambda_node ret ~does_ret ~body_kind:"lambda";
   let lambda_typ = Typed_ast.(TRef (RFun (List.map snd args, ret))) in
   let t_lambda = Typed_ast.Lambda (scope, args, ret, t_body) in

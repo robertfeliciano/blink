@@ -18,11 +18,13 @@ type interface_info = { fields : ifield list; methods : method_header list }
 
 type refinements = {
   aliases : (id, Ast.ty * refinement list) Hashtbl.t;
-  mutable checks : refinement_check list;
+  mutable next_uid : int;
+  mutable bodies : verification_body list;
 }
 
 type t = {
   refinements : refinements option;
+  verification : verification_block;
   generics : Generics.t option;
   cuda_enabled : bool;
   execution_space : Util.Gpu.execution_space;
@@ -40,6 +42,7 @@ type t = {
 let empty =
   {
     refinements = None;
+    verification = [];
     generics = None;
     cuda_enabled = false;
     execution_space = Util.Gpu.Host;
@@ -77,10 +80,18 @@ let show_tctxt tc =
 (* locals ------------------------------------------------------------------- *)
 (* Keep the known value on the binding so shadowing also hides its value. *)
 let add_local ?integer ?refined ?definition (c : t) id binding =
-  {
-    c with
-    locals = (id, { binding; integer; refined; definition }) :: c.locals;
-  }
+  let uid =
+    match c.refinements with
+    | None -> 0
+    | Some state ->
+        state.next_uid <- state.next_uid + 1;
+        state.next_uid
+  in
+  let local = { uid; name = id; binding; integer; refined; definition } in
+  { c with locals = (id, local) :: c.locals }
+
+let record c step = { c with verification = step :: c.verification }
+let scoped c source = { source; scope = c.locals }
 
 let lookup_local_option id c =
   Option.map (fun local -> local.binding) (List.assoc_opt id c.locals)

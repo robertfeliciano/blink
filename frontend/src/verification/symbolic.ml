@@ -26,7 +26,7 @@ let rec lookup name = function
   | (id, local) :: rest ->
       if name = id then Some (local, rest) else lookup name rest
 
-let translate (site : T.refinement_check) =
+let translate (site : T.scoped_expression) =
   let inputs = ref [] and definitions = ref [] in
   let cache = Hashtbl.create 8 in
   let unsupported () =

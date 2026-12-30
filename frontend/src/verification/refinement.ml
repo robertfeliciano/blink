@@ -123,7 +123,8 @@ let explain value target values =
       Printf.sprintf "Expression does not satisfy refinement '%s'.%s" target
         (counterexample values)
 
-let check_expression (site : T.refinement_check) expr =
+let check_expression (target : T.refined_type) (site : T.scoped_expression) expr
+    =
   let* facts = assumptions expr in
   let* () = check_divisors facts site.source.loc expr.value in
   let rec verify = function
@@ -141,22 +142,36 @@ let check_expression (site : T.refinement_check) expr =
             | Counterexample values ->
                 failure site.source.loc
                   (Printf.sprintf "%s\nFailed predicate of '%s' at %s."
-                     (explain expr.value site.target.name values)
+                     (explain expr.value target.name values)
                      r.alias
                      (Ast.Range.string_of_range r.predicate.loc))))
   in
-  verify site.target.predicates
+  verify target.predicates
 
-let check (site : T.refinement_check) =
+let check target (site : T.scoped_expression) =
   match Symbolic.translate site with
-  | Ok expr -> check_expression site expr
+  | Ok expr -> check_expression target site expr
   | Error message -> failure site.source.loc message
 
-let check_program ((program : T.program), checks) =
+let rec check_block = function
+  | [] -> Ok ()
+  | step :: rest ->
+      let* () =
+        match step with
+        | T.Bind ({ refined = Some target; _ }, site) -> check target site
+        | Branch (_, yes, no) ->
+            let* () = check_block yes in
+            check_block no
+        | Loop (_, body) -> check_block body
+        | Bind _ | Write _ | Exit _ -> Ok ()
+      in
+      check_block rest
+
+let check_program ((program : T.program), bodies) =
   let rec loop = function
     | [] -> Ok program
-    | site :: rest ->
-        let* () = check site in
+    | body :: rest ->
+        let* () = check_block body.T.steps in
         loop rest
   in
-  loop checks
+  loop bodies
