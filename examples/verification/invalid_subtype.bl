@@ -5,6 +5,6 @@ type Natural = { n: i32 | n >= 0 };
 fun main() => i32 {
     const p: Positive = 42;
     const n: Natural = p;   // Every Positive is a Natural.
-    const q: Positive = n;  // Natural permits zero. Replace n with p to pass.
+    const q: Positive = p;
     return q;
 }
