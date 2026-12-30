@@ -715,6 +715,9 @@ fun main() {
            "Value -1 does not satisfy refinement";
          local_copy "a compound write needs its own proof"
            "let x: Natural = 0; x -= 1;" "Failed predicate of 'main.Natural'";
+         local_copy "a later loop iteration can violate the refinement"
+           "let n: Natural = 1; for i in 0..3 { n -= 1; }"
+           "Failed predicate of 'main.Natural'";
          local_copy "an iterator hides the outer refinement"
            "const n: Natural = 42; for n in -1..2 { const x: Natural = n; }"
            "Verification Error";
@@ -896,6 +899,20 @@ fun main() => i32 {
     const r = x % y;
     const result: Answer = q * 20 - r * 2;
     return result;
+}|}
+               );
+             ];
+           native "guarded countdown keeps its saved value"
+             [
+               ( "main.bl",
+                 {|type Natural = { v: i32 | v >= 0 };
+type Zero = { v: i32 | v == 0 };
+fun main() => i32 {
+    let count: Natural = 42;
+    const saved = count;
+    while count > 0 { count -= 1; }
+    const done: Zero = count;
+    return saved + done;
 }|}
                );
              ];

@@ -193,11 +193,13 @@ type scoped_expression = { source : exp Ast.node; scope : (id * local) list }
 
 (* Only verification needs source scopes and annotations. Keep these steps
    separate from the typed statements consumed by ownership and lowering. *)
+type loop_condition = While_guard of scoped_expression | Iterate of local
+
 type verification_step =
   | Bind of local * scoped_expression
   | Write of local * aop * scoped_expression
   | Branch of scoped_expression * verification_block * verification_block
-  | Loop of scoped_expression option * verification_block
+  | Loop of loop_condition * verification_block
   | Exit of [ `Return | `Break | `Continue ]
 
 and verification_block = verification_step list

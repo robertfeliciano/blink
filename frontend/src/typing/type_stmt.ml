@@ -360,7 +360,9 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       (* A while body may execute zero times, so a return in the body does not
          guarantee that control cannot fall through the loop. *)
       let guard = Tctxt.scoped tc { cond with elt = tcond } in
-      let tc = Tctxt.record tc (Loop (Some guard, tc_while.verification)) in
+      let tc =
+        Tctxt.record tc (Loop (While_guard guard, tc_while.verification))
+      in
       (tc, Typed_ast.While (tcond, t_body), false)
   | For (i_node, (start, fin, incl), step_opt, body) ->
       let tstart, start_ty = type_exp tc start enclosing_class in
@@ -388,7 +390,10 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       let tc_body, t_body, _body_returns =
         type_block tc_loop frtyp body true enclosing_class
       in
-      ( Tctxt.record tc (Loop (None, tc_body.verification)),
+      ( Tctxt.record tc
+          (Loop
+             ( Iterate (List.assoc i_node.elt tc_loop.locals),
+               tc_body.verification )),
         Typed_ast.For (i_node.elt, tstart, tfin, incl, t_step, s_ty, t_body),
         false )
   | ForEach (kind, i_node, iter_exp, body) ->
@@ -427,7 +432,10 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       let tc_body, t_body, _body_returns =
         type_block tc_loop frtyp body true enclosing_class
       in
-      ( Tctxt.record tc (Loop (None, tc_body.verification)),
+      ( Tctxt.record tc
+          (Loop
+             ( Iterate (List.assoc i_node.elt tc_loop.locals),
+               tc_body.verification )),
         Typed_ast.ForEach (kind, i_node.elt, titer, iter_ty, t_body),
         false )
   | Break ->

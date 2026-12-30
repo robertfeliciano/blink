@@ -117,7 +117,7 @@ let test_structure _ =
        [
          Bind (x, _);
          Branch (_, [ Write (y, Eq, _) ], [ Write (z, Eq, _) ]);
-         Loop (Some _, [ Write (w, MinEq, _); Exit `Break ]);
+         Loop (While_guard _, [ Write (w, MinEq, _); Exit `Break ]);
          Bind (outer, _);
        ];
    };
@@ -293,6 +293,37 @@ let test_mutable_refinements _ =
     "Positive";
   rejects "let n: Small = 0; n -= 1;" [ "Failed predicate of 'Natural'" ]
 
+let test_loops _ =
+  passes "let n: Natural = 10; while n > 0 { n -= 1; } const z: Zero = n;";
+  passes
+    "let n: Natural = 10; const saved = n; while n > 0 { n -= 1; continue; } \
+     const p: Positive = saved;";
+  passes "let n: Natural = 0; while n > 0 { n -= 1; } const z: Zero = n;";
+  passes
+    "let n: Natural = 10; while n > 0 { while x > 1 { break; } n -= 1; } const \
+     z: Zero = n;";
+  passes
+    "let n: Natural = 10; while n > 0 { if x > 0 { break; } n -= 1; } const p: \
+     Natural = n;";
+  passes
+    "let n: Natural = 10; for i in 0..5 { if n == 0 { continue; } n -= 1; }";
+  passes
+    "let n: Natural = 10; let xs = [1,2]; for i in xs { if i > 0 { n += i; } }";
+  passes "let n: Natural = 1; for n in 0..2 { n = -1; } const p: Positive = n;";
+  fails "let n: Natural = 1; while x > 0 { n -= 1; }" "Natural";
+  fails "let n: Natural = 1; while n > 0 { break; } const z: Zero = n;" "Zero";
+  fails "let n: Natural = 1; while n > 0 { n = -1; break; }" "Natural";
+  fails "let n: Natural = 1; while n > 0 { n = -1; continue; }" "Natural";
+  fails "let n = 0; while x > 0 { n = 1; break; } const p: Positive = n;"
+    "Positive";
+  fails "let n: Natural = 1; for i in 0..3 { n -= 1; }" "Natural";
+  fails
+    "let n = 1; let xs = [1,2]; for i in xs { n = 0; } const p: Positive = n;"
+    "Positive";
+  fails
+    "let n: Natural = 5; while n > 0 { while x > 0 { n = 0; break; } n -= 1; }"
+    "Natural"
+
 let test_division _ =
   accepts "const d: Positive = a + 1; const q: Natural = b / d;";
   accepts "const d = a + 1; const r: Zero = d % d;";
@@ -406,6 +437,7 @@ let suite =
          "record verification control flow" >:: test_structure;
          "check each refined write against the previous state"
          >:: test_mutable_refinements;
+         "verify arbitrary loop iterations and exits" >:: test_loops;
          "merge reachable branches and correlated writes" >:: test_joins;
          "scope branch facts to the values tested" >:: test_guards;
          "track mutable value versions" >:: test_versions;

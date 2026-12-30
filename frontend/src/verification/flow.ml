@@ -22,17 +22,16 @@ let fresh state id =
   Printf.sprintf "%s$%d" id !(state.serial)
 
 let unknown name (local : T.local) =
-  let lo, hi =
-    match fst local.binding with
-    | TInt base -> Typing.Type_util.integer_bounds base
+  let term = Var name in
+  let constraints =
+    match (local.refined, fst local.binding) with
+    | Some target, _ -> require (R.input_assumptions [] (name, target))
+    | None, TInt base ->
+        let lo, hi = Typing.Type_util.integer_bounds base in
+        [ Ge (term, Int lo); Ge (Int hi, term) ]
     | _ -> assert false
   in
-  let term = Var name in
-  {
-    term;
-    known = None;
-    facts = Facts.singleton name [ Ge (term, Int lo); Ge (Int hi, term) ];
-  }
+  { term; known = None; facts = Facts.singleton name constraints }
 
 let forget state (local : T.local) =
   let name = fresh state local.name in
@@ -87,7 +86,7 @@ let split state guard =
   let evidence =
     lazy
       (let incoming = Lazy.force state.path in
-       match condition state guard with
+       match Option.bind guard (condition state) with
        | None -> incoming.evidence
        | Some (test, deps) ->
            Facts.add name
@@ -166,8 +165,8 @@ let store state (local : T.local) op site =
   if Option.is_some local.refined then ignore (Lazy.force stored);
   { state with env = Env.add local.uid { local; stored } state.env }
 
-(* Until a control-flow join establishes more, a possible write kills the
-   incoming value. In a loop it also kills it before an arbitrary iteration. *)
+(* At an arbitrary iteration only untouched bindings retain exact values.
+   Include writes in nested loops, keyed by declaration to exclude shadows. *)
 let rec writes acc block =
   List.fold_left
     (fun acc -> function
@@ -239,7 +238,10 @@ let join incoming left right =
       in
       Some { incoming with env = Env.mapi merge incoming.env; path }
 
-let rec block state = function
+let bind_input state (local : T.local) =
+  match fst local.binding with TInt _ -> forget state local | _ -> state
+
+let rec block breaks state = function
   | [] -> Some state
   | step :: rest -> (
       let next =
@@ -247,24 +249,43 @@ let rec block state = function
         | T.Bind (local, site) -> Some (store state local Eq site)
         | Write (local, op, site) -> Some (store state local op site)
         | Branch (guard, yes, no) ->
-            let left, right = split state guard in
-            let a = block left yes in
-            let b = block right no in
+            let left, right = split state (Some guard) in
+            let a = block breaks left yes in
+            let b = block breaks right no in
             join state a b
-        | Loop (_, body) ->
-            let state = forget_writes state body in
-            ignore (block state body);
-            Some state
-        | Exit _ -> None
+        | Loop (kind, body) -> loop state kind body
+        | Exit `Break ->
+            breaks := state :: !breaks;
+            None
+        | Exit (`Continue | `Return) -> None
       in
-      match next with None -> None | Some state -> block state rest)
+      match next with None -> None | Some state -> block breaks state rest)
+
+and loop state kind body =
+  let guard =
+    match kind with T.While_guard test -> Some test | Iterate _ -> None
+  in
+  (* Keep the zero-iteration path separate. Fallthrough and continue are
+     covered by the arbitrary loop head, including the final failed test. *)
+  let entered, skipped = split state guard in
+  let head = forget_writes entered body in
+  let iteration, finished = split head guard in
+  let iteration =
+    match kind with
+    | While_guard _ -> iteration
+    | Iterate iterator -> bind_input iteration iterator
+  in
+  let breaks = ref [] in
+  ignore (block breaks iteration body);
+  (* A break leaves without rechecking the guard. Only the innermost
+     loop receives it, and no loop-local names escape the join. *)
+  List.fold_left
+    (fun acc exit -> join state acc (Some exit))
+    (Some skipped) (finished :: !breaks)
 
 let check_body (body : T.verification_body) =
-  let parameter state (local : T.local) =
-    match fst local.binding with TInt _ -> forget state local | _ -> state
-  in
   let state =
-    List.fold_left parameter
+    List.fold_left bind_input
       {
         env = Env.empty;
         serial = ref 0;
@@ -272,7 +293,7 @@ let check_body (body : T.verification_body) =
       }
       body.parameters
   in
-  ignore (block state body.steps)
+  ignore (block (ref []) state body.steps)
 
 let check_program ((program : T.program), bodies) =
   try
