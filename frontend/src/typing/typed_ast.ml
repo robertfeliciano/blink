@@ -70,6 +70,22 @@ type aop =
   | BOrEq
 [@@deriving show]
 
+let compound_operator : aop -> binop option = function
+  | PluEq -> Some Add
+  | MinEq -> Some Sub
+  | TimEq -> Some Mul
+  | DivEq -> Some Div
+  | AtEq -> Some At
+  | PowEq -> Some Pow
+  | ModEq -> Some Mod
+  | ShlEq -> Some Shl
+  | LShrEq -> Some Lshr
+  | AShrEq -> Some Ashr
+  | BXorEq -> Some BXor
+  | BAndEq -> Some BAnd
+  | BOrEq -> Some BOr
+  | Eq -> None
+
 type exp =
   | Bool of bool
   | Int of Z.t * int_ty

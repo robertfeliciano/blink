@@ -220,13 +220,17 @@ let suite =
            "type A = { v: B | v > 0 }; type B = A;";
          rejects "nested constraint cannot be erased" "Refinement types"
            "type Natural = { v: i32 | v >= 0 }; type Pair = (Natural, i32);";
-         rejects "mutable local" "local const"
-           "type N = { v: i32 | v >= 0 }; fun main() { let x: N = 1; }";
-         rejects "module constant" "local const"
+         accepts ~filename "mutable refined local"
+           "type N = { v: i32 | v >= 0 }; fun main() { let x: N = 1; x += 2; }";
+         rejects "refined constant stays immutable" "constant binding"
+           "type N = { v: i32 | v >= 0 }; fun main() { const x: N = 1; x = 2; }";
+         rejects "mutable global" "local integer"
+           "type N = { v: i32 | v >= 0 }; let x: N = 1;";
+         rejects "module constant" "local integer"
            "type N = { v: i32 | v >= 0 }; const x: N = 1;";
-         rejects "parameter" "local const"
+         rejects "parameter" "local integer"
            "type N = { v: i32 | v >= 0 }; fun f(n: N) {}";
-         rejects "cast" "local const"
+         rejects "cast" "local integer"
            "type N = { v: i32 | v >= 0 }; fun main() { const x = 1 as N; }";
          rejects "GPU local" "host-only"
            "enable cuda; type N = { v: i32 | v >= 0 }; @global fun f() { const \

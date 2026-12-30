@@ -4,6 +4,7 @@ open Ast
 
 let valid_programs =
   [
+    ("remainder assignment", "fun f() { let n = 11; n %= 3; }");
     ("minimal function", "fun main() => i32 { return 1; }");
     ("comments", "// before\nfun main() => i32 { /* inside */ return 0; }");
     ( "GPU annotations and coordinate projection",

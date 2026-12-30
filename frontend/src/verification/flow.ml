@@ -144,15 +144,24 @@ let evaluate state (local : T.local) name op (site : T.scoped_expression) =
       | (Int _ | Var _) when snd local.binding -> { term; known; facts = !deps }
       | _ -> define [])
 
+let unreachable state =
+  match (Lazy.force state.path).active with
+  | Bool true -> false
+  | _ ->
+      Z3_solver.prove
+        { assumptions = assumptions state Facts.empty; goal = Bool false }
+      = Verified
+
 let store state (local : T.local) op site =
   let name = fresh state local.name in
   let stored =
     lazy
-      (try evaluate state local name op site
-       with Symbolic.Unsupported message ->
-         if Option.is_some local.refined then
-           require (R.failure site.source.loc message)
-         else unknown name local)
+      (try evaluate state local name op site with
+      | Symbolic.Unsupported message ->
+          if Option.is_some local.refined && not (unreachable state) then
+            require (R.failure site.source.loc message)
+          else unknown name local
+      | Unproved _ when unreachable state -> unknown name local)
   in
   if Option.is_some local.refined then ignore (Lazy.force stored);
   { state with env = Env.add local.uid { local; stored } state.env }

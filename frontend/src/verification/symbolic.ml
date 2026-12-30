@@ -14,14 +14,9 @@ let binary op x y =
   | _ -> raise (Unsupported "Unsupported integer expression in refinement.")
 
 let assignment op old rhs =
-  match op with
-  | T.Eq -> rhs
-  | PluEq -> Add (old (), rhs)
-  | MinEq -> Sub (old (), rhs)
-  | TimEq -> Mul (old (), rhs)
-  | DivEq -> Div (old (), rhs)
-  | ModEq -> Rem (old (), rhs)
-  | _ -> raise (Unsupported "Unsupported integer assignment in refinement.")
+  match T.compound_operator op with
+  | None -> rhs
+  | Some op -> binary op (old ()) rhs
 
 let unsupported () =
   raise (Unsupported "A refined local requires a supported integer expression.")

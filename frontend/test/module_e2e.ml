@@ -710,6 +710,11 @@ fun main() {
              );
            ]
            "Divisor may be zero";
+         local_copy "an invalid mutable write cannot be overwritten"
+           "let x: Natural = 1; x = -1; x = 2;"
+           "Value -1 does not satisfy refinement";
+         local_copy "a compound write needs its own proof"
+           "let x: Natural = 0; x -= 1;" "Failed predicate of 'main.Natural'";
          local_copy "an iterator hides the outer refinement"
            "const n: Natural = 42; for n in -1..2 { const x: Natural = n; }"
            "Verification Error";
@@ -891,6 +896,21 @@ fun main() => i32 {
     const r = x % y;
     const result: Answer = q * 20 - r * 2;
     return result;
+}|}
+               );
+             ];
+           native "refined compound assignments use ordinary arithmetic"
+             [
+               ( "main.bl",
+                 {|type Natural = { v: i32 | v >= 0 };
+fun main() => i32 {
+    let n: Natural = 100;
+    n %= 60;
+    n += 4;
+    n -= 2;
+    n *= 2;
+    n /= 2;
+    return n;
 }|}
                );
              ];

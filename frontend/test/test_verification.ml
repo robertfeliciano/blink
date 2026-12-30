@@ -267,6 +267,32 @@ let test_joins _ =
        (List.init 24 (fun _ -> "if x > 0 { y = 1; } else { y = 2; } "))
     ^ "const p: Positive = y;")
 
+let test_mutable_refinements _ =
+  passes "let n: Natural; const z: Zero = n;";
+  passes "let n: Natural = 10; n -= 1; const z: Zero = n - 9;";
+  passes
+    "let n: Natural = 10; n += 2; n *= 3; n /= 2; n %= 5; const z: Zero = n - \
+     3;";
+  passes "let n: Natural = 10; const old = n; n = 0; const p: Positive = old;";
+  passes "if x < 0 { return; } let n: Natural = x; if n > 0 { n -= 1; }";
+  passes
+    "let n: Natural = 1; if x > 0 { n = x; } else { n = 2; } const p: Positive \
+     = n;";
+  passes "let n: Natural = 0; if x < 0 and x >= 0 { n = -1; }";
+  fails "let n: Positive;" "Positive";
+  fails "let n: Natural = -1;" "Natural";
+  fails "let n: Natural = 1; n = -1; n = 2;" "Natural";
+  fails "let n: Natural = 0; n -= 1;" "Natural";
+  fails "let n: Natural = 1; n += -2;" "Natural";
+  fails "let n: Positive = 1; n *= 0;" "Positive";
+  fails "let n: Natural = 2; n /= x;" "Divisor may be zero";
+  fails "let n: Natural = 2; n %= 0;" "Divisor may be zero";
+  fails "let n: Natural = 2; n &= 1;" "Unsupported";
+  fails "if x < 0 { return; } let n: Natural = x; n -= 1;" "Natural";
+  fails "let n: Natural = 10; if x > 0 { n = 0; } const p: Positive = n;"
+    "Positive";
+  rejects "let n: Small = 0; n -= 1;" [ "Failed predicate of 'Natural'" ]
+
 let test_division _ =
   accepts "const d: Positive = a + 1; const q: Natural = b / d;";
   accepts "const d = a + 1; const r: Zero = d % d;";
@@ -378,6 +404,8 @@ let suite =
          "translate typed predicates" >:: test_predicates;
          "reject unsupported operations" >:: test_unsupported;
          "record verification control flow" >:: test_structure;
+         "check each refined write against the previous state"
+         >:: test_mutable_refinements;
          "merge reachable branches and correlated writes" >:: test_joins;
          "scope branch facts to the values tested" >:: test_guards;
          "track mutable value versions" >:: test_versions;

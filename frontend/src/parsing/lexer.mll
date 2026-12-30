@@ -81,6 +81,7 @@ rule read = parse
   | "-=" { MINEQ }
   | "*=" { TIMEQ }
   | "/=" { DIVEQ }
+  | "%=" { MODEQ }
   | "@=" { ATEQ }
   | "**=" { POWEQ }
   | "<<=" { LTLTEQ }

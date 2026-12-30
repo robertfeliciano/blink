@@ -6,21 +6,10 @@ module Type_stmt = Typing.Type_stmt
 module D = Desugared_ast
 module A = Ast
 
-let base_op = function
-  | Typed.PluEq -> D.Add
-  | Typed.MinEq -> D.Sub
-  | Typed.TimEq -> D.Mul
-  | Typed.DivEq -> D.Div
-  | Typed.AtEq -> D.At
-  | Typed.PowEq -> D.Pow
-  | Typed.ModEq -> D.Mod
-  | Typed.ShlEq -> D.Shl
-  | Typed.LShrEq -> D.Lshr
-  | Typed.AShrEq -> D.Ashr
-  | Typed.BXorEq -> D.BXor
-  | Typed.BAndEq -> D.BAnd
-  | Typed.BOrEq -> D.BOr
-  | Typed.Eq -> desugar_error "unreachable state"
+let base_op op =
+  match Typed.compound_operator op with
+  | Some binary -> convert_binop binary
+  | None -> desugar_error "Expected a compound assignment."
 
 let rec has_interface_field = function
   | Typed.InterfaceProj _ -> true

@@ -75,6 +75,7 @@ let refinement binder predicate =
 %token MINEQ     /* -= */
 %token TIMEQ     /* *= */
 %token DIVEQ     /* /= */
+%token MODEQ     /* %= */
 %token ATEQ      /* @= */
 %token POWEQ     /* **= */
 %token LTLTEQ    /* <<= */
@@ -445,6 +446,7 @@ ref_ty:
   | MINEQ { MinEq }
   | TIMEQ { TimEq }
   | DIVEQ { DivEq }
+  | MODEQ { ModEq }
   | ATEQ  { AtEq }
   | POWEQ { PowEq }
   | LTLTEQ { ShlEq }

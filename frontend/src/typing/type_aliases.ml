@@ -62,7 +62,7 @@ let expand (Prog (directives, declarations)) =
         match named stack name with
         | base, [] -> base
         | _, _ ->
-            type_error name "Refinement types require a local const binding.")
+            type_error name "Refinement types require a local integer binding.")
     | TRef (RGeneric (name, args)) ->
         if Hashtbl.mem aliases (show_qualified_name name) then
           type_error name
@@ -110,7 +110,7 @@ let expand (Prog (directives, declarations)) =
   let expand = ty [] in
   (* Keep a direct refined annotation named until its initializer is typed.
      Nested uses still go through [expand] and cannot lose their checks. *)
-  let const_ty = function
+  let local_ty = function
     | TRef (RClass name) as t -> (
         match named [] name with base, [] -> base | _, _ -> t)
     | t -> expand t
@@ -134,9 +134,9 @@ let expand (Prog (directives, declarations)) =
                     };
                 };
             }
-      | Function fn -> Function (map_fdecl_types ~const_ty expand fn)
+      | Function fn -> Function (map_fdecl_types ~local_ty expand fn)
       | Prototype pn -> Prototype (map_proto_types expand pn)
-      | Class cn -> Class (map_cdecl_types ~const_ty expand cn)
+      | Class cn -> Class (map_cdecl_types ~local_ty expand cn)
       | Interface i -> Interface (map_idecl_types expand i)
       | Global gn ->
           Global
