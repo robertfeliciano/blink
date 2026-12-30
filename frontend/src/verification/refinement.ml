@@ -43,8 +43,11 @@ let input_assumptions acc (id, (ty : T.refined_type)) =
 
 let counterexample values =
   let values =
-    List.map
-      (fun (name, n) -> (List.hd (String.split_on_char '$' name), n))
+    List.filter_map
+      (fun (name, n) ->
+        match String.split_on_char '$' name with
+        | "" :: _ | [] -> None
+        | id :: _ -> Some (id, n))
       values
   in
   match values with

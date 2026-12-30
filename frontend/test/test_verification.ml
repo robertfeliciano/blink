@@ -242,6 +242,31 @@ let test_guards _ =
   fails "const q = x / x; if x != 0 { const p: Positive = q; }"
     "Divisor may be zero"
 
+let test_joins _ =
+  passes "if x < 0 { return; } const n: Natural = x;";
+  passes "if x > 0 {} else { return; } const p: Positive = x;";
+  passes "if x < 0 { x = 0; } const n: Natural = x;";
+  passes "if x > 0 { y = 1; } else { y = 2; } const p: Positive = y;";
+  passes
+    "if x > 0 { x = 1; y = 2; } else { x = 2; y = 1; } const z: Zero = x + y - \
+     3;";
+  passes
+    "if (x & 1) == 0 { x = 1; y = 2; } else { x = 2; y = 1; } const z: Zero = \
+     x + y - 3;";
+  passes "if x != 0 { y = x / x; } else { y = 1; } const p: Positive = y;";
+  fails "if x != 0 { y = x / x; } else { y = 0; } const p: Positive = y;"
+    "Positive";
+  passes
+    "if x > 0 { if y <= 0 { return; } } else { y = 1; } const p: Positive = y;";
+  fails "if x > 0 { y = 1; } const p: Positive = y;" "Positive";
+  fails "if x > 0 { y = 1; } else { y = -1; } const n: Natural = y;" "Natural";
+  fails "if x > 0 { x = -1; } else { return; } const p: Positive = x;"
+    "Positive";
+  passes
+    (String.concat ""
+       (List.init 24 (fun _ -> "if x > 0 { y = 1; } else { y = 2; } "))
+    ^ "const p: Positive = y;")
+
 let test_division _ =
   accepts "const d: Positive = a + 1; const q: Natural = b / d;";
   accepts "const d = a + 1; const r: Zero = d % d;";
@@ -353,6 +378,7 @@ let suite =
          "translate typed predicates" >:: test_predicates;
          "reject unsupported operations" >:: test_unsupported;
          "record verification control flow" >:: test_structure;
+         "merge reachable branches and correlated writes" >:: test_joins;
          "scope branch facts to the values tested" >:: test_guards;
          "track mutable value versions" >:: test_versions;
          "track typed arithmetic through immutable locals" >:: test_symbolic;

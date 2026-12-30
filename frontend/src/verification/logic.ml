@@ -18,5 +18,6 @@ type predicate =
   | And of predicate * predicate
   | Or of predicate * predicate
   | Xor of predicate * predicate
+  | Implies of predicate * predicate
 
 type obligation = { assumptions : predicate list; goal : predicate }

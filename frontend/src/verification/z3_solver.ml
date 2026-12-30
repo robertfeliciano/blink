@@ -55,10 +55,16 @@ let prove { assumptions; goal } =
       | And (p, q) -> Boolean.mk_and context [ predicate p; predicate q ]
       | Or (p, q) -> Boolean.mk_or context [ predicate p; predicate q ]
       | Xor (p, q) -> Boolean.mk_xor context (predicate p) (predicate q)
-    in
+      | Implies (guard, body) ->
+          let test = predicate guard in
+          (* The body may contain division defined only on this path. *)
+          let outer = !divisors in
+          let result = defined_predicate body in
+          divisors := outer;
+          Boolean.mk_implies context test result
     (* Z3 totalizes division by zero. A Blink predicate must also be
        defined, even if it is negated or compares a term with itself. *)
-    let defined_predicate p =
+    and defined_predicate p =
       divisors := [];
       let result = predicate p in
       let nonzero d = Boolean.mk_not context (Boolean.mk_eq context d zero) in
