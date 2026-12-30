@@ -7,8 +7,8 @@ must hold. Termination proofs come later.
 
 ## Current parser support
 
-Blink parses named refinements and displays them with `-print-ast`.
-Type checking stops at a refinement declaration until verification is available.
+Blink parses named refinements and displays them with `-print-ast`. Typing
+requires an integer base and a Boolean predicate, even for unused aliases.
 
 ```blink
 type Natural = { v: i64 | v >= 0 };
@@ -22,9 +22,9 @@ use that name at least once and cannot refer to other variables. For example,
 `{ n: i64 | v > 0 }` fails at `v`. Predicates currently support scalar literals,
 the bound name, parentheses, and Blink's unary and binary operators.
 
-The parser preserves a named base such as `Natural`. A later verification pass
-will combine its predicate with the new constraint, so `Positive` above will
-mean `{ n: i64 | n >= 0 and n > 0 }`.
+Alias expansion retains every predicate in a chain, including through ordinary
+aliases. Each predicate keeps its own binder, so `Positive` above means
+`{ n: i64 | n >= 0 and n > 0 }`.
 
 ## Reading order
 

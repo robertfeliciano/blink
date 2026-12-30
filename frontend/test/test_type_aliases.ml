@@ -100,6 +100,21 @@ let test_refinement_errors _ =
         diagnostic.message
   | Ok _ -> assert_failure "unexpected variable in the second comparison"
 
+let test_inherited_predicates _ =
+  let source =
+    {|type Positive = { n: Count | n > 0 };
+type Count = Natural;
+type Natural = { v: Number | v >= 0 };
+type Number = i64;|}
+  in
+  ignore (type_program source);
+  let _, aliases = Typing.Type_aliases.expand (parse source) in
+  let base, predicates = Hashtbl.find aliases "Positive" in
+  assert_equal (TInt (TSigned Ti64)) base;
+  assert_equal
+    [ ("Positive", "n"); ("Natural", "v") ]
+    (List.map (fun (r : T.refinement) -> (r.alias, r.binder)) predicates)
+
 let test_parser_boundaries _ =
   List.iter assert_parse_error
     [
@@ -194,8 +209,17 @@ let suite =
          "refinement syntax and ranges" >:: test_refinement;
          "refinement bases and precedence" >:: test_refinement_predicates;
          "refinement diagnostics" >:: test_refinement_errors;
-         rejects "unchecked refinements cannot be erased" "Refinement types"
-           "type Natural = { v: i32 | v >= 0 };";
+         "inherited predicates through aliases" >:: test_inherited_predicates;
+         rejects "non-boolean predicate" "must have type bool"
+           "type Invalid = { v: i32 | v + 1 };";
+         rejects "invalid predicate operands" "non-bool arguments"
+           "type Invalid = { v: i32 | v and true };";
+         rejects "non-integer base" "integer base type"
+           "type Invalid = { v: bool | v };";
+         rejects "refinement cycle" "Cyclic type alias"
+           "type A = { v: B | v > 0 }; type B = A;";
+         rejects "nested constraint cannot be erased" "Refinement types"
+           "type Natural = { v: i32 | v >= 0 }; type Pair = (Natural, i32);";
          "parser boundaries" >:: test_parser_boundaries;
          "typed and lowered transparency" >:: test_transparency;
          "nominal generics and interface bounds"

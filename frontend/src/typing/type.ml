@@ -1036,7 +1036,7 @@ let type_program ?(cuda_enabled = false)
     ?(optimization_level = Util.Optimization_level.default) prog =
   let cuda_enabled = cuda_enabled || Ast.cuda_enabled prog in
   let gpu_functions = validate_gpu_annotations prog in
-  let prog = Type_aliases.expand prog in
+  let prog, _aliases = Type_aliases.expand prog in
   let functions, classes, prototypes, _ = Ast.partition_declarations prog in
   let nominals =
     Nominal_generics.create classes (Ast.interface_declarations prog)

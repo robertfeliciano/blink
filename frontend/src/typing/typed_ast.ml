@@ -161,6 +161,9 @@ and launch_axis =
 
 type annotation = id * exp list option
 
+(* Each inherited predicate retains its own binder and declaration site. *)
+type refinement = { alias : id; binder : id; predicate : exp Ast.node }
+
 (* Preserve specialization diagnostics for checks on the concrete body. *)
 type origin = { loc : Util.Range.t; name : string }
 

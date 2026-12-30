@@ -130,8 +130,9 @@ the bridge as an immediate byte code, lowered through the existing `u8` path.
 
 Named refinements such as `type Natural = { v: i32 | v >= 0 };` store the
 base in the alias target and the located binder and predicate in the optional
-`refinement` field. The parser checks binder use. Alias expansion rejects
-refinements until verification is available. See `FORMAL_VERIFICATION.md`.
+`refinement` field. The parser checks binder use. Alias expansion checks
+integer bases and Boolean predicates, preserving each inherited predicate's
+binder and source location. See `FORMAL_VERIFICATION.md`.
 
 When adding syntax, update the lexer, parser, AST, and parser tests together.
 Preserve source ranges on newly constructed parser nodes.
