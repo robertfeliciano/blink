@@ -565,6 +565,14 @@ fun main() => i32 {
   ]
 
 let refinement_tests =
+  let local_copy name body expected =
+    negative ~options:[ "-check-only" ] name
+      [
+        ( "main.bl",
+          "type Natural = { v: i32 | v >= 0 }; fun main() { " ^ body ^ " }" );
+      ]
+      expected
+  in
   "refined locals"
   >::: [
          ( "check-only accepts a natural without emitting code"
@@ -583,6 +591,22 @@ let refinement_tests =
            "Verification Error";
          negative "ordinary compilation verifies before codegen"
            (refined_local "1 - 2") "Value -1 does not satisfy refinement";
+         local_copy "negative constant copied through another name"
+           "const seed = -1; const n = seed; const x: Natural = n;"
+           "Value -1 does not satisfy refinement";
+         local_copy "verify the converted integer value"
+           "const seed = 255; const x: Natural = seed as i8;"
+           "Value -1 does not satisfy refinement";
+         local_copy "mutable locals cannot supply a constant value"
+           "let n = 42; n = -1; const x: Natural = n;"
+           "compile-time integer initializer";
+         local_copy "iterator shadows an outer constant"
+           "const n = 42; for n in -1..2 { const x: Natural = n; }"
+           "compile-time integer initializer";
+         local_copy "captured variables are mutable within a lambda"
+           "const n = 42; let f = fn[n]() -> i32 { n = -1; const x: Natural = \
+            n; return x; };"
+           "compile-time integer initializer";
          negative ~options:[ "-check-only" ]
            "base type checked before verification" (refined_local "true")
            "Type Error";
@@ -740,6 +764,20 @@ fun main() => i32 { return 0; }|}
            ];
            native "verified integer lowers to its base type"
              (refined_local "40 + 2");
+           native "verify a widened constant in a nested scope"
+             [
+               ( "main.bl",
+                 {|type Even = { n: i64 | n % 2 == 0 };
+fun main() => i32 {
+    const seed: i32 = 42;
+    if true {
+        const answer: Even = seed;
+        return answer as i32;
+    }
+    return 0;
+}|}
+               );
+             ];
            native "imported owners preserve the defining module's generic class"
              [
                ( "model.bl",

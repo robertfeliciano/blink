@@ -2,6 +2,7 @@ open Typed_ast
 module Printer = Pprint_typed_ast
 
 type ctxt = (id * (ty * bool)) list (* id -> type and is_const *)
+type local = { binding : ty * bool; integer : Z.t option }
 type method_header = id * ret_ty * (ty * id) list
 
 type class_ctxt =
@@ -28,7 +29,7 @@ type t = {
   execution_space : Util.Gpu.execution_space;
   gpu_functions : (id * Util.Gpu.execution_space) list;
   kernel_transfers : (id * Util.Gpu.buffer_transfer option list) list;
-  locals : ctxt;
+  locals : (id * local) list;
   globals : ctxt;
   shared_globals : id list;
   classes : class_ctxt;
@@ -71,13 +72,19 @@ let show_classes tc =
          tc.classes)
 
 let show_tctxt tc =
-  Printf.sprintf "Types:\n%s\n%s" (show_tys tc.locals) (show_classes tc)
+  let locals = List.map (fun (id, local) -> (id, local.binding)) tc.locals in
+  Printf.sprintf "Types:\n%s\n%s" (show_tys locals) (show_classes tc)
 
 (* locals ------------------------------------------------------------------- *)
-let add_local (c : t) (id : id) (bnd : ty * bool) : t =
-  { c with locals = (id, bnd) :: c.locals }
+(* Keep the known value on the binding so shadowing also hides its value. *)
+let add_local ?integer (c : t) id binding =
+  { c with locals = (id, { binding; integer }) :: c.locals }
 
-let lookup_local_option id c : (ty * bool) option = List.assoc_opt id c.locals
+let lookup_local_option id c =
+  Option.map (fun local -> local.binding) (List.assoc_opt id c.locals)
+
+let lookup_integer c id =
+  Option.bind (List.assoc_opt id c.locals) (fun local -> local.integer)
 
 (* globals ------------------------------------------------------------------ *)
 let add_global (c : t) (id : id) (bnd : ty * bool) : t =

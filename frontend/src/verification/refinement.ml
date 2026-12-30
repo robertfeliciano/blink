@@ -70,7 +70,7 @@ let check (site : T.refinement_check) =
                      (Z.to_string value) site.expected_alias r.alias
                      (Ast.Range.string_of_range r.predicate.loc))))
   in
-  match Typing.Type_util.integer_literal_value site.value.elt with
+  match site.value.elt with
   | None ->
       failure site.value.loc
         "A refined local requires a compile-time integer initializer."

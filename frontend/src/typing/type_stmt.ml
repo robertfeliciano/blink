@@ -145,14 +145,15 @@ let type_integer_constant ?(description = "Constant expression result") node
       (description ^ " " ^ Z.to_string value ^ " does not fit in "
      ^ Printer.show_ty ty ^ ".")
 
-let rec launch_integer_constant = function
+let rec integer_constant ?(lookup = fun _ -> None) = function
+  | Typed_ast.Id (id, TInt _) -> lookup id
   | Typed_ast.Cast (value, TInt int_ty) ->
       Option.map
         (fun n ->
           match int_ty with
           | Typed_ast.TSigned ty -> Z.signed_extract n 0 (sint_width ty)
           | Typed_ast.TUnsigned ty -> Z.extract n 0 (uint_width ty))
-        (launch_integer_constant value)
+        (integer_constant ~lookup value)
   | value -> integer_literal_value value
 
 let validate_assignment_operator stmt_n op lhs_ty =
@@ -279,14 +280,19 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         type_variable_initializer ~local:true stmt_n tc annotation init
           enclosing_class
       in
+      let integer =
+        if const && is_integer ty then
+          integer_constant ~lookup:(Tctxt.lookup_integer tc) te
+        else None
+      in
       Option.iter
         (fun ((state : Tctxt.refinements), expected_alias, predicates) ->
           let loc = match init with Some e -> e.loc | None -> stmt_n.loc in
-          let value = { elt = te; loc } in
+          let value = { elt = integer; loc } in
           state.checks <-
             Typed_ast.{ expected_alias; value; predicates } :: state.checks)
         refinement;
-      let tc' = Tctxt.add_local tc i (ty, const) in
+      let tc' = Tctxt.add_local ?integer tc i (ty, const) in
       let decl = (i, ty, Gpu.Initialized te, const) in
       let stmt =
         if contains_owner ty then Typed_ast.UniqueDecl decl
@@ -1176,7 +1182,7 @@ and type_launch_dimensions tc kind node enclosing_class :
   let axis source ty value =
     match ty with
     | Typed_ast.TInt int_ty -> (
-        match Option.bind value launch_integer_constant with
+        match Option.bind value integer_constant with
         | Some size ->
             if Z.sign size <= 0 || not (fits_in_int_ty size (TUnsigned Tu32))
             then type_error source (dimension ^ " must be a positive u32.");
@@ -1572,25 +1578,22 @@ and create_typed_lambda (lambda_node : exp node) (tc : Tctxt.t)
   (t_lambda, lambda_typ)
 
 and type_lambda_scope (tc : Tctxt.t) enclosing_class (scope : exp node list) =
-  let locals', scope' =
-    List.fold_left
-      (fun (locals, scope_acc) en ->
-        let { elt = v; loc = _ } = en in
-        match v with
-        | Id i -> (
-            reject_gpu_function_value tc enclosing_class i en;
-            check_shared_global_access tc en i;
-            match Tctxt.lookup_option i tc with
-            | Some (t, _) ->
-                let tid = typed_id en.loc i t in
-                let tc_entry = (i, (t, false)) in
-                (tc_entry :: locals, tid :: scope_acc)
-            | None -> type_error en ("Variable " ^ i ^ "is not defined."))
-        | _ -> type_error en "Only support ids for lambda scope now.")
-      ([], []) scope
-  in
-  (* A lambda has its own exits, independent of the defining function. *)
-  ({ tc with locals = locals' }, scope')
+  (* Captures are mutable inside the lambda, so start without outer facts. *)
+  List.fold_left
+    (fun (context, scope_acc) en ->
+      let { elt = v; loc = _ } = en in
+      match v with
+      | Id i -> (
+          reject_gpu_function_value tc enclosing_class i en;
+          check_shared_global_access tc en i;
+          match Tctxt.lookup_option i tc with
+          | Some (t, _) ->
+              let tid = typed_id en.loc i t in
+              (Tctxt.add_local context i (t, false), tid :: scope_acc)
+          | None -> type_error en ("Variable " ^ i ^ "is not defined."))
+      | _ -> type_error en "Only support ids for lambda scope now.")
+    ({ tc with locals = [] }, [])
+    scope
 
 and type_variable_initializer ?(local = false) stmt_n tc annotation init
     enclosing_class =

@@ -166,7 +166,7 @@ type refinement = { alias : id; binder : id; predicate : exp Ast.node }
 
 type refinement_check = {
   expected_alias : id;
-  value : exp Ast.node;
+  value : Z.t option Ast.node;
   predicates : refinement list;
 }
 

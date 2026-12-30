@@ -21,8 +21,9 @@ fun main() => i32 {
 }
 ```
 
-Initializers must be integers known at compile time, including expressions
-that Blink folds to integer literals. Mutable bindings, globals, function
+Initializers may be integer literals, expressions Blink folds to integers,
+or copies of earlier local constants with known integer values. Checks use
+the value after integer conversions. Mutable bindings, globals, function
 signatures, and nested uses such as arrays of refined elements are unsupported.
 Successful checks leave ordinary integers in the program with no runtime cost.
 
