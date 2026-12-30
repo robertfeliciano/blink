@@ -552,6 +552,82 @@ let cuda_block_sync_tests =
            "sync() requires 'enable cuda;'.";
        ]
 
+let refined_local value =
+  [
+    ( "main.bl",
+      Printf.sprintf
+        {|type Natural = { v: i32 | v >= 0 };
+fun main() => i32 {
+    const x: Natural = %s;
+    return x;
+}|}
+        value );
+  ]
+
+let refinement_tests =
+  "refined locals"
+  >::: [
+         ( "check-only accepts a natural without emitting code"
+         >:: fun context ->
+           in_temp_dir ~prefix:"blink-refinement" context (fun () ->
+               write_sources (Sys.getcwd ()) (refined_local "42");
+               assert_success_silently "verify a natural"
+                 (command ~options:[ "-check-only" ] "main.bl");
+               assert_missing_outputs compiler_outputs) );
+         negative ~options:[ "-check-only" ]
+           ~also:
+             [
+               "main.bl:3:24"; "Value -1"; "main.Natural"; "main.bl[1.27-1.33]";
+             ]
+           "check-only rejects a negative natural" (refined_local "-1")
+           "Verification Error";
+         negative "ordinary compilation verifies before codegen"
+           (refined_local "1 - 2") "Value -1 does not satisfy refinement";
+         negative ~options:[ "-check-only" ]
+           "base type checked before verification" (refined_local "true")
+           "Type Error";
+         negative ~options:[ "-check-only" ]
+           "unsupported predicates fail closed"
+           [
+             ( "main.bl",
+               "type T = { x: i32 | x + 1 > 0 }; fun main() { const y: T = 0; }"
+             );
+           ]
+           "Unsupported integer expression";
+         negative ~options:[ "-check-only" ] "runtime inputs need a proof"
+           [
+             ( "main.bl",
+               "type Nat = { v: i32 | v >= 0 }; fun f(n: i32) { const x: Nat = \
+                n; }" );
+           ]
+           "compile-time integer initializer";
+         negative ~options:[ "-check-only" ]
+           ~also:[ "model.Natural"; "model.bl[1." ]
+           "generic body checks an inherited predicate through an import"
+           [
+             ( "model.bl",
+               {|type Natural = { n: i32 | n >= 0 };
+export type Small = { v: Natural | v < 10 };|}
+             );
+             ( "main.bl",
+               {|import Small from model;
+type Count = Small;
+fun f<T>(x: T) { const n: Count = -1; }
+fun main() { f(42); }|}
+             );
+           ]
+           "main.Count";
+         negative ~options:[ "-check-only" ] "child constraint is also required"
+           [
+             ( "main.bl",
+               {|type Natural = { n: i32 | n >= 0 };
+type Positive = { v: Natural | v > 0 };
+fun main() { const x: Positive = 0; }|}
+             );
+           ]
+           "Value 0 does not satisfy refinement";
+       ]
+
 let suite =
   "module native integration"
   >::: List.concat
@@ -572,6 +648,7 @@ fun main() => i32 {
                  );
                ]
                "Use of moved owner x";
+             refinement_tests;
              gpu_launch_tests;
              gpu_target_tests;
              cuda_arch_detection_tests;
@@ -661,6 +738,8 @@ fun main() => i32 { return 0; }|}
                [ ("main.bl", "fun main() => i32 { return 42; }") ]
                "-print-desugared-ast requires code generation";
            ];
+           native "verified integer lowers to its base type"
+             (refined_local "40 + 2");
            native "imported owners preserve the defining module's generic class"
              [
                ( "model.bl",

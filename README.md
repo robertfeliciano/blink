@@ -411,8 +411,9 @@ sudo ninja install
 
 Running `make` in the root directory of this project builds the entire compiler. This produces the `blink` executable. Running this on a `.bl` file will produce an LLVM-IR file called `new_output.ll`. The compiler accepts `-O0`, `-O1`, `-O2`, and `-O3`; when omitted, `-O0` is used.
 
-Use `./blink -check-only example.bl` to resolve imports and check types and
-ownership without emitting code. Add `-print-typed-ast` to inspect the cleanup
+Use `./blink -check-only example.bl` to resolve imports and check types,
+[refinements](FORMAL_VERIFICATION.md), and ownership without emitting code.
+Add `-print-typed-ast` to inspect the cleanup
 inserted by the ownership pass.
 
 Programs with `@device` helpers or `@global` kernels

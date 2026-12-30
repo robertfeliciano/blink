@@ -5,7 +5,28 @@ The first release targets partial correctness for scalar host functions.
 If a function's preconditions hold and it returns normally, its postconditions
 must hold. Termination proofs come later.
 
-## Current parser support
+## Checking local constants
+
+Both `./blink -check-only main.bl` and normal compilation verify local
+constants in host functions. Save this example as `main.bl`. It passes with
+`42`. Change the initializer to `-1` to see the failing value and the location
+of the predicate. Check-only mode produces no LLVM output.
+
+```blink
+type Natural = { v: i32 | v >= 0 };
+
+fun main() => i32 {
+    const x: Natural = 42;
+    return x;
+}
+```
+
+Initializers must be integers known at compile time, including expressions
+that Blink folds to integer literals. Mutable bindings, globals, function
+signatures, and nested uses such as arrays of refined elements are unsupported.
+Successful checks leave ordinary integers in the program with no runtime cost.
+
+## Named refinements
 
 Blink parses named refinements and displays them with `-print-ast`. Typing
 requires an integer base and a Boolean predicate, even for unused aliases.
@@ -19,8 +40,8 @@ type SmallEven = { x: i64 | x % 2 == 0 and x <= 100 };
 
 The name before `:` binds the value within the predicate. The predicate must
 use that name at least once and cannot refer to other variables. For example,
-`{ n: i64 | v > 0 }` fails at `v`. Predicates currently support scalar literals,
-the bound name, parentheses, and Blink's unary and binary operators.
+`{ n: i64 | v > 0 }` fails at `v`. The parser accepts a broader set of operators
+than the verifier. Unsupported expressions fail verification when used.
 
 Alias expansion retains every predicate in a chain, including through ordinary
 aliases. Each predicate keeps its own binder, so `Positive` above means
@@ -80,20 +101,24 @@ Only `unsat` proves the goal. For `sat`, report a counterexample. Treat
 | Stage | Deliverable | Acceptance test |
 | --- | --- | --- |
 | M1 | Standalone OCaml logic AST and Z3 adapter | Prove `a >= b ⇒ a - b >= 0` over integers. Remove the premise and get a counterexample. |
-| M2 | Function contracts, assertions, and arithmetic safety | Check `requires` at calls and `ensures` at every return. Reject possible overflow in `x + 1`. |
-| M3 | Named, anonymous, and dependent refinements | Accept a positive value as a natural number. Reject a negative initializer. |
-| M4 | Mutable locals and path-sensitive reasoning | Verify both branches of the example below and invalidate stale facts after reassignment. |
-| M5 | Loop invariants and termination measures | Prove invariant preservation and a decreasing, bounded measure for loops and recursion. |
-| M6 | Array bounds | Prove safe fixed-size indexing and reject an index equal to the length. |
-| M7 | Ownership-aware heap reasoning | Track which facts survive mutable borrows, method calls, and field updates. |
-| M8 | Refinement inference | Infer simple predicates and check them with the existing verifier. |
+| M2 | Named refinement typing and expansion | Preserve inherited predicates and reject non-Boolean constraints. |
+| M3 | Immutable local verification and compiler integration | Accept `const x: Natural = 42;` and reject `-1` with `-check-only`. |
+| M4 | Refinement subtyping | Prove that every positive integer is a natural number. |
+| M5 | Symbolic arithmetic and overflow checking | Reject possible overflow in `x + 1`. |
+| M6 | Mutable locals and path-sensitive reasoning | Invalidate stale facts after reassignment. |
+| M7 | Refined parameters and results | Verify arguments and return values. |
+| M8 | Logical composition | Combine compatible predicates with `and`, `or`, `not`, and `xor`. |
+| M9 | Function contracts and assertions | Check `requires` at calls and `ensures` at every return. |
 
-For M2–M4, run verification after typing and generic specialization, before
+Later work includes anonymous and dependent refinements, loop invariants and
+termination, array bounds, ownership-aware heap reasoning, and inference.
+
+Run verification after typing and generic specialization, before
 ownership inserts cleanup. Preserve source locations for diagnostics. Model
 integers with explicit range checks because Blink emits LLVM no-wrap flags.
 Erase specifications before desugaring so the native bridge and ABI stay unchanged.
 
-## First release target (M1–M4)
+## Future function contract example
 
 The proposed syntax below exercises refinement checking and modular calls.
 Each branch must establish the precondition of `subtract`.

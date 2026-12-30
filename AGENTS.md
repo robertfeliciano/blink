@@ -41,13 +41,14 @@ The end-to-end flow is:
 3. `frontend/src/parsing/` turns each source file into `Ast.program`;
    `frontend/src/modules/` loads dependencies and resolves export-aware names.
 4. `frontend/src/typing/` validates and annotates the source AST.
-5. `frontend/src/ownership/` checks transfers and plans automatic cleanup.
-6. `frontend/src/desugaring/` lowers high-level constructs.
-7. `Desugared_ast.convert_caml_ast` calls the C++ OCaml FFI entry point.
-8. `backend/src/bridge/` converts OCaml runtime values into C++ values.
-9. `backend/src/codegen/` creates and optionally optimizes an LLVM module.
-10. `backend/main.cpp` writes the module to `new_output.ll`.
-11. `compile` uses `llc` and `clang` to create a native executable.
+5. `frontend/src/verification/` proves refinement checks for host constants.
+6. `frontend/src/ownership/` checks transfers and plans automatic cleanup.
+7. `frontend/src/desugaring/` lowers high-level constructs.
+8. `Desugared_ast.convert_caml_ast` calls the C++ OCaml FFI entry point.
+9. `backend/src/bridge/` converts OCaml runtime values into C++ values.
+10. `backend/src/codegen/` creates and optionally optimizes an LLVM module.
+11. `backend/main.cpp` writes the module to `new_output.ll`.
+12. `compile` uses `llc` and `clang` to create a native executable.
 
 The frontend supports `-O0`, `-O1`, `-O2`, and `-O3`.
 The selected level is stored in the desugared program and consumed in C++.
@@ -285,8 +286,11 @@ meaning: `((i32, i32)) -> i32` takes one tuple argument.
 `frontend/src/verification/` defines the `blink.verification` library.
 `logic.ml` defines solver-independent integer terms, predicates and obligations.
 `Z3_solver.prove` checks one obligation in a fresh context and returns a proof
-status or counterexample. Verification is not yet a compiler pass. See `FORMAL_VERIFICATION.md`
-for the planned integration after typing and before ownership.
+status or counterexample. `Typing.Type.type_prog` returns the typed program
+and the local refinement checks from the final specialization pass.
+`Verification.Refinement.check_program` verifies each host `const` initializer
+against all its predicates before ownership, including in `-check-only` mode.
+Only ordinary base types reach ownership and lowering. See `FORMAL_VERIFICATION.md`.
 
 ### Ownership
 

@@ -1,4 +1,4 @@
 (library
  (name verification)
  (public_name blink.verification)
- (libraries typing zarith z3))
+ (libraries core ast typing zarith z3))

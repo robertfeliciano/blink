@@ -43,3 +43,43 @@ let obligation (r : T.refinement) value =
         goal = predicate r.predicate.elt;
       }
   with Unsupported message -> Error message
+
+let failure loc message =
+  Error
+    (Core.Error.of_string
+       ("Verification " ^ Typing.Type_util.format_error loc message))
+
+let check (site : T.refinement_check) =
+  let rec verify value = function
+    | [] -> Ok ()
+    | (r : T.refinement) :: rest -> (
+        match obligation r value with
+        | Error message -> failure r.predicate.loc message
+        | Ok goal -> (
+            match Z3_solver.prove goal with
+            | Verified -> verify value rest
+            | Unknown reason ->
+                failure site.value.loc
+                  (Printf.sprintf "Could not verify refinement '%s': %s" r.alias
+                     reason)
+            | Counterexample _ ->
+                failure site.value.loc
+                  (Printf.sprintf
+                     "Value %s does not satisfy refinement '%s'.\n\
+                      Failed predicate of '%s' at %s."
+                     (Z.to_string value) site.expected_alias r.alias
+                     (Ast.Range.string_of_range r.predicate.loc))))
+  in
+  match Typing.Type_util.integer_literal_value site.value.elt with
+  | None ->
+      failure site.value.loc
+        "A refined local requires a compile-time integer initializer."
+  | Some value -> verify value site.predicates
+
+let check_program ((program : T.program), checks) =
+  let rec loop = function
+    | [] -> Ok program
+    | site :: rest -> (
+        match check site with Ok () -> loop rest | Error _ as err -> err)
+  in
+  loop checks

@@ -310,7 +310,8 @@ let partition_declarations (Prog (_, declarations)) =
 (* Type parameters are bound before module resolution. Share this traversal
    with specialization so annotations inside lambdas and local declarations
    follow the same substitution as the function signature. *)
-let type_mappers ty =
+let type_mappers ?const_ty ty =
+  let const_ty = Option.value const_ty ~default:ty in
   let ret_ty = function RetVoid -> RetVoid | RetVal t -> RetVal (ty t) in
   let rec exp en =
     let elt =
@@ -353,6 +354,8 @@ let type_mappers ty =
       match sn.elt with
       | Destructure (p, t, e, const) ->
           Destructure (p, Option.map ty t, exp e, const)
+      | Decl (Ordinary (_, _, _, true) as declaration) ->
+          Decl (map_variable_decl const_ty exp declaration)
       | Decl declaration -> Decl (map_variable_decl ty exp declaration)
       | Assn (e1, op, e2) -> Assn (exp e1, op, exp e2)
       | Ret e -> Ret (Option.map exp e)
@@ -375,8 +378,8 @@ let map_exp_types ty = fst (type_mappers ty)
 let map_vdecl_types ty (name, annotation, init, const) =
   (name, Option.map ty annotation, Option.map (map_exp_types ty) init, const)
 
-let map_fdecl_types ty (fn : fdecl node) =
-  let exp, block = type_mappers ty in
+let map_fdecl_types ?const_ty ty (fn : fdecl node) =
+  let exp, block = type_mappers ?const_ty ty in
   let ret_ty = function RetVoid -> RetVoid | RetVal t -> RetVal (ty t) in
   {
     fn with
@@ -391,7 +394,7 @@ let map_fdecl_types ty (fn : fdecl node) =
       };
   }
 
-let map_cdecl_types ty (cn : cdecl node) =
+let map_cdecl_types ?const_ty ty (cn : cdecl node) =
   {
     cn with
     elt =
@@ -403,7 +406,7 @@ let map_cdecl_types ty (cn : cdecl node) =
           List.map
             (fun field -> { field with elt = map_vdecl_types ty field.elt })
             cn.elt.fields;
-        methods = List.map (map_fdecl_types ty) cn.elt.methods;
+        methods = List.map (map_fdecl_types ?const_ty ty) cn.elt.methods;
         annotations =
           List.map (map_annotation_exps (map_exp_types ty)) cn.elt.annotations;
       };

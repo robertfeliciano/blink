@@ -61,7 +61,8 @@ let expand (Prog (directives, declarations)) =
     | TRef (RClass name) -> (
         match named stack name with
         | base, [] -> base
-        | _, _ -> type_error name "Refinement types are unsupported here.")
+        | _, _ ->
+            type_error name "Refinement types require a local const binding.")
     | TRef (RGeneric (name, args)) ->
         if Hashtbl.mem aliases (show_qualified_name name) then
           type_error name
@@ -107,6 +108,13 @@ let expand (Prog (directives, declarations)) =
         expanded
   in
   let expand = ty [] in
+  (* Keep a direct refined annotation named until its initializer is typed.
+     Nested uses still go through [expand] and cannot lose their checks. *)
+  let const_ty = function
+    | TRef (RClass name) as t -> (
+        match named [] name with base, [] -> base | _, _ -> t)
+    | t -> expand t
+  in
   let map item =
     let declaration =
       match item.elt.declaration with
@@ -126,9 +134,9 @@ let expand (Prog (directives, declarations)) =
                     };
                 };
             }
-      | Function fn -> Function (map_fdecl_types expand fn)
+      | Function fn -> Function (map_fdecl_types ~const_ty expand fn)
       | Prototype pn -> Prototype (map_proto_types expand pn)
-      | Class cn -> Class (map_cdecl_types expand cn)
+      | Class cn -> Class (map_cdecl_types ~const_ty expand cn)
       | Interface i -> Interface (map_idecl_types expand i)
       | Global gn ->
           Global

@@ -220,6 +220,17 @@ let suite =
            "type A = { v: B | v > 0 }; type B = A;";
          rejects "nested constraint cannot be erased" "Refinement types"
            "type Natural = { v: i32 | v >= 0 }; type Pair = (Natural, i32);";
+         rejects "mutable local" "local const"
+           "type N = { v: i32 | v >= 0 }; fun main() { let x: N = 1; }";
+         rejects "module constant" "local const"
+           "type N = { v: i32 | v >= 0 }; const x: N = 1;";
+         rejects "parameter" "local const"
+           "type N = { v: i32 | v >= 0 }; fun f(n: N) {}";
+         rejects "cast" "local const"
+           "type N = { v: i32 | v >= 0 }; fun main() { const x = 1 as N; }";
+         rejects "GPU local" "host-only"
+           "enable cuda; type N = { v: i32 | v >= 0 }; @global fun f() { const \
+            x: N = 0; }";
          "parser boundaries" >:: test_parser_boundaries;
          "typed and lowered transparency" >:: test_transparency;
          "nominal generics and interface bounds"

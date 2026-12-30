@@ -263,10 +263,29 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         false )
   | Decl (Ordinary (i, annotation, init, const)) ->
       var_exists stmt_n i tc;
+      let annotation, refinement =
+        match (tc.refinements, annotation) with
+        | Some state, Some (TRef (RClass name)) -> (
+            let alias = show_qualified_name name in
+            match Hashtbl.find_opt state.aliases alias with
+            | Some (base, (_ :: _ as predicates)) ->
+                if in_device_code tc then
+                  type_error name "Refinements are host-only.";
+                (Some base, Some (state, alias, predicates))
+            | _ -> (annotation, None))
+        | _ -> (annotation, None)
+      in
       let te, ty =
         type_variable_initializer ~local:true stmt_n tc annotation init
           enclosing_class
       in
+      Option.iter
+        (fun ((state : Tctxt.refinements), expected_alias, predicates) ->
+          let loc = match init with Some e -> e.loc | None -> stmt_n.loc in
+          let value = { elt = te; loc } in
+          state.checks <-
+            Typed_ast.{ expected_alias; value; predicates } :: state.checks)
+        refinement;
       let tc' = Tctxt.add_local tc i (ty, const) in
       let decl = (i, ty, Gpu.Initialized te, const) in
       let stmt =

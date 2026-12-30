@@ -16,7 +16,13 @@ type class_ctxt =
 
 type interface_info = { fields : ifield list; methods : method_header list }
 
+type refinements = {
+  aliases : (id, Ast.ty * refinement list) Hashtbl.t;
+  mutable checks : refinement_check list;
+}
+
 type t = {
+  refinements : refinements option;
   generics : Generics.t option;
   cuda_enabled : bool;
   execution_space : Util.Gpu.execution_space;
@@ -33,6 +39,7 @@ type t = {
 
 let empty =
   {
+    refinements = None;
     generics = None;
     cuda_enabled = false;
     execution_space = Util.Gpu.Host;

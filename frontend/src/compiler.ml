@@ -32,7 +32,7 @@ let compile_program ?(print_ast = false) ?(print_tast = false)
     Ok program
     >>= printer print_ast Ast.show_prog
     >>= type_prog ~optimization_level
-    >>= Ownership.check_program
+    >>= Verification.Refinement.check_program >>= Ownership.check_program
     >>= printer print_tast show_typed_program
     >>= fun typed ->
     if check_only then

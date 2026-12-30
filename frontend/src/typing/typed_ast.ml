@@ -164,6 +164,12 @@ type annotation = id * exp list option
 (* Each inherited predicate retains its own binder and declaration site. *)
 type refinement = { alias : id; binder : id; predicate : exp Ast.node }
 
+type refinement_check = {
+  expected_alias : id;
+  value : exp Ast.node;
+  predicates : refinement list;
+}
+
 (* Preserve specialization diagnostics for checks on the concrete body. *)
 type origin = { loc : Util.Range.t; name : string }
 

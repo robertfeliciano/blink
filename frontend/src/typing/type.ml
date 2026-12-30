@@ -930,8 +930,9 @@ let type_generic_instances tc =
   aux []
 
 let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
-    ~cuda_enabled ?(optimization_level = Util.Optimization_level.default)
-    (prog : Ast.program) : Typed_ast.program =
+    ~refinements ~cuda_enabled
+    ?(optimization_level = Util.Optimization_level.default) (prog : Ast.program)
+    : Typed_ast.program =
   (* create global var ctxt *)
   (match Ast.program_imports prog with
   | import :: _ -> type_error import "Imports must be resolved before typing."
@@ -940,7 +941,14 @@ let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
   let fns = List.map Ast.bind_fdecl_params fns in
   let pns = List.map Ast.bind_proto_params pns in
   let class_names =
-    create_class_name_ctxt { Tctxt.empty with gpu_functions; cuda_enabled } cns
+    create_class_name_ctxt
+      {
+        Tctxt.empty with
+        gpu_functions;
+        cuda_enabled;
+        refinements = Some refinements;
+      }
+      cns
   in
   let interfaces = Ast.interface_declarations prog in
   let interface_ctxt = create_interface_ctxt class_names interfaces in
@@ -1036,7 +1044,7 @@ let type_program ?(cuda_enabled = false)
     ?(optimization_level = Util.Optimization_level.default) prog =
   let cuda_enabled = cuda_enabled || Ast.cuda_enabled prog in
   let gpu_functions = validate_gpu_annotations prog in
-  let prog, _aliases = Type_aliases.expand prog in
+  let prog, aliases = Type_aliases.expand prog in
   let functions, classes, prototypes, _ = Ast.partition_declarations prog in
   let nominals =
     Nominal_generics.create classes (Ast.interface_declarations prog)
@@ -1053,9 +1061,15 @@ let type_program ?(cuda_enabled = false)
   in
   let rec specialize () =
     let concrete = Nominal_generics.prepare nominals prog in
+    (* A new nominal instance restarts typing. Only keep obligations from
+       the successful pass, including those in concrete generic bodies. *)
+    let refinements = { aliases; checks = [] } in
     try
-      type_concrete_program nominals ~gpu_functions ~cuda_enabled
-        ~optimization_level concrete
+      let typed =
+        type_concrete_program nominals ~gpu_functions ~cuda_enabled ~refinements
+          ~optimization_level concrete
+      in
+      (typed, List.rev refinements.checks)
     with Nominal_generics.New_instances -> specialize ()
   in
   try
@@ -1073,7 +1087,8 @@ let type_program ?(cuda_enabled = false)
 
 let type_prog ?cuda_enabled
     ?(optimization_level = Util.Optimization_level.default) (prog : Ast.program)
-    : (Typed_ast.program, Core.Error.t) result =
+    : (Typed_ast.program * Typed_ast.refinement_check list, Core.Error.t) result
+    =
   try Ok (type_program ?cuda_enabled ~optimization_level prog) with
   | Nominal_generics.Error (loc, msg)
   | Generics.GenericError (loc, msg)
