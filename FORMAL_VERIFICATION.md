@@ -1,6 +1,6 @@
 # Formal verification in Blink
 
-This roadmap proposes compile-time refinement types and function contracts.
+Blink checks refinement types, function contracts and assertions at compile time.
 The first release targets partial correctness for scalar host functions.
 If a function's preconditions hold and it returns normally, its postconditions
 must hold. Termination proofs come later.
@@ -448,7 +448,7 @@ Only `unsat` proves the goal. For `sat`, report a counterexample. Treat
 | M8 | Logical composition | Combine compatible predicates with `and`, `or`, `not`, and `xor`. |
 | M8.5 | Typed symbolic values | Use a saved Boolean comparison to prove a refinement and reject a stale proof after a write. |
 | M8.6 | Non-recursive pure functions | Use `isDigit(c)` in a guard and a refinement. Reject a non-digit. |
-| M9 | Function contracts and assertions | Check `requires` at calls and `ensures` at every return. |
+| M9 | Function contracts and assertions | Check `requires` at calls, `ensures` at every return and `assert` on the current path. |
 
 Later work includes anonymous and dependent refinements, loop invariants and
 termination, array bounds, ownership-aware heap reasoning, and inference.
@@ -457,31 +457,93 @@ Run verification after typing and generic specialization, before
 ownership inserts cleanup. Preserve source locations for diagnostics.
 Erase specifications before desugaring so the native bridge and ABI stay unchanged.
 
-## Future function contract example
+## Function contracts and assertions
 
-The proposed syntax below exercises refinement checking and modular calls.
-Each branch must establish the precondition of `subtract`.
+Each function may have one `requires` block and one `ensures` block between
+the signature and the body, in that order. Both are optional. Use commas
+between Boolean conditions. A trailing comma is allowed. Each block must
+contain at least one condition. Blink checks each condition separately
+and preserves its source location.
 
 ```blink
 type Natural = { v: i32 | v >= 0 };
 
 fun subtract(a: Natural, b: Natural) => Natural
-    requires a >= b
-    ensures result == a - b
+    requires { a >= b }
+    ensures { result == a - b }
 {
     return a - b;
 }
 
-fun distance(a: Natural, b: Natural) => Natural {
-    if a >= b {
-        return subtract(a, b);
-    }
-    return subtract(b, a);
+fun main() => i32 {
+    const answer = subtract(50, 8);
+    assert answer == 42;
+    return answer;
 }
 ```
 
-Swap the arguments in the final call to test that the verifier reports the
-failed precondition at the call site and points back to its declaration.
+The caller proves `50 >= 8` as well as both parameter refinements.
+Inside `subtract`, Blink assumes these facts and verifies that `a - b`
+satisfies both the return refinement and the postcondition. At the call
+site the postcondition gives `answer == 50 - 8`, which proves the assertion.
+Swapping the arguments fails at the call and points back to `a >= b`.
+
+| Construct | In the function | At a direct call |
+| --- | --- | --- |
+| `requires` | Assume on entry | Prove before using any guarantees |
+| `ensures` | Prove on every reachable return | Assume for the specific arguments and fresh result |
+| `assert condition;` | Prove here and retain the fact on this path | No additional obligation |
+
+### Parameter values and scope
+
+Conditions can use scalar expressions and direct calls to `pure fun` helpers.
+Preconditions see the parameters. Postconditions see the **entry values**
+of the parameters and, for value returns, the contextual name `result`.
+Local assertions see current local and parameter values. Proof expressions
+cannot read globals or invoke ordinary functions. Save an ordinary call's
+result in a local before asserting something about it.
+
+```blink
+fun increment(x: i32) => i32
+    requires { x >= 0, x < 100 }
+    ensures { result == x + 1, result <= 100 }
+{
+    x += 1;
+    assert x > 0;
+    return x;
+}
+```
+
+Here `assert` reads the updated `x` and `ensures` reads the original `x`.
+A function with postconditions cannot name a parameter `result`. Local
+variables named `result` remain valid. A void function can make guarantees
+about its inputs and must establish them even when it falls through.
+
+### Scope and execution
+
+Use contracts on named, non-generic Blink host functions with integer,
+`char` or Boolean parameters and a scalar or void return. Integer refinements
+remain available. Contracts on pure functions, methods, GPU functions and
+external declarations are unsupported. The entry point cannot require
+preconditions. A prototype and definition must agree on the parameter
+names and ordered typed conditions when declaring a contract. Call these
+functions directly, including through imports.
+
+Each call evaluates its arguments once. The verifier checks preconditions
+even when the return value is ignored. Guarantees apply only on paths
+where the call returns. Recursive functions may use their declared contracts
+at recursive calls. This proves partial correctness and assumes arithmetic
+stays in range. It does not prove termination or detect overflow.
+
+`requires`, `ensures` and `assert` are reserved words. Both normal compilation
+and `-check-only` run the proofs. Conditions and assertions generate no
+runtime checks, and calls written only in proof expressions never run.
+
+The [working example](examples/verification/contracts.bl) verifies a distance
+calculation across two branches. The [precondition](examples/verification/invalid_requires.bl),
+[postcondition](examples/verification/invalid_ensures.bl) and
+[assertion](examples/verification/invalid_assert.bl) examples each fail
+at a different boundary.
 
 ## Future research on integer overflow and wrapping
 

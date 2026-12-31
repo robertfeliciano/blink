@@ -57,6 +57,19 @@ let sub =
 let suite =
   "Contracts"
   >::: [
+         passes "matching prototype with forward pure helper"
+           "fun f(x:i32)=>i32 requires {ok(x)} ensures {result==x}; pure fun \
+            ok(x:i32)=>bool{return x>0;} fun f(x:i32)=>i32 requires {ok(x)} \
+            ensures {result==x} {return x;} fun main(){const y=f(42);assert \
+            y==42;}";
+         passes "saved guard refers to argument at call"
+           "fun zero(x:i32)=>bool requires {x>=0} ensures {result==(x==0)} \
+            {return x==0;} fun f(x:i32) requires {x>=0} {const y=zero(x); \
+            x+=1; if y {assert x==1;}}";
+         fails "postcondition cannot follow later writes"
+           [ "Assertion failed"; "y = 1"; "x = 2" ]
+           "fun f(x:i32)=>i32 requires {x>0} ensures {result==x} {return x;} \
+            fun main(){let x=1;const y=f(x); x=2; assert y==x;}";
          passes "assert saved result"
            "fun twice(x:i32)=>i32 ensures {result==x*2} {return x*2;} fun \
             f(){const n=twice(21);assert n==42;}";

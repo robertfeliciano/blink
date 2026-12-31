@@ -631,6 +631,33 @@ fun main() => i32 { return choose(42, true); }|}
         ty );
   ]
 
+let contract_program ~refined =
+  let contract, check =
+    if refined then
+      ("requires {valid(x), x>=0,} ensures {result==x+1}", "assert y==42;")
+    else ("", "")
+  in
+  [
+    ("helpers.bl", "export pure fun valid(n:i32)=>bool{return n>=0;}");
+    ( "model.bl",
+      Printf.sprintf
+        {|import valid from helpers;
+export fun inc(x:i32)=>i32 %s {
+    x += 1;
+    return x;
+}|}
+        contract );
+    ( "main.bl",
+      Printf.sprintf
+        {|import model as m;
+fun main()=>i32 {
+    const y=m.inc(41);
+    %s
+    return y;
+}|}
+        check );
+  ]
+
 let pure_program ~refined =
   let modifier, alias, ty =
     if refined then ("pure ", "type Digit = {v:char | d.isDigit(v)};", "Digit")
@@ -743,6 +770,35 @@ let refinement_tests =
   in
   "refinements"
   >::: [
+         negative ~options:[ "-check-only" ]
+           ~also:[ "main.bl:2:"; "model.bl[2." ]
+           "precondition connects call and contract across modules"
+           [
+             ("model.bl", {|export fun take(x:i32)
+requires {x>0} {}|});
+             ("main.bl", {|import take from model;
+fun main(){take(0);}|});
+           ]
+           "Precondition of model.take failed";
+         negative
+           ~also:[ "main.bl:3:"; "main.bl[2."; "x =" ]
+           "normal compilation rejects a broken guarantee before lowering"
+           [
+             ("main.bl", {|fun f(x:i32)=>i32
+ensures {result==x}
+{return 0;}|});
+           ]
+           "Postcondition of main.f failed";
+         negative ~options:[ "-check-only" ] ~also:[ "main.bl:1:"; "n =" ]
+           "assertion reports a counterexample"
+           [ ("main.bl", "fun f(n:i32){assert n>0;}") ]
+           "Assertion failed";
+         ( "check-only verifies contracts without output" >:: fun context ->
+           in_temp_dir ~prefix:"blink-contract" context (fun () ->
+               write_sources (Sys.getcwd ()) (contract_program ~refined:true);
+               assert_success_silently "check contract"
+                 (command ~options:[ "-check-only" ] "main.bl");
+               assert_missing_outputs compiler_outputs) );
          negative ~options:[ "-check-only" ] ~also:[ "main.bl:3:" ]
            "reject non-digit with a pure predicate"
            [
@@ -930,6 +986,7 @@ fun main() {
                    composed_program;
                    saved_guard;
                    pure_program;
+                   contract_program;
                  ]) );
          negative ~options:[ "-check-only" ]
            ~also:
@@ -1161,6 +1218,8 @@ fun main() => i32 {
              ];
            native "a saved Boolean guard proves an integer refinement"
              (saved_guard ~refined:true);
+           native "contract with imported pure predicate"
+             (contract_program ~refined:true);
            native "imported pure guard proves a qualified predicate"
              (pure_program ~refined:true);
            native "composed refinement across modules" (imported_composition 84);

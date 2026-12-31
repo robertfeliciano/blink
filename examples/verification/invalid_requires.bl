@@ -1,0 +1,9 @@
+fun subtract(a: i32, b: i32) => i32
+    requires { a >= b }
+{
+    return a - b;
+}
+
+fun main() => i32 {
+    return subtract(8, 50);
+}

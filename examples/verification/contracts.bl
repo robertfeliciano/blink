@@ -1,0 +1,30 @@
+type Natural = { v: i32 | v >= 0 };
+
+pure fun ordered(a: i32, b: i32) => bool {
+    return a >= b;
+}
+
+fun subtract(a: Natural, b: Natural) => Natural
+    requires { ordered(a, b) }
+    ensures { result == a - b }
+{
+    return a - b;
+}
+
+fun distance(a: Natural, b: Natural) => Natural
+    ensures {
+        result >= 0,
+        result == (a >= b ? a - b : b - a),
+    }
+{
+    if a >= b {
+        return subtract(a, b);
+    }
+    return subtract(b, a);
+}
+
+fun main() => i32 {
+    const answer = distance(8, 50);
+    assert answer == 42;
+    return answer;
+}

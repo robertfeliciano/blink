@@ -85,6 +85,17 @@ with status `1`.
 ./blink -check-only examples/verification/invalid_return.bl
 ```
 
+[Contracts and assertions](verification/contracts.bl) proves that the
+distance between `8` and `50` is `42`. The three invalid programs fail
+at a call, a return and a local assertion, respectively.
+
+```sh
+./blink -check-only examples/verification/contracts.bl
+./blink -check-only examples/verification/invalid_requires.bl
+./blink -check-only examples/verification/invalid_ensures.bl
+./blink -check-only examples/verification/invalid_assert.bl
+```
+
 [Pure functions](verification/pure.bl) uses `isDigit` in a refinement
 and verifies that the digits `'4'` and `'2'` produce `42`.
 The [failing example](verification/invalid_pure.bl) assigns `'a'` to a `Digit`.

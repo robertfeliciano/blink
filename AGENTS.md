@@ -301,7 +301,17 @@ Alias expansion registers refined signatures for named, non-generic host
 functions by resolved name. Typing records checks for direct call arguments
 and returned expressions, including calls whose results are unused. Keep
 conditional calls in their selected arms and loop tests at the loop head.
-Refined functions cannot be passed as ordinary function values.
+Functions with refined signatures or contracts require direct calls.
+
+Source `fdecl` and `proto` share a contract payload of located expressions.
+`typing/type_aliases.ml` checks predicates in the pure function context and
+stores typed contracts with refined signatures. `verification/contract.ml`
+substitutes scalar bindings and reports failed conditions. `Flow` freezes
+entry parameter values for postconditions. Each contracted `Invoke` step and
+its typed call expression share a compilation-local identity. Prove requirements
+using the actual arguments before assuming path-guarded guarantees for the
+fresh result. Check explicit returns and void fallthrough. An assertion
+produces only a verification step and is proved before becoming a fact.
 
 `Verification.Flow.check_program` runs before ownership in both normal and
 `-check-only` modes. `flow.ml` tracks versioned integers and Booleans,
@@ -497,6 +507,7 @@ The native module targets the build host and uses position-independent code.
 - `frontend/test/test_gpu.ml` covers GPU annotations, built-ins, and typing rules.
 - `frontend/test/test_type_aliases.ml` covers alias syntax, source ranges,
   expansion, generic interactions, diagnostics, and transparent lowering.
+- `frontend/test/test_contracts.ml` covers contract typing, calls, returns and assertions.
 - `frontend/test/test_purity.ml` covers pure signatures, restrictions and call cycles.
 - `frontend/test/test_verification.ml` checks Blink's proof obligations, symbolic
   arithmetic, refinement subtyping, control flow, writes, and counterexamples.
