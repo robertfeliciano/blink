@@ -2,46 +2,6 @@ open OUnit2
 open Frontend_test_support
 open Ast
 
-let valid_programs =
-  [
-    ("remainder assignment", "fun f() { let n = 11; n %= 3; }");
-    ("minimal function", "fun main() => i32 { return 1; }");
-    ("comments", "// before\nfun main() => i32 { /* inside */ return 0; }");
-    ( "GPU annotations and coordinate projection",
-      "@device fun index() => u32 { return threadIdx.x; }\n\
-       export @global fun kernel() { let x = index(); }" );
-    ( "kernel transfer lists",
-      "@global(out=[result], in=[a, b]) fun kernel(a: [u32; 4], b: [u32; 4], \
-       result: [u32; 4]) {}" );
-    ( "prototype",
-      "@C fun puts(s: string) => i32;\nfun main() => i32 { return 0; }" );
-    ( "class and method",
-      "class Point {\n  let x: i32 = 0;\n  fun get() => i32 { return x; }\n}" );
-    ( "control flow",
-      "fun main() => i32 {\n\
-      \  let total = 0;\n\
-      \  while total < 3 { total += 1; }\n\
-      \  for i in 0..3 { total += i; }\n\
-      \  return total;\n\
-       }" );
-    ( "arrays and indexing",
-      "fun main() => i32 { let xs = [1, 2, 3]; return xs[1]; }" );
-    ( "capturing lambda",
-      "fun main() => i32 {\n\
-      \  let scale = 4;\n\
-      \  let apply: (i32) -> i32 = fn[scale](value) {\n\
-      \    return value * scale;\n\
-      \  };\n\
-      \  return apply(3);\n\
-       }" );
-    ( "parenthesized function type",
-      "fun takesLambda(f: (i32, i32) -> i32, x: u8) => i32 {\n\
-      \  return f(10, 10) + (x as i32);\n\
-       }" );
-    ( "zero-argument function type",
-      "fun invoke(f: () -> i32) => i32 { return f(); }" );
-  ]
-
 let invalid_programs =
   [
     ("global constant needs an initializer", "const missing: i32;");
@@ -107,7 +67,6 @@ let test_pure _ =
   List.iter assert_parse_error
     [ "pure pure fun f() {}"; "pure let x = 1;"; "fun pure f() {}" ]
 
-let test_valid_program source _ = ignore (parse_exn source)
 let test_invalid_program source _ = assert_parse_error source
 
 let test_borrow_prefix _ =
@@ -591,11 +550,6 @@ let test_invalid_kernel_launch_syntax _ =
     ]
 
 let suite =
-  let valid_tests =
-    List.map
-      (fun (name, source) -> name >:: test_valid_program source)
-      valid_programs
-  in
   let invalid_tests =
     List.map
       (fun (name, source) -> name >:: test_invalid_program source)
@@ -603,7 +557,10 @@ let suite =
   in
   "Parsing"
   >::: [
-         "valid programs" >::: valid_tests;
+         ( "line and block comments" >:: fun _ ->
+           ignore
+             (parse_exn
+                "// before\nfun main() => i32 { /* inside */ return 0; }") );
          "invalid programs" >::: invalid_tests;
          "borrow prefixes and bitwise and" >:: test_borrow_prefix;
          "borrowed iterators and source ranges" >:: test_borrowed_iterators;

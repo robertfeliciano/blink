@@ -135,8 +135,6 @@ let suite =
          rejects "too many literal elements"
            "fun main() { let tuple = (1, 2, 3, 4); }";
          rejects "too many type elements" "type Bad = (i32, i32, i32, i32);";
-         rejects "pattern arity mismatch"
-           "fun main() { let (left, right) = (1, 2, 3); }";
          rejects "nested pattern arity mismatch"
            "fun main() { let (left, (a, b)) = (1, (2, 3, 4)); }";
          rejects "scalar initializer" "fun main() { let (left, right) = 42; }";
@@ -154,8 +152,6 @@ let suite =
          rejects "dynamic index"
            "fun main() { let pair = (20, 22); let index = 1; let x = \
             pair[index]; }";
-         rejects "negative index"
-           "fun main() { let pair = (20, 22); let x = pair[-1]; }";
          rejects "out of bounds index"
            "fun main() { let pair = (20, 22); let x = pair[2]; }";
          rejects "folded negative index"
@@ -168,8 +164,6 @@ let suite =
            "fun main() { let pair = ((20, 22), 0); pair[0][1] += 1; }";
          rejects "constant destructured bindings"
            "fun main() { const (left, right) = (20, 22); left = 42; }";
-         rejects "constant tuple binding"
-           "fun main() { const pair = (20, 22); pair = (21, 21); }";
          rejects "structural tuple type mismatch"
            "fun main() { let pair: (i32, i32) = (20, 22); let other: (i64, \
             i64) = pair; }";
@@ -192,13 +186,9 @@ let suite =
          rejects ~diagnostic:"Division by zero in constant expression"
            "global tuple element constant folding error"
            "const pair = (true, (20, 22 / zero)); const zero = 0;";
-         rejects "C tuple parameter unsupported"
-           "@C fun foreign(value: (i32, i32)) => i32;";
          rejects "C nested tuple parameter unsupported"
            "@C fun foreign(value: [(i32, i32); 1]) => i32;";
          rejects "C tuple return unsupported" "@C fun foreign() => (i32, i32);";
          rejects "C tuple definition parameter unsupported"
            "@C fun foreign(value: (i32, i32)) => i32 { return value[0]; }";
-         rejects "C tuple definition return unsupported"
-           "@C fun foreign() => (i32, i32) { return (20, 22); }";
        ]

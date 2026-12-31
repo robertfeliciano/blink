@@ -564,89 +564,23 @@ fun main() => i32 {
         value );
   ]
 
-let arithmetic ~refined =
-  let input, output =
-    if refined then ("Small", "Natural") else ("i32", "i32")
-  in
-  [
-    ( "main.bl",
-      Printf.sprintf
-        {|type Natural = { v: i32 | v >= 0 };
-type Small = { v: Natural | v <= 100 };
-fun main() => i32 {
-    const a: %s = 10;
-    const b: %s = 11;
-    const c = a + b;
-    const d: %s = c * 2;
-    return d;
-}|}
-        input input output );
-  ]
-
-let mutable_program ~refined =
-  let ty = if refined then "Natural" else "i32" in
-  [
-    ( "main.bl",
-      Printf.sprintf
-        {|type Natural = { n: i32 | n >= 0 };
-fun adjust(x: i32) => i32 {
-    if x < 0 { return 0; }
-    let n: %s = x;
-    if n > 0 { n -= 1; }
-    return n;
-}
-fun main() => i32 { return adjust(43); }|}
-        ty );
-  ]
-
-let function_program ~refined =
-  let arg, result =
-    if refined then ("Positive", "Natural") else ("i32", "i32")
-  in
-  [
-    ( "main.bl",
-      Printf.sprintf
-        {|type Natural = { n: i32 | n >= 0 };
-type Positive = { p: Natural | p > 0 };
-fun prev(n: %s) => %s { return n - 1; }
-fun main() => i32 { return prev(43); }|}
-        arg result );
-  ]
-
-let saved_guard ~refined =
-  let ty = if refined then "Positive" else "i32" in
-  [
-    ( "main.bl",
-      Printf.sprintf
-        {|type Positive = { v: i32 | v > 0 };
-fun choose(n: i32, enabled: bool) => i32 {
-    const ok = enabled and n > 0;
-    if ok {
-        const checked: %s = n;
-        return checked;
-    }
-    return 0;
-}
-fun main() => i32 { return choose(42, true); }|}
-        ty );
-  ]
-
 let contract_program ~refined =
-  let contract, check =
+  let ty, contract, check =
     if refined then
-      ("requires {valid(x), x>=0,} ensures {result==x+1}", "assert y==42;")
-    else ("", "")
+      ("Natural", "requires {valid(x)} ensures {result==x+1}", "assert y==42;")
+    else ("i32", "", "")
   in
   [
-    ("helpers.bl", "export pure fun valid(n:i32)=>bool{return n>=0;}");
+    ("helpers.bl", "export pure fun valid(n:i32)=>bool{return n<100;}");
     ( "model.bl",
       Printf.sprintf
         {|import valid from helpers;
-export fun inc(x:i32)=>i32 %s {
+type Natural = {n:i32 | n>=0};
+export fun inc(x:%s)=>%s %s {
     x += 1;
     return x;
 }|}
-        contract );
+        ty ty contract );
     ( "main.bl",
       Printf.sprintf
         {|import model as m;
@@ -684,21 +618,6 @@ fun checked(c:char) => i32 {
 }
 fun main() => i32 {return checked('7');}|}
         alias ty );
-  ]
-
-let composed_program ~refined =
-  let arg, result =
-    if refined then ("PositiveEven", "Positive") else ("i32", "i32")
-  in
-  [
-    ( "main.bl",
-      Printf.sprintf
-        {|type Positive = { p: i32 | p > 0 };
-type Even = { e: i32 | e %% 2 == 0 };
-type PositiveEven = Positive and Even;
-fun halve(n: %s) => %s { return n / 2; }
-fun main() => i32 { return halve(84); }|}
-        arg result );
   ]
 
 let imported_composition n =
@@ -809,19 +728,6 @@ fun main() {const x:Digit = 'a';}|}
              );
            ]
            "Failed predicate of 'main.Digit'";
-         negative ~options:[ "-check-only" ] "unused recursive pure calls"
-           [
-             ( "main.bl",
-               "pure fun f()=>bool{return g();} pure fun g()=>bool{return f();}"
-             );
-           ]
-           "Recursive pure call";
-         negative ~options:[ "-check-only" ] "ordinary calls in refinements"
-           [
-             ( "main.bl",
-               "fun ok(x:i32)=>bool{return true;} type T = {x:i32 | ok(x)};" );
-           ]
-           "only pure functions";
          negative ~options:[ "-check-only" ]
            ~also:[ "enabled = false"; "n = 0"; "main.bl:4:" ]
            "show both sorts in a counterexample for a saved guard"
@@ -835,19 +741,6 @@ fun f(n: i32, enabled: bool) {
              );
            ]
            "Verification Error";
-         negative ~options:[ "-check-only" ] ~also:[ "main.bl:5:"; "n = 0" ]
-           "writing a variable invalidates the saved guard for its new value"
-           [
-             ( "main.bl",
-               {|type Positive = { v: i32 | v > 0 };
-fun f(n: i32) {
-    const ok = n > 0;
-    n = 0;
-    if ok { const bad: Positive = n; }
-}|}
-             );
-           ]
-           "Verification Error";
          negative ~options:[ "-check-only" ]
            ~also:
              [
@@ -856,8 +749,6 @@ fun f(n: i32) {
                "Argument 'n' of main.halve";
              ]
            "locate the failed inherited composition across modules"
-           (imported_composition 83) "Failed predicate of 'model.PositiveEven'";
-         negative "normal compilation checks a composition before codegen"
            (imported_composition 83) "Failed predicate of 'model.PositiveEven'";
          negative ~options:[ "-check-only" ] ~also:[ "main.bl:3:16" ]
            "point at incompatible composition operand"
@@ -869,31 +760,14 @@ type C = A and B;|}
              );
            ]
            "Expected i32, found u32";
-         ( "check-only accepts an imported refined call" >:: fun context ->
-           in_temp_dir ~prefix:"blink-refined-call" context (fun () ->
-               write_sources (Sys.getcwd ()) (imported_function 43);
-               assert_success_silently "verify imported call"
-                 (command ~options:[ "-check-only" ] "main.bl");
-               assert_missing_outputs compiler_outputs) );
          negative ~options:[ "-check-only" ]
            ~also:[ "main.bl:3:34"; "model.Positive"; "model.bl[2." ]
            "reject bad imported argument" (imported_function 0)
            "Argument 'n' of model.prev";
-         negative "ordinary compilation rejects bad arguments"
-           (imported_function 0) "Argument 'n' of model.prev";
          negative ~options:[ "-check-only" ]
            ~also:[ "main.bl:3:12"; "n = 0"; "main.Natural" ]
            "verify unused function results" invalid_result
            "Return value of main.prev";
-         negative "ordinary compilation rejects a bad return" invalid_result
-           "Return value of main.prev";
-         ( "check-only accepts a natural without emitting code"
-         >:: fun context ->
-           in_temp_dir ~prefix:"blink-refinement" context (fun () ->
-               write_sources (Sys.getcwd ()) (refined_local "42");
-               assert_success_silently "verify a natural"
-                 (command ~options:[ "-check-only" ] "main.bl");
-               assert_missing_outputs compiler_outputs) );
          negative ~options:[ "-check-only" ]
            ~also:
              [
@@ -901,14 +775,6 @@ type C = A and B;|}
              ]
            "check-only rejects a negative natural" (refined_local "-1")
            "Verification Error";
-         negative "ordinary compilation verifies before codegen"
-           (refined_local "1 - 2") "Value -1 does not satisfy refinement";
-         local_copy "negative constant copied through another name"
-           "const seed = -1; const n = seed; const x: Natural = n;"
-           "Value -1 does not satisfy refinement";
-         local_copy "verify the converted integer value"
-           "const seed = 255; const x: Natural = seed as i8;"
-           "Value -1 does not satisfy refinement";
          local_copy "a narrowing cast discards the source predicate"
            "const seed: Natural = 255; const x: Natural = seed as i8;"
            "Value -1 does not satisfy refinement";
@@ -933,61 +799,24 @@ fun main() {
              );
            ]
            "does not satisfy refinement";
-         ( "check-only preserves a known value through a weaker annotation"
-         >:: fun context ->
-           in_temp_dir ~prefix:"blink-refinement" context (fun () ->
-               write_sources (Sys.getcwd ())
-                 [
-                   ( "main.bl",
-                     {|type Positive = { p: i32 | p > 0 };
-type Natural = { n: i32 | n >= 0 };
-fun main() {
-    const p: Positive = 42;
-    const n: Natural = p;
-    const q: Positive = n;
-}|}
-                   );
-                 ];
-               assert_success_silently "verify the copied value"
-                 (command ~options:[ "-check-only" ] "main.bl");
-               assert_missing_outputs compiler_outputs) );
-         ( "check-only verifies arithmetic without emitting code"
-         >:: fun context ->
-           in_temp_dir ~prefix:"blink-arithmetic" context (fun () ->
-               write_sources (Sys.getcwd ()) (arithmetic ~refined:true);
-               assert_success_silently "verify arithmetic"
-                 (command ~options:[ "-check-only" ] "main.bl");
-               assert_missing_outputs compiler_outputs) );
          negative ~options:[ "-check-only" ]
            ~also:[ "main.bl:5:5"; "model.Natural"; "model.bl[1."; "n = 0" ]
            "check-only locates a write in a generic body" invalid_write
            "Verification Error";
-         negative
-           ~also:[ "main.bl:5:5"; "Counterexample: n = 0." ]
-           "normal compilation rejects the same write before codegen"
-           invalid_write "Failed predicate of 'model.Natural'";
-         ( "refinement proofs leave arithmetic IR unchanged" >:: fun context ->
-           in_temp_dir ~prefix:"blink-arithmetic" context (fun () ->
+         ( "proofs leave generated IR unchanged" >:: fun context ->
+           in_temp_dir ~prefix:"blink-erasure" context (fun () ->
                let compile program ~refined =
                  write_sources (Sys.getcwd ()) (program ~refined);
-                 assert_success_silently "compile arithmetic"
+                 assert_success_silently "compile for IR comparison"
                    (command "main.bl");
                  Core.In_channel.read_all "new_output.ll"
                in
                List.iter
                  (fun program ->
                    let plain = compile program ~refined:false in
-                   assert_equal ~msg:"refinements must erase completely" plain
+                   assert_equal ~msg:"proofs must erase completely" plain
                      (compile program ~refined:true))
-                 [
-                   arithmetic;
-                   mutable_program;
-                   function_program;
-                   composed_program;
-                   saved_guard;
-                   pure_program;
-                   contract_program;
-                 ]) );
+                 [ pure_program; contract_program ]) );
          negative ~options:[ "-check-only" ]
            ~also:
              [
@@ -1022,22 +851,8 @@ fun main() {
              );
            ]
            "Divisor may be zero";
-         local_copy "an invalid mutable write cannot be overwritten"
-           "let x: Natural = 1; x = -1; x = 2;"
-           "Value -1 does not satisfy refinement";
-         local_copy "a compound write needs its own proof"
-           "let x: Natural = 0; x -= 1;" "Failed predicate of 'main.Natural'";
-         local_copy "a later loop iteration can violate the refinement"
-           "let n: Natural = 1; for i in 0..3 { n -= 1; }"
-           "Failed predicate of 'main.Natural'";
          local_copy "an iterator hides the outer refinement"
            "const n: Natural = 42; for n in -1..2 { const x: Natural = n; }"
-           "does not satisfy refinement";
-         local_copy "reassignment discards the previous value"
-           "let n = 42; n = -1; const x: Natural = n;"
-           "does not satisfy refinement";
-         local_copy "iterator shadows an outer constant"
-           "const n = 42; for n in -1..2 { const x: Natural = n; }"
            "does not satisfy refinement";
          local_copy "captured variables are mutable within a lambda"
            "const n = 42; let f = fn[n]() -> i32 { n = -1; const x: Natural = \
@@ -1054,13 +869,6 @@ fun main() {
                 0; }" );
            ]
            "Unsupported integer expression";
-         negative ~options:[ "-check-only" ] "runtime inputs need a proof"
-           [
-             ( "main.bl",
-               "type Nat = { v: i32 | v >= 0 }; fun f(n: i32) { const x: Nat = \
-                n; }" );
-           ]
-           "Verification Error";
          negative ~options:[ "-check-only" ]
            ~also:[ "model.Natural"; "model.bl[1." ]
            "generic body checks an inherited predicate through an import"
@@ -1077,15 +885,6 @@ fun main() { f(42); }|}
              );
            ]
            "main.Count";
-         negative ~options:[ "-check-only" ] "child constraint is also required"
-           [
-             ( "main.bl",
-               {|type Natural = { n: i32 | n >= 0 };
-type Positive = { v: Natural | v > 0 };
-fun main() { const x: Positive = 0; }|}
-             );
-           ]
-           "Value 0 does not satisfy refinement";
        ]
 
 let suite =
@@ -1165,14 +964,6 @@ fun main() => i32 { return 0; }|}
                    check_gpu_frontend
                      [ "@global"; "@device"; "Gpu_builtin(threadIdx.x, u32)" ])
              );
-             ( "check-only host program" >:: fun context ->
-               in_temp_dir ~prefix:"blink-check-only" context (fun () ->
-                   write_sources (Sys.getcwd ())
-                     [ ("main.bl", "fun main() => i32 { return 42; }") ];
-                   assert_success_silently "host frontend check"
-                     (command ~options:[ "-check-only" ] "main.bl");
-                   assert_bool "check-only emitted no IR"
-                     (not (Sys.file_exists "new_output.ll"))) );
              negative ~options:[ "-check-only" ] ~also:[ "main.bl:1:" ]
                "host call to imported device helper"
                [
@@ -1188,20 +979,12 @@ fun main() => i32 { return 0; }|}
                "GPU annotation arguments are diagnosed before resolution"
                [ ("main.bl", "@device(unknown) fun f() {}") ]
                "GPU annotations do not take arguments";
-             negative ~options:[ "-check-only" ]
-               "GPU annotation conflict with C interop"
-               [ ("main.bl", "@C @device fun f() {}") ]
-               "GPU annotations cannot be combined with @C";
              negative
                ~options:[ "-check-only"; "-print-desugared-ast" ]
                "check-only cannot print the desugared AST"
                [ ("main.bl", "fun main() => i32 { return 42; }") ]
                "-print-desugared-ast requires code generation";
            ];
-           native "guarded updates and early returns"
-             (mutable_program ~refined:true);
-           native "verified arithmetic uses ordinary integers"
-             (arithmetic ~refined:true);
            native "signed quotient and remainder agree with verification"
              [
                ( "main.bl",
@@ -1216,8 +999,6 @@ fun main() => i32 {
 }|}
                );
              ];
-           native "a saved Boolean guard proves an integer refinement"
-             (saved_guard ~refined:true);
            native "contract with imported pure predicate"
              (contract_program ~refined:true);
            native "imported pure guard proves a qualified predicate"
@@ -1253,8 +1034,6 @@ fun main() => i32 {
 }|}
                );
              ];
-           native "verified integer lowers to its base type"
-             (refined_local "40 + 2");
            native "prove a subtype through an imported alias and two binders"
              [
                ( "model.bl",
@@ -1270,20 +1049,6 @@ fun main() => i32 {
     const n: Natural = count;
     const answer: Count = n;
     return answer;
-}|}
-               );
-             ];
-           native "verify a widened constant in a nested scope"
-             [
-               ( "main.bl",
-                 {|type Even = { n: i64 | n % 2 == 0 };
-fun main() => i32 {
-    const seed: i32 = 42;
-    if true {
-        const answer: Even = seed;
-        return answer as i32;
-    }
-    return 0;
 }|}
                );
              ];

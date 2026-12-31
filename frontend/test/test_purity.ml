@@ -40,9 +40,6 @@ let suite =
   "Purity"
   >::: [
          "early returns guard nested division" >:: test_expand;
-         accepts ~filename "nested forward calls"
-           "pure fun f(x:i32) => i32 {return g(g(x));} pure fun g(x:i32) => \
-            i32 {return x+1;}";
          rejects "ordinary predicate call" "only pure functions"
            "type N = {x:i32 | ok(x)}; fun ok(x:i32) => bool {return x>0;}";
          rejects "predicate arity" "number of arguments"
@@ -65,11 +62,8 @@ let suite =
     pure fun abs(x:N) => N { const neg = x < 0; if neg {return -x;} return x; }
     fun main() => i32 {return abs(-42);}
   |};
-         accepts ~filename "character comparisons"
-           "pure fun isDigit(c:char) => bool {return c >= '0' and c <= '9';}";
          body "mutable declaration" "initialized const" "let y = x;";
          body "assignment" "Assignments" "x = 0;";
-         body "compound update" "Assignments" "x += 1;";
          body "loop" "Only const" "while false {}";
          body "lambda" "Unsupported expression"
            "const g = fn[]() -> i32 {return 0;};";

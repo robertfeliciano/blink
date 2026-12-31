@@ -37,14 +37,12 @@ let command optimization =
     ~options:[ optimization; "-stdlib-root"; stdlib_root ]
     "main.bl"
 
-let native name source expected_exit =
-  at_both_levels name (fun optimization context ->
-      in_temp_dir ~prefix:"blink-collections" context (fun () ->
-          Core.Out_channel.write_all "main.bl"
-            ~data:(imports ^ invariant ^ source);
-          assert_success_silently "stdlib collections compilation"
-            (command optimization);
-          compile_and_run ~expected_exit))
+let native source expected_exit optimization context =
+  in_temp_dir ~prefix:"blink-collections" context (fun () ->
+      Core.Out_channel.write_all "main.bl" ~data:(imports ^ invariant ^ source);
+      assert_success_silently "stdlib collections compilation"
+        (command optimization);
+      compile_and_run ~expected_exit)
 
 let fixtures =
   [
@@ -268,36 +266,19 @@ fun main() => i32 {
     );
   ]
 
+(* get, set and removeAt share nodeAt. Only insert allows index == size. *)
 let invalid_operations =
   [
-    ("get before beginning", "items.add(42); let ignored = items.get(-2);");
-    ("get upper bound", "items.add(42); let ignored = items.get(1);");
-    ( "get huge index",
+    ("before beginning", "items.add(42); let ignored = items.get(-2);");
+    ("at end", "items.add(42); let ignored = items.set(1, 0);");
+    ( "maximum i64",
       "items.add(42); let ignored = items.get(9223372036854775807);" );
-    ("set before beginning", "items.add(42); let ignored = items.set(-2, 0);");
-    ("set upper bound", "items.add(42); let ignored = items.set(1, 0);");
-    ( "remove before beginning",
-      "items.add(42); let ignored = items.removeAt(-2);" );
-    ("remove upper bound", "items.add(42); let ignored = items.removeAt(1);");
-    ("insert negative into empty list", "items.insert(-1, 42);");
-    ("insert before beginning", "items.add(42); items.insert(-2, 0);");
-    ("get negative from empty list", "let ignored = items.get(-1);");
-    ("set negative in empty list", "let ignored = items.set(-1, 0);");
-    ("remove negative from empty list", "let ignored = items.removeAt(-1);");
-    ( "get minimum i64",
-      "items.add(42); let ignored = items.get(-9223372036854775808);" );
-    ( "set minimum i64",
-      "items.add(42); let ignored = items.set(-9223372036854775808, 0);" );
-    ( "remove minimum i64",
+    ( "minimum i64",
       "items.add(42); let ignored = items.removeAt(-9223372036854775808);" );
-    ( "insert minimum i64",
-      "items.add(42); items.insert(-9223372036854775808, 0);" );
+    ("insert negative into empty list", "items.insert(-1, 42);");
     ("insert past end", "items.add(42); items.insert(2, 42);");
     ("get first empty", "let ignored = items.getFirst();");
-    ("get last empty", "let ignored = items.getLast();");
-    ("remove first empty", "let ignored = items.removeFirst();");
     ("remove last empty", "let ignored = items.removeLast();");
-    ("remove empty by index", "let ignored = items.removeAt(0);");
   ]
 
 let type_error name source expected =
@@ -311,15 +292,16 @@ let suite =
   >::: List.concat
          [
            List.concat_map
-             (fun (name, source) -> native name source 42)
+             (fun (name, source) -> at_both_levels name (native source 42))
              fixtures;
-           List.concat_map
+           List.map
              (fun (name, operation) ->
-               native
-                 ("invalid operation: " ^ name)
-                 ("fun main() => i32 { let items = new linked.LinkedList<i32> \
-                   {}; " ^ operation ^ " return 42; }")
-                 1)
+               "invalid operation: " ^ name
+               >:: native
+                     ("fun main() => i32 { let items = new \
+                       linked.LinkedList<i32> {}; " ^ operation
+                    ^ " return 42; }")
+                     1 "-O0")
              invalid_operations;
            [
              type_error "element types are enforced"

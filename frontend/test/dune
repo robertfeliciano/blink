@@ -1,9 +1,4 @@
 (library
- (name call_arity_fixtures)
- (wrapped false)
- (modules call_arity_fixtures))
-
-(library
  (name frontend_test_support)
  (modules frontend_test_support)
  (libraries test_support blink.parsing blink.typing blink.ast ounit2 core))
@@ -67,7 +62,6 @@
   blink.typing
   blink.ast
   blink.util
-  call_arity_fixtures
   ounit2
   zarith
   core)
@@ -78,7 +72,7 @@
  (name e2e)
  (modules e2e)
  (deps ../src/blink.exe fixtures/generic_constraints.bl)
- (libraries test_support call_arity_fixtures ounit2 core core_unix))
+ (libraries test_support ounit2 core core_unix))
 
 (executable
  (name backend_fixture_compiler)

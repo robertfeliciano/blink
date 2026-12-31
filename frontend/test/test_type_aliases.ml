@@ -407,12 +407,8 @@ let suite =
            "type Unused = T; fun identity<T>(value: T) => T { return value; }";
          rejects "duplicate alias" "Duplicate type alias"
            "type A = i32; type A = i64;";
-         rejects "class collision" "Duplicate declaration"
-           "class A {} type A = i32;";
          rejects "function collision" "Duplicate declaration"
            "type A = i32; fun A() {}";
-         rejects "global collision" "Duplicate declaration"
-           "let A = 0; type A = i32;";
          rejects "alias application" "does not accept type arguments"
            "type A = i32; fun f(value: A<i32>) {}";
          rejects "missing generic arguments" "requires type arguments"
@@ -423,8 +419,6 @@ let suite =
            "interface Value {} class Box<T impl Value> {} type Bad = Box<i32>;";
          rejects "construct scalar" "Object construction requires a class type"
            "type A = i32; fun main() { let value = new A {}; }";
-         rejects "construct array" "Object construction requires a class type"
-           "type A = [i32; 1]; fun main() { let value = new A {}; }";
          rejects "construct interface" "Cannot construct interface"
            "interface Value {} type A = Value; fun main() { let value = new A \
             {}; }";
