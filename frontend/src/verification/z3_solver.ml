@@ -38,6 +38,7 @@ let prove { assumptions; goal } =
           value
     in
     let rec encode : type a. a expr -> Expr.expr = function
+      | Require (_, body) -> encode body
       | Int n -> numeral n
       | Var (sort, name) -> variable sort name
       | Add (a, b) -> Arithmetic.mk_add context [ encode a; encode b ]

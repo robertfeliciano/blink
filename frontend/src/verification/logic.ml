@@ -13,6 +13,7 @@ let same_sort : type a b. a sort -> b sort -> (a, b) equality option =
   | _ -> None
 
 type _ expr =
+  | Require : bool expr list * 'a expr -> 'a expr
   | Ite : bool expr * 'a expr * 'a expr -> 'a expr
   | Var : 'a sort * string -> 'a expr
   | Int : Z.t -> Z.t expr
@@ -49,6 +50,7 @@ let definedness expr =
    fun expr acc ->
     match expr with
     | Int _ | Bool _ | Var _ -> acc
+    | Require (facts, body) -> List.rev_append facts (collect body acc)
     | Neg x -> collect x acc
     | Not x -> collect x acc
     | Eq (x, y) -> collect x (collect y acc)

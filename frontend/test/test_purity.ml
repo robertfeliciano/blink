@@ -10,9 +10,36 @@ let rejects name expected source =
 let body name expected stmt =
   rejects name expected ("pure fun f(x: i32) => i32 { " ^ stmt ^ " return x; }")
 
+let test_expand _ =
+  let open Verification in
+  let open Logic in
+  let functions =
+    Pure.collect
+      (type_program_exn
+         {|
+    pure fun safe(x:i32) => bool {
+      if x == 0 {return true;}
+      const q = divide(x);
+      return q == 1;
+    }
+    pure fun divide(y:i32) => i32 {return y / y;}
+    pure fun unsafe(x:i32) => bool {const ignored = divide(x); return true;}
+  |})
+  in
+  let check id =
+    let arg = Symbolic.Value (Integer, Var (Integer, "input"), None) in
+    let result = Pure.expand functions (Hashtbl.find functions id) [ arg ] in
+    Z3_solver.prove { assumptions = []; goal = Symbolic.boolean result }
+  in
+  assert_equal Z3_solver.Verified (check "safe");
+  assert_equal
+    (Z3_solver.Counterexample [ ("input", IntValue Z.zero) ])
+    (check "unsafe")
+
 let suite =
   "Purity"
   >::: [
+         "early returns guard nested division" >:: test_expand;
          accepts ~filename "nested forward calls"
            "pure fun f(x:i32) => i32 {return g(g(x));} pure fun g(x:i32) => \
             i32 {return x+1;}";

@@ -77,7 +77,7 @@ let lookup state facts (site : T.scoped_expression) id =
    result constrained only by its declared type, even for identical calls.
    A local callback can shadow a top-level function of the same name. *)
 let translate state deps (site : T.scoped_expression) =
-  let call name ty =
+  let call name ty _args =
     let output =
       if List.mem_assoc name site.scope then None
       else
