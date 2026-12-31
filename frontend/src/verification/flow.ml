@@ -156,12 +156,12 @@ let split state guard =
 (* Restrict counterexamples to visible bindings at the failing operation.
    Never force an unrelated initializer just to print its value. A saved copy
    may be the only remaining name for a previous version. *)
-let display state (site : T.scoped_expression) model =
+let display_scope state scope model =
   let visible =
     List.fold_left
       (fun names (id, (local : T.local)) ->
         if Facts.mem id names then names else Facts.add id local.uid names)
-      Facts.empty site.scope
+      Facts.empty scope
   in
   let names =
     Env.fold
@@ -182,6 +182,8 @@ let display state (site : T.scoped_expression) model =
     (fun (symbol, n) ->
       Option.map (fun id -> (id, n)) (Facts.find_opt symbol names))
     model
+
+let display state (site : T.scoped_expression) = display_scope state site.scope
 
 let evaluate state (local : T.local) name op (site : T.scoped_expression) =
   let loc = site.source.loc in
@@ -224,6 +226,28 @@ let unreachable state =
         { assumptions = assumptions state Facts.empty; goal = Bool false }
       = Verified
 
+let boundary_value state deps context target (site : T.scoped_expression) =
+  let source = site.source in
+  let loc = source.loc in
+  let (Symbolic.Value (_, expr, _) as value) =
+    try translate state deps site source.elt
+    with Symbolic.Unsupported _ ->
+      let kind = if Option.is_some target then "integer" else "scalar" in
+      require
+        (R.failure loc
+           (context ^ " requires a supported " ^ kind ^ " expression."))
+  in
+  let facts = assumptions state !deps in
+  let display = display state site in
+  require (R.check_divisors ~display facts loc expr);
+  Option.iter
+    (fun target ->
+      require
+        (R.check_expression ~pure:state.pure ~display ~context target loc facts
+           (Symbolic.integer value)))
+    target;
+  value
+
 (* A boundary proof uses the current path and bindings without creating a
    local or strengthening the caller's knowledge of the checked value. *)
 let rec check state context target (site : T.scoped_expression) =
@@ -233,60 +257,59 @@ let rec check state context target (site : T.scoped_expression) =
       let left, right = split state (Some (at guard)) in
       check left context target (at yes);
       check right context target (at no)
-  | expr -> (
-      let deps = ref Facts.empty in
-      let loc = site.source.loc in
-      let display = display state site in
+  | _ -> (
       try
-        let term = Symbolic.integer (translate state deps site expr) in
-        let facts = assumptions state !deps in
-        require (R.check_divisors ~display facts loc term);
-        require
-          (R.check_expression ~pure:state.pure ~display ~context target loc
-             facts term)
-      with
-      | Symbolic.Unsupported _ when not (unreachable state) ->
-          require
-            (R.failure loc
-               (context ^ " requires a supported integer expression."))
-      | Symbolic.Unsupported _ -> ()
-      | Unproved _ when unreachable state -> ())
+        ignore
+          (boundary_value state (ref Facts.empty) context (Some target) site)
+      with Unproved _ when unreachable state -> ())
 
-let check_clauses state bindings site facts label clauses =
-  let loc = site.T.source.loc in
-  let display = display state site in
+let check_clauses state bindings ~display ~loc facts label clauses =
   List.iter
     (fun clause ->
       let elt = require (Contract.translate state.pure bindings clause) in
       require (Contract.prove ~display ~loc ~label facts { clause with elt }))
     clauses
 
+let check_post state name (spec : T.signature)
+    (result : T.scoped_expression option Ast.node) =
+  let deps = ref Facts.empty in
+  let bindings, scope =
+    match result.elt with
+    | None -> (state.entry, [])
+    | Some site ->
+        let value =
+          boundary_value state deps ("Return value of " ^ name) spec.output site
+        in
+        (("result", value) :: state.entry, site.scope)
+  in
+  let display values =
+    let frozen =
+      List.filter_map
+        (fun (param, value) ->
+          match value with
+          | Symbolic.Value (_, Var (_, id), _) ->
+              Option.map (fun v -> (param, v)) (List.assoc_opt id values)
+          | _ -> None)
+        state.entry
+    in
+    let locals = display_scope state scope values in
+    frozen @ List.filter (fun (id, _) -> not (List.mem_assoc id frozen)) locals
+  in
+  check_clauses state bindings ~display ~loc:result.loc
+    (assumptions state !deps)
+    ("Postcondition of " ^ name)
+    spec.contract.ensures
+
 let invoke state (call : T.invocation) =
   let spec = Hashtbl.find state.signatures call.callee in
   let deps = ref Facts.empty in
   let argument (name, target) source =
-    let site = { call.site with source } in
-    let loc = source.loc in
     let context = Printf.sprintf "Argument '%s' of %s" name call.callee in
-    let (Symbolic.Value (_, expr, _) as value) =
-      try translate state deps site source.elt
-      with Symbolic.Unsupported _ ->
-        require
-          (R.failure loc (context ^ " requires a supported scalar expression."))
-    in
-    let facts = assumptions state !deps in
-    let display = display state site in
-    require (R.check_divisors ~display facts loc expr);
-    Option.iter
-      (fun target ->
-        require
-          (R.check_expression ~pure:state.pure ~display ~context target loc
-             facts (Symbolic.integer value)))
-      target;
-    (name, value)
+    (name, boundary_value state deps context target { call.site with source })
   in
   let bindings = List.map2 argument spec.inputs call.arguments in
-  check_clauses state bindings call.site (assumptions state !deps)
+  check_clauses state bindings ~display:(display state call.site)
+    ~loc:call.site.source.loc (assumptions state !deps)
     ("Precondition of " ^ call.callee)
     spec.contract.requires;
   match call.result with
@@ -411,6 +434,10 @@ let rec block breaks state = function
   | step :: rest -> (
       let next =
         match step with
+        | T.Post (name, spec, result) ->
+            (try check_post state name spec result
+             with Unproved _ when unreachable state -> ());
+            Some state
         | T.Invoke call -> (
             try Some (invoke state call)
             with Unproved _ when unreachable state -> Some state)
@@ -498,12 +525,6 @@ let start pure (body : T.verification_body) =
   | _ -> state
 
 let check_body pure (body : T.verification_body) =
-  (match body.current_function with
-  | Some (_, spec) when spec.contract.ensures <> [] ->
-      raise
-        (Unproved
-           (Core.Error.of_string "Contract verification is not yet supported."))
-  | _ -> ());
   ignore (block (ref []) (start pure body) body.steps)
 
 let check_program ((program : T.program), bodies) =

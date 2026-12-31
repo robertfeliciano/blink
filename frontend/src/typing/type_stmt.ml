@@ -211,6 +211,12 @@ let bind_iterator tc name ty =
       ("Unique owner " ^ name.elt ^ " cannot be shadowed by an iterator.");
   Tctxt.add_local tc name.elt (ty, is_borrow ty)
 
+let postcondition (tc : Tctxt.t) loc result =
+  match tc.current_function with
+  | Some (name, spec) when spec.contract.ensures <> [] ->
+      Some (Typed_ast.Post (name, spec, { elt = result; loc }))
+  | _ -> None
+
 let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
     (frtyp : Typed_ast.ret_ty) (stmt_n : stmt node) (in_loop : bool) :
     Tctxt.t * Typed_ast.stmt * bool =
@@ -343,10 +349,17 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
              ^ ", found void.")
         | None, RetVoid -> None
       in
+      let result =
+        match (expr, te_opt) with
+        | Some source, Some elt -> Some (Tctxt.scoped tc { source with elt })
+        | _ -> None
+      in
       let tc =
-        match (tc.current_function, expr, te_opt) with
-        | Some (name, { output = Some target; _ }), Some source, Some elt ->
-            let site = Tctxt.scoped tc { source with elt } in
+        match
+          (postcondition tc stmt_n.loc result, tc.current_function, result)
+        with
+        | Some step, _, _ -> Tctxt.record tc step
+        | None, Some (name, { output = Some target; _ }), Some site ->
             Tctxt.record tc (Check ("Return value of " ^ name, target, site))
         | _ -> tc
       in
@@ -1697,8 +1710,8 @@ and type_block (tc : Tctxt.t) (frtyp : Typed_ast.ret_ty)
     List.rev rev_stmts,
     terminated )
 
-and type_body tc names ret body enclosing_class =
-  let ((final, _, _) as result) =
+and type_body ?location tc names ret body enclosing_class =
+  let ((final, _, terminated) as result) =
     type_block tc ret body false enclosing_class
   in
   let rec needed = function
@@ -1718,13 +1731,19 @@ and type_body tc names ret body enclosing_class =
          | Some (_, spec) -> has_contract spec.contract
          | None -> false ->
       let parameters = List.map (fun name -> List.assoc name tc.locals) names in
+      let steps =
+        match (location, ret, terminated) with
+        | Some loc, RetVoid, false ->
+            final.verification @ Option.to_list (postcondition tc loc None)
+        | _ -> final.verification
+      in
       state.bodies <-
         Typed_ast.
           {
             current_function = tc.current_function;
             signatures = state.signatures;
             parameters;
-            steps = final.verification;
+            steps;
           }
         :: state.bodies
   | _ -> ());

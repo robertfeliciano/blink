@@ -151,7 +151,8 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
       args'
   in
   let _tc_final, typed_body, does_ret =
-    type_body body_context (List.map snd args') frtyp' body enclosing_class
+    type_body ~location:fn.loc body_context (List.map snd args') frtyp' body
+      enclosing_class
   in
   let annotations' =
     List.filter

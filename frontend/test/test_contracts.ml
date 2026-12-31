@@ -57,6 +57,30 @@ let sub =
 let suite =
   "Contracts"
   >::: [
+         passes "entry values after write"
+           "fun inc(x:i32)=>i32 ensures {result==x+1} {x+=1;return x;}";
+         fails "wrong frozen argument"
+           [ "Postcondition of f"; "x =" ]
+           "fun f(x:i32)=>i32 ensures {result==x} {x=0;return x;}";
+         passes "multiple exits"
+           (natural
+          ^ "fun abs(x:i32)=>Natural ensures {result>=x,result>=0} {if \
+             x<0{return -x;}return x;}");
+         fails "second clause and second return"
+           [ "Postcondition of f"; "condition at" ]
+           "fun f(x:i32)=>i32 ensures {result>=0,result>=x} {if x<0{return \
+            -x;}return 0;}";
+         passes "Boolean result"
+           "fun f(x:i32)=>bool ensures {result==(x>0)} {return x>0;}";
+         passes "unreachable postcondition"
+           "fun f(x:i32)=>i32 requires {x>0} ensures {result>0} {if \
+            x==0{return 0;}return x;}";
+         fails "return refinement remains checked" [ "Natural" ]
+           (natural ^ "fun f()=>Natural ensures {result<0} {return -1;}");
+         fails "explicit void exit" [ "Postcondition" ]
+           "fun f(x:bool) ensures {not x} {if x{return;}}";
+         fails "implicit void exit" [ "Postcondition" ]
+           "fun f(x:bool) ensures {x} {if x{return;}}";
          passes "guarded calls"
            (sub
           ^ "fun distance(a:Natural,b:Natural)=>Natural {if a>=b {return \
