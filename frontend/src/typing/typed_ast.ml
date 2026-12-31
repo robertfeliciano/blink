@@ -222,6 +222,7 @@ type invocation = {
 }
 
 type verification_step =
+  | Assert of scoped_expression
   | Invoke of invocation
   | Post of id * signature * scoped_expression option Ast.node
   | Check of string * refined_type * scoped_expression

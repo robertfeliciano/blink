@@ -16,8 +16,10 @@ let translate pure (bindings : bindings) (clause : T.exp Ast.node) =
 
 let prove ~display ~label ~loc assumptions (clause : Logic.predicate Ast.node) =
   let message =
-    Printf.sprintf "%s failed (condition at %s)." label
-      (Ast.Range.string_of_range clause.loc)
+    if loc = clause.loc then label ^ " failed."
+    else
+      Printf.sprintf "%s failed (condition at %s)." label
+        (Ast.Range.string_of_range clause.loc)
   in
   match Z3_solver.prove { assumptions; goal = clause.elt } with
   | Verified -> Ok ()

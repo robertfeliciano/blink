@@ -24,6 +24,7 @@ type refinements = {
 }
 
 type t = {
+  pure_globals : ctxt;
   in_predicate : bool;
   refinements : refinements option;
   verification : verification_block;
@@ -45,6 +46,7 @@ type t = {
 
 let empty =
   {
+    pure_globals = [];
     in_predicate = false;
     refinements = None;
     verification = [];

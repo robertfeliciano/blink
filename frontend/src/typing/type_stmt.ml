@@ -332,7 +332,7 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         | _ -> tc
       in
       (tc, Typed_ast.Assn (tlhs, op, trhs, lhsty), false)
-  | Assert _ -> type_error stmt_n "Assertions are not yet supported."
+  | Assert _ -> type_error stmt_n "Assertions require a verified block."
   | Ret expr ->
       let te_opt =
         match (expr, frtyp) with
@@ -1695,14 +1695,36 @@ and type_block (tc : Tctxt.t) (frtyp : Typed_ast.ret_ty)
       (fun (tc_acc, tstmts, terminated) s ->
         if terminated then
           type_error s "Dead code, control already leaves this block.";
-        let (tc', tstmt, stop), calls =
-          Tctxt.collect_calls { tc_acc with verification = [] } (fun context ->
-              type_stmt enclosing_class context frtyp s in_loop)
-        in
-        let verification =
-          tc'.verification @ List.rev_append calls tc_acc.verification
-        in
-        ({ tc' with verification; calls = tc_acc.calls }, tstmt :: tstmts, stop))
+        match s.elt with
+        | Assert expression ->
+            (* Assertions only contribute a proof step. No executable statement
+               reaches ownership or lowering. *)
+            if in_device_code tc_acc then
+              type_error s "Assertions require host code.";
+            let context =
+              {
+                Tctxt.empty with
+                in_predicate = true;
+                globals = tc_acc.pure_globals;
+                locals = tc_acc.locals;
+              }
+            in
+            let site =
+              Tctxt.scoped tc_acc (type_condition context expression)
+            in
+            (Tctxt.record tc_acc (Assert site), tstmts, false)
+        | _ ->
+            let (tc', tstmt, stop), calls =
+              Tctxt.collect_calls { tc_acc with verification = [] }
+                (fun context ->
+                  type_stmt enclosing_class context frtyp s in_loop)
+            in
+            let verification =
+              tc'.verification @ List.rev_append calls tc_acc.verification
+            in
+            ( { tc' with verification; calls = tc_acc.calls },
+              tstmt :: tstmts,
+              stop ))
       ({ tc with verification = [] }, [], false)
       stmts
   in
@@ -1715,7 +1737,7 @@ and type_body ?location tc names ret body enclosing_class =
     type_block tc ret body false enclosing_class
   in
   let rec needed = function
-    | Typed_ast.Invoke _ | Typed_ast.Check _
+    | Typed_ast.Assert _ | Typed_ast.Invoke _ | Typed_ast.Check _
     | Bind ({ refined = Some _; _ }, _)
     | Write ({ refined = Some _; _ }, _, _) ->
         true

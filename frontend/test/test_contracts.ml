@@ -57,6 +57,33 @@ let sub =
 let suite =
   "Contracts"
   >::: [
+         passes "assert saved result"
+           "fun twice(x:i32)=>i32 ensures {result==x*2} {return x*2;} fun \
+            f(){const n=twice(21);assert n==42;}";
+         passes "assert pure predicate"
+           "fun f(x:i32){if x>0 {assert pos(x);} } pure fun \
+            pos(x:i32)=>bool{return x>0;}";
+         passes "assert before and after assignment"
+           "fun f(x:i32) requires {x==1} {assert x==1; x+=1; assert x==2;}";
+         passes "unreachable assertion"
+           "fun f(n:i32) requires {n>0} {if n<=0 {assert false;}}";
+         fails "assertion is a goal"
+           [ "Assertion failed"; "n =" ]
+           "fun f(n:i32){assert n>0;}";
+         fails "stale assertion" [ "Assertion failed" ]
+           "fun f(n:i32) requires {n>0} {assert n>0; n=0;assert n>0;}";
+         fails "undefined assertion" [ "Assertion failed" ]
+           "fun f(n:i32){assert n/n==1;}";
+         rejects "assert ordinary call" "only pure"
+           "fun ok()=>bool{return true;} fun f(){assert ok();}";
+         rejects "assert nonboolean" "type bool" "fun f(){assert 1;}";
+         rejects "assert cannot read global" "Unavailable"
+           "const g=1; fun f(){assert g==1;}";
+         ( "assertions erase" >:: fun _ ->
+           let open Typing.Typed_ast in
+           match get_ok (verify "fun f(){assert true;}") with
+           | Prog (_, [ { body = []; _ } ], _, _, _, _) -> ()
+           | _ -> assert_failure "assertion left a runtime statement" );
          passes "propagate numeric postcondition"
            "type Answer={x:i32|x==42}; fun twice(x:i32)=>i32 ensures \
             {result==x*2} {return x*2;} fun f()=>Answer {return twice(21);}";

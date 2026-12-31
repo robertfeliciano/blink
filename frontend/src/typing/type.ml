@@ -379,6 +379,15 @@ let create_fn_ctxt (tc : Tctxt.t) (fns : fdecl node list) : Tctxt.t =
               | None -> tc
             in
             let new_tc = Tctxt.add_global tc fn.elt.fname (func_type, false) in
+            let new_tc =
+              if fn.elt.pure then
+                {
+                  new_tc with
+                  pure_globals =
+                    (fn.elt.fname, (func_type, false)) :: tc.pure_globals;
+                }
+              else new_tc
+            in
             let new_tc' = reconcile_proto new_tc fn func_type in
             aux new_tc' t)
     | [] -> tc

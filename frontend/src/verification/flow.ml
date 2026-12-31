@@ -314,6 +314,21 @@ let assume state deps facts =
       in
       { state with path = lazy { path with evidence } }
 
+let assertion state (site : T.scoped_expression) =
+  let deps = ref Facts.empty in
+  let loc = site.source.loc in
+  try
+    let elt = Symbolic.boolean (translate state deps site site.source.elt) in
+    require
+      (Contract.prove ~display:(display state site) ~label:"Assertion" ~loc
+         (assumptions state !deps) { site.source with elt });
+    assume state !deps [ elt ]
+  with
+  | Symbolic.Unsupported _ when not (unreachable state) ->
+      require (R.failure loc "Unsupported expression in assertion.")
+  | Symbolic.Unsupported _ -> state
+  | Unproved _ when unreachable state -> state
+
 let invoke state (call : T.invocation) =
   let spec = Hashtbl.find state.signatures call.callee in
   let deps = ref Facts.empty in
@@ -466,6 +481,7 @@ let rec block breaks state = function
   | step :: rest -> (
       let next =
         match step with
+        | T.Assert site -> Some (assertion state site)
         | T.Post (name, spec, result) ->
             (try check_post state name spec result
              with Unproved _ when unreachable state -> ());
