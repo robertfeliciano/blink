@@ -1,0 +1,21 @@
+type Digit = { c: char | isDigit(c) };
+type Answer = { n: i32 | n == 42 };
+
+pure fun isDigit(c: char) => bool {
+    return c >= '0' and c <= '9';
+}
+
+pure fun digitValue(c: char) => i32 {
+    if isDigit(c) {
+        const code = c as i32;
+        return code - ('0' as i32);
+    }
+    return 0;
+}
+
+fun main() => i32 {
+    const tens: Digit = '4';
+    const ones: Digit = '2';
+    const answer: Answer = digitValue(tens) * 10 + digitValue(ones);
+    return answer;
+}

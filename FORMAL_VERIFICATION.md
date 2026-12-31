@@ -264,7 +264,7 @@ The guard proves that the argument to `decrement` is positive. Inside
 and `Natural`. Reassigning it must preserve both. Widening the parameter
 to `Natural` would allow `n = 0` and make the return invalid.
 
-Blink verifies each function independently. Each invocation produces a fresh
+Blink verifies ordinary functions independently. Each invocation produces a fresh
 symbolic value with the declared result's bounds and predicates. For example,
 `const p: Positive = decrement(43);` fails because the signature permits a
 result of zero. Saving the result in a local lets later reads refer to the
@@ -340,6 +340,50 @@ The verifier checks divisors before using a comparison as evidence.
 Refinement aliases still require an integer base. String contents and
 object fields have no symbolic model yet.
 
+### M8.6 — Pure functions
+
+A direct call to a `pure fun` can appear in a refinement or supply evidence
+for a proof in ordinary code. The helper can appear after its first use.
+
+```blink
+type Digit = { c: char | isDigit(c) };
+
+pure fun isDigit(c: char) => bool {
+    return c >= '0' and c <= '9';
+}
+
+fun use(c: char) {
+    if isDigit(c) {
+        const digit: Digit = c;
+    }
+}
+```
+
+Blink expands the same typed function body for both calls above. The guard
+establishes the two comparisons on the current value of `c`. Assigning a new
+value to `c` would invalidate that evidence. A call written in executable
+code runs normally. Calls that appear only in a refinement generate no
+runtime checks.
+
+- Use a top-level, non-generic Blink host function. Parameters and the result
+  must be integers, `char` or `bool`, including transparent aliases. Refined
+  signatures, methods, external declarations and GPU functions are excluded.
+  A prototype and its definition must agree on `pure`.
+- Use parameters, initialized local `const` bindings, `if`/`else`, and value
+  returns. Assignments, loops, globals, lambdas and heap operations are
+  rejected, even in unused helpers.
+- Use arithmetic, comparisons, Boolean operations, conditional expressions
+  and direct calls to other pure functions. Named and qualified imports
+  work. Blink rejects direct and indirect recursion. Arithmetic follows the
+  verifier's existing in-range assumption and integer conversion rules.
+- The verifier evaluates arguments once and models branches with typed
+  if-then-else expressions. A division in one arm needs a nonzero divisor
+  only when that arm runs. An argument or initializer that executes still
+  needs a safe divisor even if the result goes unused.
+
+Try [the digit example](examples/verification/pure.bl) and
+[the rejected character](examples/verification/invalid_pure.bl).
+
 ## Reading order
 
 1. [Hoare Logic I](https://softwarefoundations.cis.upenn.edu/plf-current/Hoare.html)
@@ -403,6 +447,7 @@ Only `unsat` proves the goal. For `sat`, report a counterexample. Treat
 | M7 | Refined parameters and results | Verify arguments and return values. |
 | M8 | Logical composition | Combine compatible predicates with `and`, `or`, `not`, and `xor`. |
 | M8.5 | Typed symbolic values | Use a saved Boolean comparison to prove a refinement and reject a stale proof after a write. |
+| M8.6 | Non-recursive pure functions | Use `isDigit(c)` in a guard and a refinement. Reject a non-digit. |
 | M9 | Function contracts and assertions | Check `requires` at calls and `ensures` at every return. |
 
 Later work includes anonymous and dependent refinements, loop invariants and

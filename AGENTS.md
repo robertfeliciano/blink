@@ -312,8 +312,16 @@ its equation and inherited predicates. Branches share one decision across all
 merged values. Loops forget exact values of changed locals at an arbitrary
 iteration and preserve checked refinements. Keep break exits separate from
 failed loop tests. Assume parameter refinements on entry and verify their
-writes. Model each call result as a fresh value with its declared bounds
-and predicates. Keep callee implementation details out of caller proofs.
+writes. Model each ordinary call result as a fresh value with its declared bounds
+and predicates. Keep ordinary callee bodies out of caller proofs.
+
+`pure fun` shares the regular function declaration and lowering path.
+`typing/purity.ml` registers scalar headers for refinement predicates, checks
+the body before constant folding, and rejects cycles in direct pure calls.
+`verification/pure.ml` indexes typed pure definitions by resolved name and
+expands direct calls in a fresh lexical scope. Keep shadowed callbacks opaque.
+`Logic.definedness` guards divisor checks by the selected conditional arm
+and preserves checks for evaluated arguments and local initializers.
 
 `symbolic.ml` translates typed arithmetic and predicates. `refinement.ml`
 constructs obligations, checks divisors, and reports failures. Verification
@@ -489,6 +497,7 @@ The native module targets the build host and uses position-independent code.
 - `frontend/test/test_gpu.ml` covers GPU annotations, built-ins, and typing rules.
 - `frontend/test/test_type_aliases.ml` covers alias syntax, source ranges,
   expansion, generic interactions, diagnostics, and transparent lowering.
+- `frontend/test/test_purity.ml` covers pure signatures, restrictions and call cycles.
 - `frontend/test/test_verification.ml` checks Blink's proof obligations, symbolic
   arithmetic, refinement subtyping, control flow, writes, and counterexamples.
 - `frontend/test/test_tuples.ml` covers tuple parsing, typing, destructuring,

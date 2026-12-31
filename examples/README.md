@@ -85,6 +85,15 @@ with status `1`.
 ./blink -check-only examples/verification/invalid_return.bl
 ```
 
+[Pure functions](verification/pure.bl) uses `isDigit` in a refinement
+and verifies that the digits `'4'` and `'2'` produce `42`.
+The [failing example](verification/invalid_pure.bl) assigns `'a'` to a `Digit`.
+
+```sh
+./blink -check-only examples/verification/pure.bl
+./blink -check-only examples/verification/invalid_pure.bl
+```
+
 [Logical composition](verification/composition.bl) combines named refinements
 and passes a `SmallPositiveEven` to `halve`. The program returns `42`.
 The [failing example](verification/invalid_composition.bl) rejects `42`

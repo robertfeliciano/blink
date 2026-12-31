@@ -1,0 +1,9 @@
+type Digit = { c: char | isDigit(c) };
+
+pure fun isDigit(c: char) => bool {
+    return c >= '0' and c <= '9';
+}
+
+fun main() {
+    const bad: Digit = 'a';
+}

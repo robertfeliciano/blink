@@ -631,6 +631,34 @@ fun main() => i32 { return choose(42, true); }|}
         ty );
   ]
 
+let pure_program ~refined =
+  let modifier, alias, ty =
+    if refined then ("pure ", "type Digit = {v:char | d.isDigit(v)};", "Digit")
+    else ("", "", "char")
+  in
+  [
+    ( "digits.bl",
+      Printf.sprintf
+        {|%sfun inRange(c:char) => bool;
+export %sfun isDigit(c:char) => bool {return inRange(c);}
+%sfun inRange(c:char) => bool {return c >= '0' and c <= '9';}|}
+        modifier modifier modifier );
+    ( "main.bl",
+      Printf.sprintf
+        {|import digits as d;
+import isDigit from digits;
+%s
+fun checked(c:char) => i32 {
+    if isDigit(c) {
+        const digit:%s = c;
+        return 42;
+    }
+    return 0;
+}
+fun main() => i32 {return checked('7');}|}
+        alias ty );
+  ]
+
 let composed_program ~refined =
   let arg, result =
     if refined then ("PositiveEven", "Positive") else ("i32", "i32")
@@ -715,6 +743,29 @@ let refinement_tests =
   in
   "refinements"
   >::: [
+         negative ~options:[ "-check-only" ] ~also:[ "main.bl:3:" ]
+           "reject non-digit with a pure predicate"
+           [
+             ( "main.bl",
+               {|type Digit = {v:char | isDigit(v)};
+pure fun isDigit(c:char) => bool {return c >= '0' and c <= '9';}
+fun main() {const x:Digit = 'a';}|}
+             );
+           ]
+           "Failed predicate of 'main.Digit'";
+         negative ~options:[ "-check-only" ] "unused recursive pure calls"
+           [
+             ( "main.bl",
+               "pure fun f()=>bool{return g();} pure fun g()=>bool{return f();}"
+             );
+           ]
+           "Recursive pure call";
+         negative ~options:[ "-check-only" ] "ordinary calls in refinements"
+           [
+             ( "main.bl",
+               "fun ok(x:i32)=>bool{return true;} type T = {x:i32 | ok(x)};" );
+           ]
+           "only pure functions";
          negative ~options:[ "-check-only" ]
            ~also:[ "enabled = false"; "n = 0"; "main.bl:4:" ]
            "show both sorts in a counterexample for a saved guard"
@@ -878,6 +929,7 @@ fun main() {
                    function_program;
                    composed_program;
                    saved_guard;
+                   pure_program;
                  ]) );
          negative ~options:[ "-check-only" ]
            ~also:
@@ -1109,6 +1161,8 @@ fun main() => i32 {
              ];
            native "a saved Boolean guard proves an integer refinement"
              (saved_guard ~refined:true);
+           native "imported pure guard proves a qualified predicate"
+             (pure_program ~refined:true);
            native "composed refinement across modules" (imported_composition 84);
            native "refined function across modules" (imported_function 43);
            native "guarded countdown keeps its saved value"
