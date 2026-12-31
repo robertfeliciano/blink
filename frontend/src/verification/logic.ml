@@ -1,23 +1,31 @@
-(** Mathematical integers, independent of Blink's machine integer widths. *)
-type term =
-  | Int of Z.t
-  | Var of string
-  | Add of term * term
-  | Sub of term * term
-  | Mul of term * term
-  | Neg of term
-  | Div of term * term
-  | Rem of term * term
+(** The OCaml index tracks the sort of an expression. Machine widths are
+    constraints on mathematical integers, not separate solver sorts. *)
+type _ sort = Integer : Z.t sort | Boolean : bool sort
 
-type predicate =
-  | Bool of bool
-  | Ge of term * term
-  | Gt of term * term
-  | Eq of term * term
-  | Not of predicate
-  | And of predicate * predicate
-  | Or of predicate * predicate
-  | Xor of predicate * predicate
-  | Implies of predicate * predicate
+type _ expr =
+  | Var : 'a sort * string -> 'a expr
+  | Int : Z.t -> Z.t expr
+  | Add : Z.t expr * Z.t expr -> Z.t expr
+  | Sub : Z.t expr * Z.t expr -> Z.t expr
+  | Mul : Z.t expr * Z.t expr -> Z.t expr
+  | Neg : Z.t expr -> Z.t expr
+  | Div : Z.t expr * Z.t expr -> Z.t expr
+  | Rem : Z.t expr * Z.t expr -> Z.t expr
+  | Bool : bool -> bool expr
+  | Ge : Z.t expr * Z.t expr -> bool expr
+  | Gt : Z.t expr * Z.t expr -> bool expr
+  | Eq : 'a expr * 'a expr -> bool expr
+  | Not : bool expr -> bool expr
+  | And : bool expr * bool expr -> bool expr
+  | Or : bool expr * bool expr -> bool expr
+  | Xor : bool expr * bool expr -> bool expr
+  | Implies : bool expr * bool expr -> bool expr
 
+type term = Z.t expr
+type predicate = bool expr
 type obligation = { assumptions : predicate list; goal : predicate }
+type literal = IntValue of Z.t | BoolValue of bool
+
+let show_literal = function
+  | IntValue n -> Z.to_string n
+  | BoolValue b -> string_of_bool b

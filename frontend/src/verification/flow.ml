@@ -28,7 +28,7 @@ let fresh state id =
   Printf.sprintf "%s$%d" id !(state.serial)
 
 let input name base refined =
-  let term = Var name in
+  let term = Var (Integer, name) in
   let constraints =
     match refined with
     | Some target -> require (R.input_assumptions [] (name, target))
@@ -102,8 +102,7 @@ let condition state (site : T.scoped_expression) =
 let guarded path fact =
   match path.active with Bool true -> fact | active -> Implies (active, fact)
 
-let flag name = Eq (Var name, Int Z.one)
-let equivalent a b = Not (Xor (a, b))
+let flag name = Var (Boolean, name)
 
 (* One choice per branch preserves the correlation between all its writes.
    An unsupported test leaves the choice unconstrained. *)
@@ -117,7 +116,7 @@ let split state guard =
        | None -> incoming.evidence
        | Some (test, deps) ->
            Facts.add name
-             [ guarded incoming (equivalent choice test) ]
+             [ guarded incoming (Eq (choice, test)) ]
              (union incoming.evidence deps))
   in
   let branch test =
@@ -150,7 +149,7 @@ let display state (site : T.scoped_expression) model =
           && Lazy.is_val slot.stored
         then
           match (Lazy.force slot.stored).term with
-          | Var key when not (Facts.mem key names) ->
+          | Var (_, key) when not (Facts.mem key names) ->
               Facts.add key slot.local.name names
           | _ -> names
         else names)
@@ -180,7 +179,7 @@ let evaluate state (local : T.local) name op (site : T.scoped_expression) =
   let display = display state site in
   require (R.check_divisors ~display facts loc term);
   let define extra =
-    let symbol = Var name in
+    let symbol = Var (Integer, name) in
     {
       term = symbol;
       known;
@@ -294,8 +293,7 @@ let join ?(complete = false) incoming left right =
              let active = flag id in
              {
                active;
-               evidence =
-                 Facts.add id [ equivalent active (Or (a, b)) ] evidence;
+               evidence = Facts.add id [ Eq (active, Or (a, b)) ] evidence;
              })
       in
       let merge uid original =
@@ -313,7 +311,7 @@ let join ?(complete = false) incoming left right =
                  let x = Lazy.force a.stored in
                  let y = Lazy.force b.stored in
                  let left, right, evidence = Lazy.force paths in
-                 let term = Var name in
+                 let term = Var (Integer, name) in
                  let cases =
                    [
                      Implies (left, Eq (term, x.term));

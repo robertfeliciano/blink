@@ -50,7 +50,7 @@ let with_assumptions binder assumptions r =
 (* These facts hold for every inhabitant of the declared type. The
    initializer equations below further constrain this particular value. *)
 let input_assumptions acc (id, (ty : T.refined_type)) =
-  let binder = Var id in
+  let binder = Var (Integer, id) in
   let lower, upper = Typing.Type_util.integer_bounds ty.base in
   let rec collect acc = function
     | [] -> Ok acc
@@ -66,7 +66,7 @@ let counterexample values =
   match values with
   | [] -> ""
   | _ ->
-      let assignment (id, n) = id ^ " = " ^ Z.to_string n in
+      let assignment (id, n) = id ^ " = " ^ show_literal n in
       " Counterexample: "
       ^ String.concat ", " (List.map assignment values)
       ^ "."
@@ -74,10 +74,17 @@ let counterexample values =
 (* Check divisors before assuming the equation for a local. Otherwise
    assuming a defined quotient would silently exclude the zero case. *)
 let check_divisors ?(display = Fun.id) facts loc =
-  let rec check = function
-    | Int _ | Var _ -> Ok ()
+  let rec check : type a. a expr -> (unit, Core.Error.t) result = function
+    | Int _ | Bool _ | Var _ -> Ok ()
     | Neg x -> check x
-    | Add (x, y) | Sub (x, y) | Mul (x, y) ->
+    | Not x -> check x
+    | Eq (x, y) ->
+        let* () = check x in
+        check y
+    | And (x, y) | Or (x, y) | Xor (x, y) | Implies (x, y) ->
+        let* () = check x in
+        check y
+    | Ge (x, y) | Gt (x, y) | Add (x, y) | Sub (x, y) | Mul (x, y) ->
         let* () = check x in
         check y
     | Div (x, y) | Rem (x, y) -> (

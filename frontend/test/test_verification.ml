@@ -2,16 +2,33 @@ open OUnit2
 open Verification.Logic
 open Verification.Z3_solver
 
-let a = Var "a"
-let b = Var "b"
+let a = Var (Integer, "a")
+let b = Var (Integer, "b")
 let goal = Ge (Sub (a, b), Int Z.zero)
+
+let number name values =
+  match List.assoc name values with
+  | IntValue n -> n
+  | BoolValue _ -> assert_failure ("expected an integer for " ^ name)
+
+let test_boolean_choices _ =
+  let flag = Var (Boolean, "flag") in
+  let assumptions = [ Eq (flag, Gt (a, Int Z.zero)) ] in
+  assert_equal Verified
+    (prove { assumptions; goal = Implies (flag, Ge (a, Int Z.one)) });
+  assert_equal
+    (Counterexample [ ("a", IntValue Z.zero); ("flag", BoolValue false) ])
+    (prove { assumptions = Eq (a, Int Z.zero) :: assumptions; goal = flag });
+  match prove { assumptions; goal = Var (Boolean, "a") } with
+  | Unknown _ -> ()
+  | _ -> assert_failure "conflicting sorts must not share a model binding"
 
 let test_difference _ =
   assert_equal Verified (prove { assumptions = [ Ge (a, b) ]; goal });
   match prove { assumptions = []; goal } with
   | Counterexample values ->
       assert_bool "the counterexample must make a - b negative"
-        (Z.lt (List.assoc "a" values) (List.assoc "b" values))
+        (Z.lt (number "a" values) (number "b" values))
   | Verified -> assert_failure "the second proof inherited an assumption"
   | Unknown message -> assert_failure message
 
@@ -35,7 +52,7 @@ let test_arithmetic _ =
   List.iter
     (fun expr ->
       match prove { assumptions = []; goal = Eq (expr, expr) } with
-      | Counterexample values -> assert_equal Z.zero (List.assoc "b" values)
+      | Counterexample values -> assert_equal Z.zero (number "b" values)
       | _ -> assert_failure "possible zero divisor went unchecked")
     [ Div (a, b); Rem (a, b) ]
 
@@ -43,7 +60,9 @@ let test_integer_precision _ =
   let lower = Z.neg (Z.shift_left Z.one 100) in
   let assumptions = [ Ge (a, Int lower) ] in
   let goal = Ge (a, Int (Z.succ lower)) in
-  assert_equal (Counterexample [ ("a", lower) ]) (prove { assumptions; goal })
+  assert_equal
+    (Counterexample [ ("a", IntValue lower) ])
+    (prove { assumptions; goal })
 
 let refinement source =
   let program =
@@ -55,7 +74,7 @@ let refinement source =
   | _ -> assert_failure "expected a single predicate"
 
 let obligation r value =
-  let binder = Var "v" in
+  let binder = Var (Integer, "v") in
   Verification.Refinement.with_assumptions binder [ Eq (binder, Int value) ] r
 
 let test_predicates _ =
@@ -63,7 +82,7 @@ let test_predicates _ =
     let value = Z.of_int n in
     let goal = obligation (refinement source) value in
     let expected =
-      if valid then Verified else Counterexample [ ("v", value) ]
+      if valid then Verified else Counterexample [ ("v", IntValue value) ]
     in
     let obligation = Frontend_test_support.get_ok goal in
     assert_equal ~msg:source expected (prove obligation)
@@ -644,7 +663,7 @@ let test_subtyping _ =
         let facts =
           Frontend_test_support.get_ok (R.input_assumptions [] ("x", source))
         in
-        R.check_expression target site.source.loc facts (Var "x")
+        R.check_expression target site.source.loc facts (Var (Integer, "x"))
     | _ -> assert_failure "expected source and target refinements"
   in
   let accepts declarations =
@@ -689,6 +708,7 @@ let test_subtyping _ =
 let suite =
   "Verification"
   >::: [
+         "Boolean branch choices and typed models" >:: test_boolean_choices;
          "difference with and without a premise" >:: test_difference;
          "signed arithmetic and possible zero divisors" >:: test_arithmetic;
          "exact negative counterexample" >:: test_integer_precision;
