@@ -9,21 +9,21 @@ let failure loc message =
        ("Verification " ^ Typing.Type_util.format_error loc message))
 
 let translate binder (r : T.refinement) =
-  let lookup id =
-    if id = r.binder then (binder, None) else Symbolic.unsupported ()
-  in
-  try Ok (Symbolic.predicate (Symbolic.term lookup) r.predicate.elt)
-  with Unsupported message -> Error message
+  match r.predicate.elt with
+  | T.Predicate (name, expr) -> (
+      let lookup id =
+        if id = name then (binder, None) else Symbolic.unsupported ()
+      in
+      try Ok (Symbolic.predicate (Symbolic.term lookup) expr)
+      with Unsupported message -> Error message)
+  | Reference _ | Negate _ | Combine _ ->
+      Error "Unsupported refinement composition."
 
 let ( let* ) = Result.bind
 
 let with_assumptions binder assumptions r =
   let* goal = translate binder r in
   Ok { assumptions; goal }
-
-let obligation (r : T.refinement) value =
-  let binder = Var r.binder in
-  with_assumptions binder [ Eq (binder, Int value) ] r
 
 (* These facts hold for every inhabitant of the declared type. The
    initializer equations below further constrain this particular value. *)

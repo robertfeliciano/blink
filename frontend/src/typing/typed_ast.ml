@@ -177,8 +177,16 @@ and launch_axis =
 
 type annotation = id * exp list option
 
-(* Each inherited predicate retains its own binder and declaration site. *)
-type refinement = { alias : id; binder : id; predicate : exp Ast.node }
+(* Each named clause keeps its declaration site. A reference includes all
+   inherited clauses so a surrounding operator applies to the whole type. *)
+type refinement = { alias : id; predicate : formula Ast.node }
+
+and formula =
+  | Predicate of id * exp
+  | Reference of refinement list
+  | Negate of formula Ast.node
+  | Combine of Ast.composition_op * formula Ast.node * formula Ast.node
+
 type refined_type = { name : id; base : int_ty; predicates : refinement list }
 
 type signature = {

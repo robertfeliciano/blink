@@ -158,7 +158,18 @@ type Number = i64;|}
   assert_equal (TInt (TSigned Ti64)) base;
   assert_equal
     [ ("Positive", "n"); ("Natural", "v") ]
-    (List.map (fun (r : T.refinement) -> (r.alias, r.binder)) predicates)
+    (List.map
+       (fun (r : T.refinement) ->
+         match r.predicate.elt with
+         | Predicate (binder, _) -> (r.alias, binder)
+         | _ -> assert_failure "expected a predicate")
+       predicates);
+  assert_equal [ 1; 3 ]
+    (List.map
+       (fun (r : T.refinement) ->
+         let _, (line, _), _ = r.predicate.loc in
+         line)
+       predicates)
 
 let test_signature _ =
   let program =

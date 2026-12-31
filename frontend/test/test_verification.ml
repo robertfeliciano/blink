@@ -54,10 +54,14 @@ let refinement source =
   | _, [ r ] -> r
   | _ -> assert_failure "expected a single predicate"
 
+let obligation r value =
+  let binder = Var "v" in
+  Verification.Refinement.with_assumptions binder [ Eq (binder, Int value) ] r
+
 let test_predicates _ =
   let check source n valid =
     let value = Z.of_int n in
-    let goal = Verification.Refinement.obligation (refinement source) value in
+    let goal = obligation (refinement source) value in
     let expected =
       if valid then Verified else Counterexample [ ("v", value) ]
     in
@@ -82,8 +86,7 @@ let test_unsupported _ =
   List.iter
     (fun source ->
       assert_bool source
-        (Result.is_error
-           (Verification.Refinement.obligation (refinement source) Z.one)))
+        (Result.is_error (obligation (refinement source) Z.one)))
     [ "(v & 1) == 0"; "v > 1.5" ]
 
 let type_program source =

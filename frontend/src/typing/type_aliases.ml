@@ -17,8 +17,7 @@ let type_refinement alias base refinement =
   Typed_ast.
     {
       alias = alias.elt.aname.elt;
-      binder;
-      predicate = { predicate with elt = expr };
+      predicate = { predicate with elt = Predicate (binder, expr) };
     }
 
 (* Expand after module resolution and parameter binding, but before nominal
