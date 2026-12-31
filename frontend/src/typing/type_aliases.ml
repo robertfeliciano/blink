@@ -97,8 +97,11 @@ let expand (Prog (directives, declarations)) =
         let stack = name :: stack in
         let base, inherited =
           match alias.elt.target.elt with
-          | TRef (RClass parent) -> named stack parent
-          | target -> (ty stack target, [])
+          | AliasType (TRef (RClass parent)) -> named stack parent
+          | AliasType target -> (ty stack target, [])
+          | AliasNot _ | AliasBinary _ ->
+              type_error alias.elt.target
+                "Logical type composition is not supported yet."
         in
         let predicates =
           match alias.elt.refinement with
@@ -200,8 +203,11 @@ let expand (Prog (directives, declarations)) =
                     {
                       alias.elt.target with
                       elt =
-                        fst
-                          (resolve [] (unqualified_name alias.elt.aname) alias);
+                        AliasType
+                          (fst
+                             (resolve []
+                                (unqualified_name alias.elt.aname)
+                                alias));
                     };
                 };
             }

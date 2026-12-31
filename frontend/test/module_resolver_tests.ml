@@ -75,7 +75,7 @@ fun main() => i32 {
            match List.map (fun d -> d.elt.declaration) declarations with
            | [ TypeAlias number; Global _; TypeAlias positive ] -> (
                (match positive.elt.target.elt with
-               | TRef (RClass name) ->
+               | AliasType (TRef (RClass name)) ->
                    assert_equal number.elt.aname.elt (show_qualified_name name)
                | _ -> assert_failure "expected a resolved base name");
                let { binder; predicate } =
@@ -86,6 +86,13 @@ fun main() => i32 {
                | Bop (Gt, x, _) -> assert_equal (Id "x") x.elt
                | _ -> assert_failure "expected the original predicate")
            | _ -> assert_failure "expected both aliases and the global" );
+         rejects "private alias in a composition" "is private"
+           [
+             ([ "helper" ], "type Secret = { v: i32 | v > 0 };");
+             ( [ "main" ],
+               "import helper; type N = { n: i32 | n >= 0 }; type T = N and \
+                not helper.Secret;" );
+           ];
          rejects "private alias" "is private"
            [
              ([ "helper" ], "type Number = i32;");

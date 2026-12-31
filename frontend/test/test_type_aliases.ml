@@ -24,7 +24,8 @@ let test_parser _ =
       assert_equal ("aliases.bl", (1, 13), (1, 21)) alias.elt.aname.loc;
       assert_equal ("aliases.bl", (1, 24), (1, 36)) alias.elt.target.loc;
       assert_equal
-        (TRef (RFun ([ TInt (TSigned Ti32) ], RetVal (TInt (TSigned Ti32)))))
+        (AliasType
+           (TRef (RFun ([ TInt (TSigned Ti32) ], RetVal (TInt (TSigned Ti32))))))
         alias.elt.target.elt;
       assert_equal ([], [], [], []) (partition_declarations program);
       assert_bool "printer preserves the exported declaration"
@@ -40,7 +41,7 @@ let test_refinement _ =
         [ { elt = { declaration = TypeAlias alias; export_loc = Some _ }; _ } ]
       ) ->
       assert_equal "Natural" alias.elt.aname.elt;
-      assert_equal (TInt (TSigned Ti32)) alias.elt.target.elt;
+      assert_equal (AliasType (TInt (TSigned Ti32))) alias.elt.target.elt;
       assert_equal (filename, (1, 32), (1, 35)) alias.elt.target.loc;
       let refinement = Option.get alias.elt.refinement in
       let { binder; predicate } = refinement.elt in
@@ -70,7 +71,8 @@ type Even = { x: i64 | x >= 0 and x % 2 == 0 };|}
   match List.map (fun d -> d.elt.declaration) declarations with
   | [ TypeAlias _; TypeAlias positive; TypeAlias even ] -> (
       (match positive.elt.target.elt with
-      | TRef (RClass name) -> assert_equal "Natural" (show_qualified_name name)
+      | AliasType (TRef (RClass name)) ->
+          assert_equal "Natural" (show_qualified_name name)
       | _ -> assert_failure "expected a named base type");
       let refinement = Option.get even.elt.refinement in
       match refinement.elt.predicate.elt with
@@ -81,6 +83,49 @@ type Even = { x: i64 | x >= 0 and x % 2 == 0 };|}
           ()
       | _ -> assert_failure "wrong predicate precedence")
   | _ -> assert_failure "expected three refinement declarations"
+
+let test_composition _ =
+  let program = parse "type T = A or B and not c.C xor D;" in
+  let (Prog (_, decls)) = program in
+  (match (List.hd decls).elt.declaration with
+  | TypeAlias alias -> (
+      match alias.elt.target.elt with
+      | AliasBinary
+          ( TypeOr,
+            _,
+            {
+              elt =
+                AliasBinary
+                  ( TypeAnd,
+                    _,
+                    {
+                      elt =
+                        AliasBinary
+                          ( TypeXor,
+                            {
+                              elt =
+                                AliasNot
+                                  { elt = AliasType (TRef (RClass name)); _ };
+                              _;
+                            },
+                            _ );
+                      _;
+                    } );
+              _;
+            } ) ->
+          assert_equal "c.C" (show_qualified_name name);
+          assert_equal (filename, (1, 25), (1, 28)) name.loc
+      | _ -> assert_failure "unexpected composition precedence")
+  | _ -> assert_failure "expected alias");
+  let grouped = parse "type T = not ((A or B) and (C));" in
+  Test_support.assert_diagnostic [ "not ((A or B) and C)" ] (show_prog grouped);
+  List.iter assert_parse_error
+    [
+      "type T = A and;";
+      "type T = not;";
+      "type T = (A or B;";
+      "type T = A xor or B;";
+    ]
 
 let test_refinement_errors _ =
   List.iter assert_parse_error
@@ -224,6 +269,7 @@ let suite =
   "Type aliases"
   >::: [
          "parser and ranges" >:: test_parser;
+         "composition precedence, grouping and ranges" >:: test_composition;
          "refinement syntax and ranges" >:: test_refinement;
          "refinement bases and precedence" >:: test_refinement_predicates;
          "refinement diagnostics" >:: test_refinement_errors;

@@ -262,10 +262,26 @@ type import_selection =
 type import = { path : qualified_name node; selection : import_selection }
 type directive = Import of import | Enable_cuda
 type refinement = { binder : id node; predicate : exp node }
+type composition_op = TypeAnd | TypeOr | TypeXor
+
+type alias_target =
+  | AliasType of ty
+  | AliasNot of alias_target node
+  | AliasBinary of composition_op * alias_target node * alias_target node
+
+let rec map_alias_target ty target =
+  let map = map_alias_target ty in
+  let elt =
+    match target.elt with
+    | AliasType t -> AliasType (ty t)
+    | AliasNot arg -> AliasNot (map arg)
+    | AliasBinary (op, l, r) -> AliasBinary (op, map l, map r)
+  in
+  { target with elt }
 
 type alias_decl = {
   aname : id node;
-  target : ty node;
+  target : alias_target node;
   refinement : refinement node option;
 }
 
@@ -913,7 +929,23 @@ let show_top_level { elt = { declaration; export_loc }; _ } =
     | Class cn -> show_cdecl ~lvl:1 cn
     | Prototype pn -> show_proto ~lvl:1 pn
     | TypeAlias alias ->
-        let target = show_ty alias.elt.target.elt in
+        let rec show_target target =
+          match target.elt with
+          | AliasType (TRef (RClass name))
+            when Option.is_none alias.elt.refinement ->
+              show_qualified_name name
+          | AliasType ty -> show_ty ty
+          | AliasNot arg -> "not " ^ show_target arg
+          | AliasBinary (op, l, r) ->
+              let op =
+                match op with
+                | TypeAnd -> "and"
+                | TypeOr -> "or"
+                | TypeXor -> "xor"
+              in
+              Printf.sprintf "(%s %s %s)" (show_target l) op (show_target r)
+        in
+        let target = show_target alias.elt.target in
         let rhs =
           match alias.elt.refinement with
           | None -> target

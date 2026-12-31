@@ -337,10 +337,7 @@ let prepare state (Prog (directives, declarations)) =
                        {
                          alias.elt with
                          target =
-                           {
-                             alias.elt.target with
-                             elt = normalize state alias.elt.target.elt;
-                           };
+                           map_alias_target (normalize state) alias.elt.target;
                        };
                    })
           | Class cn when cn.elt.cparams <> [] -> None

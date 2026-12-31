@@ -1012,9 +1012,12 @@ let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
   List.iter
     (fun item ->
       match item.elt.declaration with
-      | TypeAlias alias ->
-          typecheck_ty ~allow_unique:true ~allow_owned_elements:true
-            alias.elt.target fc alias.elt.target.elt
+      | TypeAlias alias -> (
+          match alias.elt.target.elt with
+          | AliasType ty ->
+              typecheck_ty ~allow_unique:true ~allow_owned_elements:true
+                alias.elt.target fc ty
+          | AliasNot _ | AliasBinary _ -> assert false)
       | _ -> ())
     declarations;
   validate_impl_fields fc cns;

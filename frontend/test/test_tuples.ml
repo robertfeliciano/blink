@@ -49,7 +49,9 @@ let test_function_type_ambiguity _ =
         List.map
           (fun declaration ->
             match declaration.elt.declaration with
-            | TypeAlias alias -> alias.elt.target.elt
+            | TypeAlias { elt = { target = { elt = AliasType ty; _ }; _ }; _ }
+              ->
+                ty
             | _ -> assert_failure "expected alias")
           declarations
       in

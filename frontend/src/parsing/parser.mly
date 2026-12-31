@@ -152,6 +152,7 @@ let refinement binder predicate =
 %left OR
 %left AND
 %left XOR
+%nonassoc TYPE_NOT
 
 %left EQEQ NEQ
 %left LT LTE GT GTE
@@ -210,11 +211,24 @@ alias_decl:
           { aname = loc $startpos(name) $endpos(name) name; target; refinement } }
 
 alias_target:
-  | t=ty { loc $startpos $endpos t, None }
+  | t=alias_expr { t, None }
   | LBRACE name=IDENT COLON t=ty BOR predicate=exp RBRACE
       { let binder = loc $startpos(name) $endpos(name) name in
-        loc $startpos(t) $endpos(t) t,
+        loc $startpos(t) $endpos(t) (AliasType t),
         Some (loc $startpos $endpos (refinement binder predicate)) }
+
+/* Parentheses around ordinary types belong to ty, including function and
+   tuple aliases. Only compositions need a separate grouping production. */
+alias_expr:
+  | t=ty { loc $startpos $endpos (AliasType t) }
+  | c=composition { c }
+
+composition:
+  | NOT a=alias_expr %prec TYPE_NOT { loc $startpos $endpos (AliasNot a) }
+  | l=alias_expr AND r=alias_expr { loc $startpos $endpos (AliasBinary (TypeAnd, l, r)) }
+  | l=alias_expr OR r=alias_expr  { loc $startpos $endpos (AliasBinary (TypeOr, l, r)) }
+  | l=alias_expr XOR r=alias_expr { loc $startpos $endpos (AliasBinary (TypeXor, l, r)) }
+  | LPAREN c=composition RPAREN { loc $startpos $endpos c.elt }
 
 qualified_name:
   | name=IDENT %prec QUALIFIED_NAME_END

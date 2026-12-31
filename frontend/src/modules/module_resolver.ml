@@ -426,11 +426,7 @@ let resolve graph : (program, diagnostic) result =
                       {
                         value.elt with
                         aname = { value.elt.aname with elt = identity };
-                        target =
-                          {
-                            value.elt.target with
-                            elt = ty value.elt.target.elt;
-                          };
+                        target = map_alias_target ty value.elt.target;
                       };
                   }
             | Global value ->
