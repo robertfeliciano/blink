@@ -83,6 +83,33 @@ let expand (Prog (directives, declarations)) =
     match Hashtbl.find_opt aliases (show_qualified_name name) with
     | Some alias -> resolve stack name alias
     | None -> (TRef (RClass name), [])
+  and compose stack target =
+    let at elt = { target with elt } in
+    match target.elt with
+    | AliasType (TRef (RClass name)) -> (
+        match named stack name with
+        | TInt base, (_ :: _ as clauses) ->
+            (base, at (Typed_ast.Reference clauses))
+        | _ ->
+            type_error name
+              ("Expected a named integer refinement, found "
+             ^ show_qualified_name name ^ "."))
+    | AliasType _ -> type_error target "Expected a named integer refinement."
+    | AliasNot operand ->
+        let base, formula = compose stack operand in
+        (base, at (Typed_ast.Negate formula))
+    | AliasBinary (op, left, right) ->
+        let base, lhs = compose stack left in
+        let other, rhs = compose stack right in
+        (if base <> other then
+           let show ty =
+             Pprint_typed_ast.show_int_ty (Conversions.convert_int_ty ty)
+           in
+           type_error right
+             (Printf.sprintf
+                "Refinements must share an integer base. Expected %s, found %s."
+                (show base) (show other)));
+        (base, at (Typed_ast.Combine (op, lhs, rhs)))
   and resolve stack use alias =
     let name = alias.elt.aname.elt in
     if List.mem name stack then
@@ -99,8 +126,8 @@ let expand (Prog (directives, declarations)) =
           | AliasType (TRef (RClass parent)) -> named stack parent
           | AliasType target -> (ty stack target, [])
           | AliasNot _ | AliasBinary _ ->
-              type_error alias.elt.target
-                "Logical type composition is not supported yet."
+              let base, predicate = compose stack alias.elt.target in
+              (TInt base, [ Typed_ast.{ alias = name; predicate } ])
         in
         let predicates =
           match alias.elt.refinement with

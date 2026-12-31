@@ -171,6 +171,48 @@ type Number = i64;|}
          line)
        predicates)
 
+let test_resolved_composition _ =
+  let _, aliases, _ =
+    Typing.Type_aliases.expand
+      (parse
+         {|
+    type Small = { s: Both | s < 100 };
+    type Both = P and not Odd;
+    type P = Positive;
+    type Positive = { p: Natural | p > 0 };
+    type Natural = { n: i32 | n >= 0 };
+    type Odd = { x: i32 | x % 2 != 0 };|})
+  in
+  let base, clauses = Hashtbl.find aliases "Small" in
+  assert_equal (TInt (TSigned Ti32)) base;
+  match clauses with
+  | [
+   { alias = "Small"; _ };
+   {
+     alias = "Both";
+     predicate =
+       {
+         elt =
+           Combine
+             ( TypeAnd,
+               {
+                 elt =
+                   Reference
+                     [ { alias = "Positive"; _ }; { alias = "Natural"; _ } ];
+                 _;
+               },
+               {
+                 elt = Negate { elt = Reference [ { alias = "Odd"; _ } ]; _ };
+                 _;
+               } );
+         _;
+       };
+   };
+  ] ->
+      ()
+  | _ ->
+      assert_failure "composition lost a named operand or inherited predicate"
+
 let test_signature _ =
   let program =
     parse
@@ -303,6 +345,20 @@ let suite =
            "type N = { v: i32 | v >= 0 }; let x: N = 1;";
          rejects "module constant" "local integer"
            "type N = { v: i32 | v >= 0 }; const x: N = 1;";
+         "resolve composed and inherited aliases" >:: test_resolved_composition;
+         rejects "composition cycle" "Cyclic type alias"
+           "type A = not B; type B = C or A; type C = { n: i32 | n > 0 };";
+         rejects "different widths" "Expected i32, found i64"
+           "type A = { x: i32 | x > 0 }; type B = { y: i64 | y > 0 }; type C = \
+            A or B;";
+         rejects "different signedness" "Expected i32, found u32"
+           "type A = { x: i32 | x > 0 }; type B = { y: u32 | y > 0 }; type C = \
+            A xor B;";
+         rejects "plain alias operand" "named integer refinement"
+           "type I = i32; type C = not I;";
+         rejects "plain base operand" "named integer refinement"
+           "type A = { x: i32 | x > 0 }; type C = A and i32;";
+         rejects "unknown refinement" "found Missing" "type C = not Missing;";
          "refined signature" >:: test_signature;
          rejects "parameter mismatch" "Mismatched refinements"
            "type N = { v: i32 | v >= 0 }; fun f(n: i32); fun f(n: N) {}";

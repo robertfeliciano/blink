@@ -86,6 +86,15 @@ fun main() => i32 {
                | Bop (Gt, x, _) -> assert_equal (Id "x") x.elt
                | _ -> assert_failure "expected the original predicate")
            | _ -> assert_failure "expected both aliases and the global" );
+         types "named and qualified operands in a refinement"
+           [
+             ( [ "helper" ],
+               "export type Positive = { p: i32 | p > 0 }; export type Even = \
+                { e: i32 | e % 2 == 0 };" );
+             ( [ "main" ],
+               "import helper as h; import Even from helper; type T = \
+                h.Positive and not Even; fun f(n: T) => T { return n; }" );
+           ];
          rejects "private alias in a composition" "is private"
            [
              ([ "helper" ], "type Secret = { v: i32 | v > 0 };");
