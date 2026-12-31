@@ -21,7 +21,6 @@ let prove { assumptions; goal } =
     let neg = Arithmetic.mk_unary_minus context in
     let negative x = Arithmetic.mk_lt context x zero in
     let magnitude x = Boolean.mk_ite context (negative x) (neg x) x in
-    let divisors = ref [] in
     let variable : type a. a sort -> string -> Expr.expr =
      fun sort name ->
       match Variables.find_opt name !variables with
@@ -47,7 +46,6 @@ let prove { assumptions; goal } =
       | Neg a -> neg (encode a)
       | (Div (a, b) | Rem (a, b)) as op ->
           let x = encode a and y = encode b in
-          divisors := y :: !divisors;
           (* Blink truncates division toward zero. Compute on magnitudes,
              then restore the quotient's sign or the dividend's for %. *)
           let lhs = magnitude x and rhs = magnitude y in
@@ -69,19 +67,12 @@ let prove { assumptions; goal } =
       | Or (p, q) -> Boolean.mk_or context [ encode p; encode q ]
       | Xor (p, q) -> Boolean.mk_xor context (encode p) (encode q)
       | Implies (guard, body) ->
-          let test = encode guard in
-          (* The body may contain division defined only on this path. *)
-          let outer = !divisors in
-          let result = defined_predicate body in
-          divisors := outer;
-          Boolean.mk_implies context test result
-    (* Z3 totalizes division by zero. A Blink predicate must also be
-       defined, even if it is negated or compares a term with itself. *)
-    and defined_predicate p =
-      divisors := [];
-      let result = encode p in
-      let nonzero d = Boolean.mk_not context (Boolean.mk_eq context d zero) in
-      Boolean.mk_and context (result :: List.map nonzero !divisors)
+          Boolean.mk_implies context (encode guard) (encode body)
+      | Ite (guard, yes, no) ->
+          Boolean.mk_ite context (encode guard) (encode yes) (encode no)
+    in
+    let defined_predicate p =
+      Boolean.mk_and context (List.map encode (p :: definedness p))
     in
     Solver.add solver (List.map defined_predicate assumptions);
     Solver.add solver [ Boolean.mk_not context (defined_predicate goal) ];

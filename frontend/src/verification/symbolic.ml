@@ -44,6 +44,11 @@ let merged name (Value (sort, _, left)) (Value (other, _, right)) =
       Value (sort, Var (sort, name), if left = right then left else None)
   | None -> unsupported ()
 
+let conditional condition (Value (sort, yes, _)) (Value (other, no, _)) =
+  match same_sort sort other with
+  | Some Same -> Value (sort, Ite (condition, yes, no), None)
+  | None -> unsupported ()
+
 let translate ?(call = fun _ _ -> unsupported ()) lookup =
   let known id : Z.t option =
     match lookup id with Value (Integer, _, n) -> n | _ -> unsupported ()
@@ -54,6 +59,8 @@ let translate ?(call = fun _ _ -> unsupported ()) lookup =
     | Id (id, TInt base) -> (integer (lookup id), base)
     | Call (Id (name, _), _, _, (TInt base as ty)) ->
         (integer (call name ty), base)
+    | Conditional (test, yes, no, TInt base) ->
+        (Ite (boolean (value test), term yes, term no), base)
     | Cast (expr, TInt dest) as cast -> (
         let value, base = number expr in
         let lo, hi = U.integer_bounds base in
@@ -69,8 +76,10 @@ let translate ?(call = fun _ _ -> unsupported ()) lookup =
         let y = term b in
         (binary op x y, base)
     | _ -> unsupported ()
-  and term expr = fst (number expr) in
-  let rec value = function
+  and term expr = fst (number expr)
+  and value = function
+    | T.Conditional (test, yes, no, TBool) ->
+        conditional (boolean (value test)) (value yes) (value no)
     | T.Bool b -> Value (Boolean, Bool b, Some b)
     | Id (name, TBool) -> lookup name
     | Call (Id (name, _), _, _, TBool) -> call name TBool

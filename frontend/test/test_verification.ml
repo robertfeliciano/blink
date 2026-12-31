@@ -561,6 +561,24 @@ let test_boolean_flow _ =
      const n: Natural = -1; } }"
     [ "'Natural'" ]
 
+let test_conditionals _ =
+  passes "const n: Natural = x < 0 ? -x : x;";
+  passes "const n: Natural = x == 0 ? 0 : x / x;";
+  passes "const n: Natural = x != 0 ? x / x : 0;";
+  passes
+    "const ok = x == 0 ? false : x / x == 1; if ok { const n: NonZero = x; }";
+  fails "const n: Natural = x == 0 ? x / x : 0;" "Divisor may be zero";
+  fails "const n: Natural = x / x == 1 ? 0 : 1;" "Divisor may be zero";
+  fails "const n: Positive = x >= 0 ? x : -x;" "Positive";
+  let zero = Int Z.zero in
+  let test = Eq (a, zero) in
+  let unsafe = Div (a, a) in
+  let prove_term term = prove { assumptions = []; goal = Eq (term, term) } in
+  assert_equal Verified (prove_term (Ite (test, zero, unsafe)));
+  assert_equal
+    (Counterexample [ ("a", IntValue Z.zero) ])
+    (prove_term (Ite (test, unsafe, zero)))
+
 let test_joins _ =
   passes "let q = 1 / x; if true { q = 1; } const p: Positive = q;";
   passes "let q = 1 / x; if x != x {} else { q = 1; } const p: Positive = q;";
@@ -796,6 +814,7 @@ let suite =
          >:: test_boolean_guards;
          "track Boolean parameters, branches, loops and calls"
          >:: test_boolean_flow;
+         "conditional values and guarded division" >:: test_conditionals;
          "merge reachable branches and correlated writes" >:: test_joins;
          "scope branch facts to the values tested" >:: test_guards;
          "track mutable value versions" >:: test_versions;

@@ -74,36 +74,17 @@ let counterexample values =
 
 (* Check divisors before assuming the equation for a local. Otherwise
    assuming a defined quotient would silently exclude the zero case. *)
-let check_divisors ?(display = Fun.id) facts loc =
-  let rec check : type a. a expr -> (unit, Core.Error.t) result = function
-    | Int _ | Bool _ | Var _ -> Ok ()
-    | Neg x -> check x
-    | Not x -> check x
-    | Eq (x, y) ->
-        let* () = check x in
-        check y
-    | And (x, y) | Or (x, y) | Xor (x, y) | Implies (x, y) ->
-        let* () = check x in
-        check y
-    | Ge (x, y) | Gt (x, y) | Add (x, y) | Sub (x, y) | Mul (x, y) ->
-        let* () = check x in
-        check y
-    | Div (x, y) | Rem (x, y) -> (
-        let* () = check x in
-        let* () = check y in
-        match y with
-        | Int n when not (Z.equal n Z.zero) -> Ok ()
-        | _ -> (
-            let goal = Not (Eq (y, Int Z.zero)) in
-            match Z3_solver.prove { assumptions = facts; goal } with
-            | Verified -> Ok ()
-            | Counterexample values ->
-                failure loc
-                  ("Divisor may be zero." ^ counterexample (display values))
-            | Unknown reason ->
-                failure loc ("Could not verify nonzero divisor: " ^ reason)))
-  in
-  check
+let check_divisors ?(display = Fun.id) facts loc expr =
+  match definedness expr with
+  | [] -> Ok ()
+  | first :: rest -> (
+      let goal = List.fold_left (fun p q -> And (p, q)) first rest in
+      match Z3_solver.prove { assumptions = facts; goal } with
+      | Verified -> Ok ()
+      | Counterexample values ->
+          failure loc ("Divisor may be zero." ^ counterexample (display values))
+      | Unknown reason ->
+          failure loc ("Could not verify nonzero divisor: " ^ reason))
 
 let explain value target values =
   match value with

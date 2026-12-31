@@ -13,6 +13,7 @@ let same_sort : type a b. a sort -> b sort -> (a, b) equality option =
   | _ -> None
 
 type _ expr =
+  | Ite : bool expr * 'a expr * 'a expr -> 'a expr
   | Var : 'a sort * string -> 'a expr
   | Int : Z.t -> Z.t expr
   | Add : Z.t expr * Z.t expr -> Z.t expr
@@ -39,3 +40,35 @@ type literal = IntValue of Z.t | BoolValue of bool
 let show_literal = function
   | IntValue n -> Z.to_string n
   | BoolValue b -> string_of_bool b
+
+(* Z3 defines division by zero. Blink requires each evaluated divisor to be
+   nonzero. Share these obligations between standalone goals and checks that
+   precede introducing an equation into the current path. *)
+let definedness expr =
+  let rec collect : type a. a expr -> predicate list -> predicate list =
+   fun expr acc ->
+    match expr with
+    | Int _ | Bool _ | Var _ -> acc
+    | Neg x -> collect x acc
+    | Not x -> collect x acc
+    | Eq (x, y) -> collect x (collect y acc)
+    | And (x, y) | Or (x, y) | Xor (x, y) -> collect x (collect y acc)
+    | Add (x, y) | Sub (x, y) | Mul (x, y) | Ge (x, y) | Gt (x, y) ->
+        collect x (collect y acc)
+    | Div (x, y) | Rem (x, y) ->
+        let acc =
+          match y with
+          | Int n when not (Z.equal n Z.zero) -> acc
+          | _ -> Not (Eq (y, Int Z.zero)) :: acc
+        in
+        collect x (collect y acc)
+    | Implies (guard, body) -> collect guard (under guard body acc)
+    | Ite (guard, yes, no) ->
+        collect guard (under guard yes (under (Not guard) no acc))
+  and under : type a. predicate -> a expr -> predicate list -> predicate list =
+   fun guard body acc ->
+    List.fold_left
+      (fun acc fact -> Implies (guard, fact) :: acc)
+      acc (collect body [])
+  in
+  collect expr []
