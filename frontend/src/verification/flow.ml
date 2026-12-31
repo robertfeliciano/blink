@@ -300,6 +300,20 @@ let check_post state name (spec : T.signature)
     ("Postcondition of " ^ name)
     spec.contract.ensures
 
+(* A guarantee belongs to the path on which its call returned. A conditional
+   expression can join that path with one where the call never ran. *)
+let assume state deps facts =
+  match facts with
+  | [] -> state
+  | _ ->
+      let path = Lazy.force state.path in
+      let evidence =
+        Facts.add (fresh state "proof")
+          (List.map (guarded path) facts)
+          (union path.evidence deps)
+      in
+      { state with path = lazy { path with evidence } }
+
 let invoke state (call : T.invocation) =
   let spec = Hashtbl.find state.signatures call.callee in
   let deps = ref Facts.empty in
@@ -307,16 +321,34 @@ let invoke state (call : T.invocation) =
     let context = Printf.sprintf "Argument '%s' of %s" name call.callee in
     (name, boundary_value state deps context target { call.site with source })
   in
-  let bindings = List.map2 argument spec.inputs call.arguments in
-  check_clauses state bindings ~display:(display state call.site)
-    ~loc:call.site.source.loc (assumptions state !deps)
-    ("Precondition of " ^ call.callee)
-    spec.contract.requires;
-  match call.result with
-  | RetVoid -> state
-  | RetVal ty ->
-      let result = input state (fresh state call.callee) ty spec.output in
-      { state with results = Env.add call.call_id result state.results }
+  let state, result =
+    match call.result with
+    | RetVoid -> (state, None)
+    | RetVal ty ->
+        let value = input state (fresh state call.callee) ty spec.output in
+        ( { state with results = Env.add call.call_id value state.results },
+          Some value )
+  in
+  try
+    let bindings = List.map2 argument spec.inputs call.arguments in
+    check_clauses state bindings ~display:(display state call.site)
+      ~loc:call.site.source.loc (assumptions state !deps)
+      ("Precondition of " ^ call.callee)
+      spec.contract.requires;
+    let bindings =
+      match result with
+      | None -> bindings
+      | Some result ->
+          deps := union !deps result.facts;
+          ("result", result.scalar) :: bindings
+    in
+    let guarantees =
+      List.map
+        (fun clause -> require (Contract.translate state.pure bindings clause))
+        spec.contract.ensures
+    in
+    assume state !deps guarantees
+  with Unproved _ when unreachable state -> state
 
 let store state (local : T.local) op site =
   let name = fresh state local.name in
@@ -438,9 +470,7 @@ let rec block breaks state = function
             (try check_post state name spec result
              with Unproved _ when unreachable state -> ());
             Some state
-        | T.Invoke call -> (
-            try Some (invoke state call)
-            with Unproved _ when unreachable state -> Some state)
+        | T.Invoke call -> Some (invoke state call)
         | T.Check (context, target, site) ->
             check state context target site;
             Some state

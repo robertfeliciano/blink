@@ -57,6 +57,38 @@ let sub =
 let suite =
   "Contracts"
   >::: [
+         passes "propagate numeric postcondition"
+           "type Answer={x:i32|x==42}; fun twice(x:i32)=>i32 ensures \
+            {result==x*2} {return x*2;} fun f()=>Answer {return twice(21);}";
+         passes "nested calls and snapshots"
+           "fun inc(x:i32)=>i32 ensures {result==x+1} {x+=1;return x;} fun \
+            f(n:i32)=>i32 ensures {result==n+2} {return inc(inc(n));}";
+         passes "Boolean call guard"
+           (natural
+          ^ "fun ok(n:i32)=>bool ensures {result==(n>=0)} {return n>=0;} fun \
+             f(n:i32){if ok(n){const x:Natural=n;}}");
+         passes "recursive postcondition"
+           "fun count(n:i32)=>i32 requires {n>=0} ensures {result==0} {if \
+            n==0{return 0;}return count(n-1);}";
+         passes "conditional call results"
+           "fun pos(n:i32)=>i32 requires {n>=0} ensures {result==n} {return \
+            n;} fun f(n:i32)=>i32 ensures {result>=0} {return n>=0 ? pos(n) : \
+            pos(-n);}";
+         passes "unreachable conditional arm"
+           (natural
+          ^ "fun pos(n:i32)=>i32 requires {n>0} ensures {result==n} {return \
+             n;} fun f(){const x:Natural=true ? pos(1) : pos(0);}");
+         fails "fresh call results" [ "Postcondition of f" ]
+           "fun any()=>i32 ensures {result>=0} {return 1;} fun f()=>bool \
+            ensures {result} {return any()==any();}";
+         fails "postcondition does not expose implementation"
+           [ "Postcondition of f" ]
+           "fun any()=>i32 ensures {result>=0} {return 1;} fun f()=>i32 \
+            ensures {result==1} {return any();}";
+         fails "skipped call cannot establish facts" [ "Postcondition of f" ]
+           "fun diverge()=>bool ensures {false} {return diverge();} fun \
+            f(b:bool)=>bool ensures {result} {const x=b ? diverge() : false; \
+            return x;}";
          passes "entry values after write"
            "fun inc(x:i32)=>i32 ensures {result==x+1} {x+=1;return x;}";
          fails "wrong frozen argument"
