@@ -72,6 +72,19 @@ one guard. The second write fails with `count = 0` and exit code `1`.
 ./blink -check-only examples/verification/invalid_write.bl
 ```
 
+[Refined function signatures](verification/functions.bl) uses a branch to
+prove that a call to `decrement` is safe. The program returns `42`.
+The [invalid argument](verification/invalid_argument.bl) passes zero to a
+`Positive` parameter. The [invalid return](verification/invalid_return.bl)
+fails for `n = 0`, even though the only call passes `43`. Both failures exit
+with status `1`.
+
+```sh
+./blink -check-only examples/verification/functions.bl
+./blink -check-only examples/verification/invalid_argument.bl
+./blink -check-only examples/verification/invalid_return.bl
+```
+
 The module example also needs the standard library root:
 
 ```sh

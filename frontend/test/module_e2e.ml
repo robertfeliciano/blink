@@ -599,6 +599,48 @@ fun main() => i32 { return adjust(43); }|}
         ty );
   ]
 
+let function_program ~refined =
+  let arg, result =
+    if refined then ("Positive", "Natural") else ("i32", "i32")
+  in
+  [
+    ( "main.bl",
+      Printf.sprintf
+        {|type Natural = { n: i32 | n >= 0 };
+type Positive = { p: Natural | p > 0 };
+fun prev(n: %s) => %s { return n - 1; }
+fun main() => i32 { return prev(43); }|}
+        arg result );
+  ]
+
+let imported_function arg =
+  [
+    ( "model.bl",
+      {|export type Natural = { n: i32 | n >= 0 };
+type Positive = { p: Natural | p > 0 };
+export fun prev(n: Positive) => Natural { return n - 1; }|}
+    );
+    ( "main.bl",
+      Printf.sprintf
+        {|import prev, Natural from model;
+fun main() => i32 {
+    const answer: Natural = prev(%d);
+    return answer;
+}|}
+        arg );
+  ]
+
+let invalid_result =
+  [
+    ( "main.bl",
+      {|type Natural = { n: i32 | n >= 0 };
+fun prev(n: Natural) => Natural {
+    return n - 1;
+}
+fun main() => i32 { return 0; }|}
+    );
+  ]
+
 let invalid_write =
   [
     ("model.bl", "export type Natural = { n: i32 | n >= 0 };");
@@ -622,8 +664,26 @@ let refinement_tests =
       ]
       expected
   in
-  "refined locals"
+  "refinements"
   >::: [
+         ( "check-only accepts an imported refined call" >:: fun context ->
+           in_temp_dir ~prefix:"blink-refined-call" context (fun () ->
+               write_sources (Sys.getcwd ()) (imported_function 43);
+               assert_success_silently "verify imported call"
+                 (command ~options:[ "-check-only" ] "main.bl");
+               assert_missing_outputs compiler_outputs) );
+         negative ~options:[ "-check-only" ]
+           ~also:[ "main.bl:3:34"; "model.Positive"; "model.bl[2." ]
+           "reject bad imported argument" (imported_function 0)
+           "Argument 'n' of model.prev";
+         negative "ordinary compilation rejects bad arguments"
+           (imported_function 0) "Argument 'n' of model.prev";
+         negative ~options:[ "-check-only" ]
+           ~also:[ "main.bl:3:12"; "n = 0"; "main.Natural" ]
+           "verify unused function results" invalid_result
+           "Return value of main.prev";
+         negative "ordinary compilation rejects a bad return" invalid_result
+           "Return value of main.prev";
          ( "check-only accepts a natural without emitting code"
          >:: fun context ->
            in_temp_dir ~prefix:"blink-refinement" context (fun () ->
@@ -716,7 +776,7 @@ fun main() {
                    let plain = compile program ~refined:false in
                    assert_equal ~msg:"refinements must erase completely" plain
                      (compile program ~refined:true))
-                 [ arithmetic; mutable_program ]) );
+                 [ arithmetic; mutable_program; function_program ]) );
          negative ~options:[ "-check-only" ]
            ~also:
              [
@@ -945,6 +1005,7 @@ fun main() => i32 {
 }|}
                );
              ];
+           native "refined function across modules" (imported_function 43);
            native "guarded countdown keeps its saved value"
              [
                ( "main.bl",

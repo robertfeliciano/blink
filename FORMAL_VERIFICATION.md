@@ -24,8 +24,9 @@ fun main() => i32 {
 Initializers may be integer literals, expressions Blink folds to integers,
 copies of local integers, or arithmetic on those values. Blink retains
 known initializer values and the predicates of verified annotations.
-Refinement annotations on globals, function signatures, fields, and nested
-types such as array elements remain unsupported.
+Direct calls can also supply a value with a declared refinement.
+Refinement annotations on globals, fields, and nested types such as array
+elements remain unsupported.
 Successful checks leave ordinary integers in the program with no runtime cost.
 
 ## Named refinements
@@ -108,7 +109,7 @@ Initializers and predicates support integer `+`, `-`, `*`, `/`, `%`, and
 signed unary negation. Division truncates toward zero. A nonzero remainder
 has the dividend's sign. Divisors must be provably nonzero, including in
 intermediate expressions. A later guard cannot justify an earlier division.
-Unsupported expressions such as calls cannot directly establish a refinement.
+Unsupported expressions such as field reads cannot directly establish a refinement.
 An unsupported write to an ordinary integer discards its previous value.
 
 **Overflow is outside the proof.** Arithmetic uses mathematical integers
@@ -190,6 +191,62 @@ programs require stronger evidence than this analysis can establish.
 Run the [countdown](examples/verification/mutable.bl) and the
 [failing decrement](examples/verification/invalid_write.bl) with `-check-only`.
 The latter should report `count = 0` at the second decrement.
+
+## Function parameters and return refinements
+
+A direct call must establish each refined parameter using the facts available
+at the call site. Each function must establish its declared result on every
+reachable return, even if no caller uses the result.
+
+```blink
+type Natural = { n: i32 | n >= 0 };
+type Positive = { p: Natural | p > 0 };
+
+fun decrement(n: Positive) => Natural {
+    return n - 1;
+}
+
+fun previousOrZero(n: i32) => Natural {
+    if n > 0 {
+        return decrement(n);
+    }
+    return 0;
+}
+```
+
+The guard proves that the argument to `decrement` is positive. Inside
+`decrement`, the parameter starts with the predicates of both `Positive`
+and `Natural`. Reassigning it must preserve both. Widening the parameter
+to `Natural` would allow `n = 0` and make the return invalid.
+
+Blink verifies each function independently. Each invocation produces a fresh
+symbolic value with the declared result's bounds and predicates. For example,
+`const p: Positive = decrement(43);` fails because the signature permits a
+result of zero. Saving the result in a local lets later reads refer to the
+same value. Calling the function twice creates two independent values.
+Recursive calls use the same rule. Termination and relationships between
+the input and output are outside this milestone.
+
+Direct calls to named, non-generic Blink host functions work across modules.
+Prototypes must agree with definitions after transparent aliases expand.
+A refined function cannot be used as a callback. Refined signatures on
+methods, lambdas, generic functions, GPU functions and `@C` declarations
+are unsupported. The entry point cannot require refined arguments.
+
+### M7 implementation
+
+| Step | What the verifier records or checks |
+| --- | --- |
+| 7.1 | Keep inherited predicates for signature annotations alongside the ordinary integer types. |
+| 7.2 | Assume parameter refinements at entry and prove them again on each write. |
+| 7.3 | Check each reachable return expression using the current branch and variable values. |
+| 7.4 | Check arguments when calls execute, including ignored calls and repeated loop tests. |
+| 7.5 | Give each call a fresh result constrained by its declared type. |
+| 7.6 | Test diagnostics across modules, run native programs, and compare LLVM output with plain integer signatures. |
+
+Try the [working example](examples/verification/functions.bl),
+[invalid argument](examples/verification/invalid_argument.bl), and
+[invalid return](examples/verification/invalid_return.bl) with `-check-only`.
 
 ## Reading order
 

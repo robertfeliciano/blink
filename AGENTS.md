@@ -290,6 +290,11 @@ status or counterexample. `Typing.Type.type_prog` returns the typed program
 and structured verification steps for each relevant concrete body. Typing
 allocates stable local identities and retains source scopes and locations.
 It isolates nested lambdas and discards steps from specialization retries.
+Alias expansion registers refined signatures for named, non-generic host
+functions by resolved name. Typing records checks for direct call arguments
+and returned expressions, including calls whose results are unused. Keep
+conditional calls in their selected arms and loop tests at the loop head.
+Refined functions cannot be passed as ordinary function values.
 
 `Verification.Flow.check_program` runs before ownership in both normal and
 `-check-only` modes. `flow.ml` tracks versioned integer values, branch facts,
@@ -298,7 +303,9 @@ they were written. Prove every refined initializer and write before assuming
 its equation and inherited predicates. Branches share one decision across all
 merged values. Loops forget exact values of changed locals at an arbitrary
 iteration and preserve checked refinements. Keep break exits separate from
-failed loop tests.
+failed loop tests. Assume parameter refinements on entry and verify their
+writes. Model each call result as a fresh value with its declared bounds
+and predicates. Keep callee implementation details out of caller proofs.
 
 `symbolic.ml` translates typed arithmetic and predicates. `refinement.ml`
 constructs obligations, checks divisors, and reports failures. Verification
