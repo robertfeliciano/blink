@@ -190,6 +190,7 @@ and formula =
 type refined_type = { name : id; base : int_ty; predicates : refinement list }
 
 type signature = {
+  contract : exp Ast.contract;
   inputs : (id * refined_type option) list;
   output : refined_type option;
 }
@@ -221,6 +222,7 @@ type verification_step =
 and verification_block = verification_step list
 
 type verification_body = {
+  current_function : (id * signature) option;
   signatures : (id, signature) Hashtbl.t;
   parameters : local list;
   steps : verification_block;

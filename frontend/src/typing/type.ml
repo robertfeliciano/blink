@@ -141,17 +141,13 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
   let spec =
     if enclosing_class = None then Tctxt.signature tc fname else None
   in
-  let result_refinement =
-    Option.map
-      (fun target -> (fname, target))
-      (Option.bind spec (fun s -> s.output))
-  in
+  let current_function = Option.map (fun s -> (fname, s)) spec in
   let body_context =
     List.fold_left
       (fun acc (ty, id) ->
         let refined = Option.bind spec (fun s -> List.assoc id s.inputs) in
         bind_parameter ?refined fn acc id ty)
-      { tc with execution_space; result_refinement }
+      { tc with execution_space; current_function }
       args'
   in
   let _tc_final, typed_body, does_ret =
@@ -1054,19 +1050,6 @@ let type_program ?(cuda_enabled = false)
   let cuda_enabled = cuda_enabled || Ast.cuda_enabled prog in
   let gpu_functions = validate_gpu_annotations prog in
   let prog, aliases, signatures = Type_aliases.expand prog in
-  let fs, cs, ps, _ = Ast.partition_declarations prog in
-  let guard node c =
-    if has_contract c then type_error node "Contracts are not yet supported."
-  in
-  List.iter
-    (fun (fn : fdecl node) -> guard fn fn.elt.contract)
-    (fs @ List.concat_map (fun (cn : cdecl node) -> cn.elt.methods) cs);
-  List.iter
-    (fun (pn : proto node) -> guard pn pn.elt.contract)
-    (ps
-    @ List.concat_map
-        (fun (i : idecl node) -> i.elt.protos)
-        (interface_declarations prog));
   Purity.validate prog aliases;
   let functions, classes, prototypes, _ = Ast.partition_declarations prog in
   let nominals =

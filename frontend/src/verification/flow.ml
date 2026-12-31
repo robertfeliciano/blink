@@ -402,6 +402,12 @@ and loop state checks kind body =
     (Some skipped) (finished :: !breaks)
 
 let check_body pure (body : T.verification_body) =
+  (match body.current_function with
+  | Some (_, spec) when Ast.has_contract spec.contract ->
+      raise
+        (Unproved
+           (Core.Error.of_string "Contract verification is not yet supported."))
+  | _ -> ());
   let state =
     List.fold_left bind_input
       {

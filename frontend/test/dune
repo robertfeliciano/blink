@@ -50,6 +50,7 @@
   test_gpu
   test_type_aliases
   test_verification
+  test_contracts
   test_purity
   test_tuples
   test_ownership

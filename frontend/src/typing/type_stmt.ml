@@ -344,8 +344,8 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         | None, RetVoid -> None
       in
       let tc =
-        match (tc.result_refinement, expr, te_opt) with
-        | Some (name, target), Some source, Some elt ->
+        match (tc.current_function, expr, te_opt) with
+        | Some (name, { output = Some target; _ }), Some source, Some elt ->
             let site = Tctxt.scoped tc { source with elt } in
             Tctxt.record tc (Check ("Return value of " ^ name, target, site))
         | _ -> tc
@@ -486,6 +486,24 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       in
       let tes = List.map type_free_exp ens in
       (tc, Typed_ast.Free tes, false)
+
+and type_condition tc node =
+  let read site =
+    match Tctxt.lookup_local_option site.elt tc with
+    | Some (ty, _) when Typed_ast.symbolic_scalar ty -> ()
+    | _ -> type_error site ("Unavailable variable in proof: " ^ site.elt ^ ".")
+  in
+  let call site =
+    if
+      Option.is_some (Tctxt.lookup_local_option site.elt tc)
+      || Option.is_none (Tctxt.lookup_global_option site.elt tc)
+    then type_error site "Proofs may call only pure functions directly."
+  in
+  Purity.check_expression read call node;
+  let expr, ty = type_exp tc node None in
+  if ty <> Typed_ast.TBool then
+    type_error node "A proof condition must have type bool.";
+  { node with elt = expr }
 
 and type_lvalue (tc : Tctxt.t) (lhs : Ast.exp node)
     (enclosing_class : id option) : Typed_ast.exp * Typed_ast.ty =
@@ -1670,11 +1688,17 @@ and type_body tc names ret body enclosing_class =
     | _ -> false
   in
   (match tc.refinements with
-  | Some state when List.exists needed final.verification ->
+  | Some state
+    when List.exists needed final.verification
+         ||
+         match tc.current_function with
+         | Some (_, spec) -> has_contract spec.contract
+         | None -> false ->
       let parameters = List.map (fun name -> List.assoc name tc.locals) names in
       state.bodies <-
         Typed_ast.
           {
+            current_function = tc.current_function;
             signatures = state.signatures;
             parameters;
             steps = final.verification;
@@ -1693,7 +1717,7 @@ and create_typed_lambda (lambda_node : exp node) (tc : Tctxt.t)
   in
   let _, t_body, does_ret =
     type_body
-      { ltc with result_refinement = None }
+      { ltc with current_function = None }
       (List.map fst args) ret body enclosing_class
   in
   check_body_return_completeness lambda_node ret ~does_ret ~body_kind:"lambda";

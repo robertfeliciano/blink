@@ -171,7 +171,35 @@ let expand (Prog (directives, declarations)) =
   pure_context :=
     Purity.headers declarations (fun t ->
         match slot t with _, Some _ -> None | _, None -> Some (expand t));
-  let signature node definition fname params annotations args ret =
+  let type_contract node args ret c =
+    let base ty =
+      let ty = expand ty in
+      (match ty with
+      | TInt _ | TBool -> ()
+      | _ -> type_error node "Contracts require integer, char or bool values.");
+      Conversions.convert_ty ty
+    in
+    let context =
+      List.fold_left
+        (fun tc (ty, id) ->
+          if id = "result" && c.ensures <> [] then
+            type_error node
+              "Parameter 'result' conflicts with the postcondition result.";
+          Tctxt.add_local tc id (base ty, true))
+        !pure_context args
+    in
+    let post =
+      match ret with
+      | RetVoid -> context
+      | RetVal ty -> Tctxt.add_local context "result" (base ty, true)
+    in
+    {
+      requires = List.map (Type_stmt.type_condition context) c.requires;
+      ensures = List.map (Type_stmt.type_condition post) c.ensures;
+    }
+  in
+  let signature node definition fname params annotations args ret pure contract
+      =
     let args, inputs =
       List.split
         (List.map
@@ -196,29 +224,53 @@ let expand (Prog (directives, declarations)) =
         Some (List.map (fun (_, r) -> predicates r) inputs, predicates output)
       else None
     in
+    let contracted = has_contract contract in
+    let spec =
+      if contracted || Option.is_some shape then (
+        if pure then type_error node "Pure functions cannot declare contracts.";
+        if contracted && fname = "main" && contract.requires <> [] then
+          type_error node "main cannot have preconditions.";
+        if
+          params <> []
+          || has_annotation "C" annotations
+          || List.exists
+               (fun (name, _) -> Option.is_some (Util.Gpu.annotation name.elt))
+               annotations
+        then
+          type_error node
+            "Refined signatures and contracts require a non-generic Blink host \
+             function.";
+        if
+          List.length (List.sort_uniq String.compare (List.map fst inputs))
+          <> List.length inputs
+        then
+          type_error node "Refined functions require distinct parameter names.";
+        if fname = "main" && refined_inputs then
+          type_error node "main cannot require refined arguments.";
+        let contract =
+          if contracted then type_contract node args ret contract
+          else { requires = []; ensures = [] }
+        in
+        if definition || not (Hashtbl.mem signatures fname) then
+          Hashtbl.replace signatures fname
+            Typed_ast.{ inputs; output; contract };
+        let expressions xs = List.map (fun n -> n.elt) xs in
+        if contracted then
+          Some
+            ( List.map fst inputs,
+              expressions contract.requires,
+              expressions contract.ensures )
+        else None)
+      else None
+    in
     (match Hashtbl.find_opt seen fname with
-    | Some previous when previous <> shape ->
+    | Some (_, prior) when prior <> spec ->
+        type_error node
+          ("Mismatched contracts in declarations of " ^ fname ^ ".")
+    | Some (previous, _) when previous <> shape ->
         type_error node
           ("Mismatched refinements in declarations of " ^ fname ^ ".")
-    | _ -> Hashtbl.replace seen fname shape);
-    if Option.is_some shape then (
-      if
-        List.length (List.sort_uniq String.compare (List.map fst inputs))
-        <> List.length inputs
-      then type_error node "Refined functions require distinct parameter names.";
-      if
-        params <> []
-        || has_annotation "C" annotations
-        || List.exists
-             (fun (name, _) -> Option.is_some (Util.Gpu.annotation name.elt))
-             annotations
-      then
-        type_error node
-          "Refined signatures require a non-generic Blink host function.";
-      if fname = "main" && refined_inputs then
-        type_error node "main cannot require refined arguments.";
-      if definition || not (Hashtbl.mem signatures fname) then
-        Hashtbl.replace signatures fname Typed_ast.{ inputs; output });
+    | _ -> Hashtbl.replace seen fname (shape, spec));
     (args, ret)
   in
   let map item =
@@ -247,6 +299,7 @@ let expand (Prog (directives, declarations)) =
           let f = fn.elt in
           let args, frtyp =
             signature fn true f.fname f.type_params f.annotations f.args f.frtyp
+              f.pure f.contract
           in
           Function
             (map_fdecl_types ~local_ty expand
@@ -255,12 +308,24 @@ let expand (Prog (directives, declarations)) =
           let p = pn.elt in
           let args, frtyp =
             signature pn false p.fname p.type_params p.annotations p.args
-              p.frtyp
+              p.frtyp p.pure p.contract
           in
           Prototype
             (map_proto_types expand { pn with elt = { p with args; frtyp } })
-      | Class cn -> Class (map_cdecl_types ~local_ty expand cn)
-      | Interface i -> Interface (map_idecl_types expand i)
+      | Class cn ->
+          List.iter
+            (fun (fn : fdecl node) ->
+              if has_contract fn.elt.contract then
+                type_error fn "Methods cannot declare contracts.")
+            cn.elt.methods;
+          Class (map_cdecl_types ~local_ty expand cn)
+      | Interface i ->
+          List.iter
+            (fun (pn : proto node) ->
+              if has_contract pn.elt.contract then
+                type_error pn "Methods cannot declare contracts.")
+            i.elt.protos;
+          Interface (map_idecl_types expand i)
       | Global gn ->
           Global
             {

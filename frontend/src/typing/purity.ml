@@ -7,34 +7,42 @@ let scalar node = function
   | TInt _ | TBool -> ()
   | _ -> type_error node "Pure functions require integer, char or bool values."
 
+let rec check_expression read call node =
+  let check = check_expression read call in
+  match node.elt with
+  | Int _ | Char _ | Bool _ -> ()
+  | Id name -> read { node with elt = name }
+  | Uop ((Neg | Not), arg) -> check arg
+  | Bop
+      ( ( Add | Sub | Mul | Div | Mod | Eqeq | Neq | Lt | Lte | Gt | Gte | And
+        | Or | Xor ),
+        a,
+        b ) ->
+      check a;
+      check b
+  | Conditional (test, yes, no) ->
+      check test;
+      check yes;
+      check no
+  | Cast (arg, TInt _) -> check arg
+  | Call (({ elt = Id name; _ } as callee), args) ->
+      call { callee with elt = name };
+      List.iter check args
+  | _ -> type_error node "Unsupported expression in a pure function or proof."
+
 let check_body visit aliases (fn : fdecl node) =
-  let rec expression locals node =
-    let check = expression locals in
-    match node.elt with
-    | Int _ | Char _ | Bool _ -> ()
-    | Id name ->
-        if not (List.mem name locals) then
-          type_error node
-            "Pure functions can read only parameters and local constants."
-    | Uop ((Neg | Not), arg) -> check arg
-    | Bop
-        ( ( Add | Sub | Mul | Div | Mod | Eqeq | Neq | Lt | Lte | Gt | Gte | And
-          | Or | Xor ),
-          a,
-          b ) ->
-        check a;
-        check b
-    | Conditional (test, yes, no) ->
-        check test;
-        check yes;
-        check no
-    | Cast (arg, TInt _) -> check arg
-    | Call (({ elt = Id name; _ } as callee), args) ->
-        if List.mem name locals then
-          type_error callee "Pure calls must be direct.";
-        visit { callee with elt = name };
-        List.iter check args
-    | _ -> type_error node "Unsupported expression in a pure function."
+  let expression locals =
+    let read site =
+      if not (List.mem site.elt locals) then
+        type_error site
+          "Pure functions can read only parameters and local constants."
+    in
+    let call site =
+      if List.mem site.elt locals then
+        type_error site "Pure calls must be direct.";
+      visit site
+    in
+    check_expression read call
   in
   let rec block locals = function
     | [] -> ()

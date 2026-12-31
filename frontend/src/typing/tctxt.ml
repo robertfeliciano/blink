@@ -28,7 +28,7 @@ type t = {
   refinements : refinements option;
   verification : verification_block;
   calls : verification_block ref option;
-  result_refinement : (id * refined_type) option;
+  current_function : (id * signature) option;
   generics : Generics.t option;
   cuda_enabled : bool;
   execution_space : Util.Gpu.execution_space;
@@ -49,7 +49,7 @@ let empty =
     refinements = None;
     verification = [];
     calls = None;
-    result_refinement = None;
+    current_function = None;
     generics = None;
     cuda_enabled = false;
     execution_space = Util.Gpu.Host;
