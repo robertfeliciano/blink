@@ -613,6 +613,37 @@ fun main() => i32 { return prev(43); }|}
         arg result );
   ]
 
+let composed_program ~refined =
+  let arg, result =
+    if refined then ("PositiveEven", "Positive") else ("i32", "i32")
+  in
+  [
+    ( "main.bl",
+      Printf.sprintf
+        {|type Positive = { p: i32 | p > 0 };
+type Even = { e: i32 | e %% 2 == 0 };
+type PositiveEven = Positive and Even;
+fun halve(n: %s) => %s { return n / 2; }
+fun main() => i32 { return halve(84); }|}
+        arg result );
+  ]
+
+let imported_composition n =
+  [
+    ( "model.bl",
+      {|type Positive = { p: i32 | p > 0 };
+type Even = { e: i32 | e % 2 == 0 };
+export type PositiveEven = Positive and Even;|}
+    );
+    ( "main.bl",
+      Printf.sprintf
+        {|import model as m;
+type Small = { x: m.PositiveEven | x <= 100 };
+fun halve(n: Small) => i32 { return n / 2; }
+fun main() => i32 { return halve(%d); }|}
+        n );
+  ]
+
 let imported_function arg =
   [
     ( "model.bl",
@@ -666,6 +697,27 @@ let refinement_tests =
   in
   "refinements"
   >::: [
+         negative ~options:[ "-check-only" ]
+           ~also:
+             [
+               "main.bl:4:34";
+               "model.bl[3.28-3.45]";
+               "Argument 'n' of main.halve";
+             ]
+           "locate the failed inherited composition across modules"
+           (imported_composition 83) "Failed predicate of 'model.PositiveEven'";
+         negative "normal compilation checks a composition before codegen"
+           (imported_composition 83) "Failed predicate of 'model.PositiveEven'";
+         negative ~options:[ "-check-only" ] ~also:[ "main.bl:3:16" ]
+           "point at incompatible composition operand"
+           [
+             ( "main.bl",
+               {|type A = { x: i32 | x > 0 };
+type B = { y: u32 | y > 0 };
+type C = A and B;|}
+             );
+           ]
+           "Expected i32, found u32";
          ( "check-only accepts an imported refined call" >:: fun context ->
            in_temp_dir ~prefix:"blink-refined-call" context (fun () ->
                write_sources (Sys.getcwd ()) (imported_function 43);
@@ -776,7 +828,12 @@ fun main() {
                    let plain = compile program ~refined:false in
                    assert_equal ~msg:"refinements must erase completely" plain
                      (compile program ~refined:true))
-                 [ arithmetic; mutable_program; function_program ]) );
+                 [
+                   arithmetic;
+                   mutable_program;
+                   function_program;
+                   composed_program;
+                 ]) );
          negative ~options:[ "-check-only" ]
            ~also:
              [
@@ -1005,6 +1062,7 @@ fun main() => i32 {
 }|}
                );
              ];
+           native "composed refinement across modules" (imported_composition 84);
            native "refined function across modules" (imported_function 43);
            native "guarded countdown keeps its saved value"
              [

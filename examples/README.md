@@ -85,6 +85,17 @@ with status `1`.
 ./blink -check-only examples/verification/invalid_return.bl
 ```
 
+[Logical composition](verification/composition.bl) combines named refinements
+and passes a `SmallPositiveEven` to `halve`. The program returns `42`.
+The [failing example](verification/invalid_composition.bl) rejects `42`
+because it satisfies both `Positive` and `Even`, while `xor` requires exactly
+one to hold.
+
+```sh
+./blink -check-only examples/verification/composition.bl
+./blink -check-only examples/verification/invalid_composition.bl
+```
+
 The module example also needs the standard library root:
 
 ```sh

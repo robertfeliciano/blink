@@ -133,7 +133,11 @@ Named refinements such as `type Natural = { v: i32 | v >= 0 };` store the
 base in the alias target and the located binder and predicate in the optional
 `refinement` field. The parser checks binder use. Alias expansion checks
 integer bases and Boolean predicates, preserving each inherited predicate's
-binder and source location. See `FORMAL_VERIFICATION.md`.
+binder and source location. Alias targets use `AliasType`, `AliasNot` and
+`AliasBinary`. Resolve names in all operands with `map_alias_target`.
+Compositions require named refinements with identical integer bases.
+Each reference in a typed formula groups the operand's inherited clauses
+before applying `not`, `xor`, `and` or `or`. See `FORMAL_VERIFICATION.md`.
 
 When adding syntax, update the lexer, parser, AST, and parser tests together.
 Preserve source ranges on newly constructed parser nodes.

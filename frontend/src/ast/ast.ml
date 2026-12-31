@@ -931,9 +931,7 @@ let show_top_level { elt = { declaration; export_loc }; _ } =
     | TypeAlias alias ->
         let rec show_target target =
           match target.elt with
-          | AliasType (TRef (RClass name))
-            when Option.is_none alias.elt.refinement ->
-              show_qualified_name name
+          | AliasType (TRef (RClass name)) -> show_qualified_name name
           | AliasType ty -> show_ty ty
           | AliasNot arg -> "not " ^ show_target arg
           | AliasBinary (op, l, r) ->
@@ -945,7 +943,11 @@ let show_top_level { elt = { declaration; export_loc }; _ } =
               in
               Printf.sprintf "(%s %s %s)" (show_target l) op (show_target r)
         in
-        let target = show_target alias.elt.target in
+        let target =
+          match alias.elt.target.elt with
+          | AliasType ty -> show_ty ty
+          | AliasNot _ | AliasBinary _ -> show_target alias.elt.target
+        in
         let rhs =
           match alias.elt.refinement with
           | None -> target

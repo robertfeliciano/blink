@@ -50,6 +50,51 @@ Alias expansion retains every predicate in a chain, including through ordinary
 aliases. Each predicate keeps its own binder, so `Positive` above means
 `{ n: i64 | n >= 0 and n > 0 }`.
 
+## Logical composition
+
+Combine named refinements in a type alias. Every operand must resolve to a
+refinement with the same integer width and signedness. For example, two
+`i32` refinements can compose, while mixing `i32` and `u32` is a type error.
+
+```blink
+type Natural = { v: i32 | v >= 0 };
+type Positive = { p: Natural | p > 0 };
+type Negative = { n: i32 | n < 0 };
+type Even = { e: i32 | e % 2 == 0 };
+
+type PositiveEven = Positive and Even;
+type NonZero = Positive or Negative;
+type Odd = not Even;
+type PositiveXorEven = Positive xor Even;
+type NonZeroEven = (Positive or Negative) and Even;
+type SmallPositiveEven = { x: PositiveEven | x <= 100 };
+
+fun halve(n: PositiveEven) => Positive {
+    return n / 2;
+}
+```
+
+Operators appear below in decreasing precedence. Use parentheses to group
+a combination explicitly.
+
+| Operator | Requirement | Examples |
+| --- | --- | --- |
+| `not` | The operand is false. | `Odd` accepts `-3` and rejects `0`. |
+| `xor` | Exactly one operand is true. | `PositiveXorEven` accepts `-2` and `3` and rejects `4`. |
+| `and` | Both operands are true. | `PositiveEven` accepts `42` and rejects `3`. |
+| `or` | At least one operand is true. | `NonZero` accepts both signs and rejects `0`. |
+
+Each operand includes all inherited predicates. For example, if
+`type Small = { s: Natural | s <= 10 };`, then `not Small` includes
+negative integers as well as values above ten. Negation stays within the
+base integer type. Every predicate must be defined, so a zero divisor
+still fails under `not` or when the other side of `or` is true.
+
+Use a composed alias anywhere a named refinement is supported. For example,
+`halve` accepts a `SmallPositiveEven` argument. Its declared return follows
+because the smallest positive even integer is two. Passing `3` fails at the
+call and points back to the definition of `PositiveEven`.
+
 ## Refinement subtyping
 
 A subtype relationship holds when every value of the source type satisfies
@@ -248,6 +293,21 @@ Try the [working example](examples/verification/functions.bl),
 [invalid argument](examples/verification/invalid_argument.bl), and
 [invalid return](examples/verification/invalid_return.bl) with `-check-only`.
 
+### M8 implementation
+
+| Step | What Blink checks |
+| --- | --- |
+| 8.1 | Parse alias expressions with grouping, precedence, qualified names and source ranges. |
+| 8.2 | Preserve each predicate's binder and declaration in a recursive formula. |
+| 8.3 | Resolve forward references and imported aliases, reject cycles, and check integer bases. |
+| 8.4 | Translate the complete formula for assumptions and proof obligations, including divisor checks. |
+| 8.5 | Use the formula for subtyping, mutable writes, branch facts, arguments and return values. |
+| 8.6 | Check cross-module diagnostics, native execution and identical LLVM output for ordinary and composed signatures. |
+
+Try the [composition example](examples/verification/composition.bl) and
+[failed exclusive choice](examples/verification/invalid_composition.bl)
+with `-check-only`.
+
 ## Reading order
 
 1. [Hoare Logic I](https://softwarefoundations.cis.upenn.edu/plf-current/Hoare.html)
@@ -344,15 +404,6 @@ fun distance(a: Natural, b: Natural) => Natural {
 
 Swap the arguments in the final call to test that the verifier reports the
 failed precondition at the call site and points back to its declaration.
-
-Future work could let refinements with the same base type compose.
-
-```blink
-type PositiveEven = Positive and Even;
-type NonZero = Positive or Negative;
-type Odd = not Even;
-type PositiveXorEven = Positive xor Even;
-```
 
 ## Future research on integer overflow and wrapping
 

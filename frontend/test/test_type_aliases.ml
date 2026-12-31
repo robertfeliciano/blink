@@ -117,6 +117,9 @@ let test_composition _ =
           assert_equal (filename, (1, 25), (1, 28)) name.loc
       | _ -> assert_failure "unexpected composition precedence")
   | _ -> assert_failure "expected alias");
+  Test_support.assert_diagnostic
+    [ "type Copy = TRef(RClass(A));" ]
+    (show_prog (parse "type Copy = A;"));
   let grouped = parse "type T = not ((A or B) and (C));" in
   Test_support.assert_diagnostic [ "not ((A or B) and C)" ] (show_prog grouped);
   List.iter assert_parse_error
