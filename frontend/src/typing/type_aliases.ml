@@ -183,7 +183,7 @@ let expand (Prog (directives, declarations)) =
       if fname = "main" && refined_inputs then
         type_error node "main cannot require refined arguments.";
       if definition || not (Hashtbl.mem signatures fname) then
-        Hashtbl.replace signatures fname Tctxt.{ inputs; output });
+        Hashtbl.replace signatures fname Typed_ast.{ inputs; output });
     (args, ret)
   in
   let map item =

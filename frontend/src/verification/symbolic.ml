@@ -21,12 +21,13 @@ let assignment op old rhs =
 let unsupported () =
   raise (Unsupported "A refined local requires a supported integer expression.")
 
-let term lookup =
+let term ?(call = fun _ _ -> unsupported ()) lookup =
   let known id = snd (lookup id) in
   let rec translate = function
     | T.Int (n, base) -> (Int n, base)
     | Char c -> (Int (U.char_value c), T.TUnsigned Tu8)
     | Id (id, TInt base) -> (fst (lookup id), base)
+    | Call (Id (name, _), _, _, TInt base) -> (call name base, base)
     | Cast (expr, TInt dest) as cast -> (
         let value, base = translate expr in
         let lo, hi = U.integer_bounds base in

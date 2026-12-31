@@ -16,11 +16,6 @@ type class_ctxt =
 
 type interface_info = { fields : ifield list; methods : method_header list }
 
-type signature = {
-  inputs : (id * refined_type option) list;
-  output : refined_type option;
-}
-
 type refinements = {
   signatures : (id, signature) Hashtbl.t;
   aliases : (id, Ast.ty * refinement list) Hashtbl.t;

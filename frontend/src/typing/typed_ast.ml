@@ -181,6 +181,11 @@ type annotation = id * exp list option
 type refinement = { alias : id; binder : id; predicate : exp Ast.node }
 type refined_type = { name : id; base : int_ty; predicates : refinement list }
 
+type signature = {
+  inputs : (id * refined_type option) list;
+  output : refined_type option;
+}
+
 (* Binding identities survive writes and distinguish shadowed locals. *)
 type local = {
   uid : int;
@@ -205,7 +210,11 @@ type verification_step =
 
 and verification_block = verification_step list
 
-type verification_body = { parameters : local list; steps : verification_block }
+type verification_body = {
+  signatures : (id, signature) Hashtbl.t;
+  parameters : local list;
+  steps : verification_block;
+}
 
 (* Preserve specialization diagnostics for checks on the concrete body. *)
 type origin = { loc : Util.Range.t; name : string }

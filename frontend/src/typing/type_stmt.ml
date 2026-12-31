@@ -1667,7 +1667,13 @@ and type_body tc names ret body enclosing_class =
   | Some state when List.exists needed final.verification ->
       let parameters = List.map (fun name -> List.assoc name tc.locals) names in
       state.bodies <-
-        Typed_ast.{ parameters; steps = final.verification } :: state.bodies
+        Typed_ast.
+          {
+            signatures = state.signatures;
+            parameters;
+            steps = final.verification;
+          }
+        :: state.bodies
   | _ -> ());
   result
 

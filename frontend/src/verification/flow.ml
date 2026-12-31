@@ -9,7 +9,13 @@ module R = Refinement
 type value = { term : term; known : Z.t option; facts : predicate list Facts.t }
 type path = { active : predicate; evidence : predicate list Facts.t }
 type slot = { local : T.local; stored : value Lazy.t }
-type state = { env : slot Env.t; serial : int ref; path : path Lazy.t }
+
+type state = {
+  signatures : (T.id, T.signature) Hashtbl.t;
+  env : slot Env.t;
+  serial : int ref;
+  path : path Lazy.t;
+}
 
 exception Unproved of Core.Error.t
 
@@ -21,17 +27,21 @@ let fresh state id =
   incr state.serial;
   Printf.sprintf "%s$%d" id !(state.serial)
 
-let unknown name (local : T.local) =
+let input name base refined =
   let term = Var name in
   let constraints =
-    match (local.refined, fst local.binding) with
-    | Some target, _ -> require (R.input_assumptions [] (name, target))
-    | None, TInt base ->
+    match refined with
+    | Some target -> require (R.input_assumptions [] (name, target))
+    | None ->
         let lo, hi = Typing.Type_util.integer_bounds base in
         [ Ge (term, Int lo); Ge (Int hi, term) ]
-    | _ -> assert false
   in
   { term; known = None; facts = Facts.singleton name constraints }
+
+let unknown name (local : T.local) =
+  match fst local.binding with
+  | TInt base -> input name base local.refined
+  | _ -> assert false
 
 let forget state (local : T.local) =
   let name = fresh state local.name in
@@ -54,6 +64,23 @@ let lookup state facts (site : T.scoped_expression) id =
   | None -> Symbolic.unsupported ()
   | Some local -> read state facts local
 
+(* Argument checks are separate steps. Each evaluation gets a distinct
+   result constrained only by its declared type, even for identical calls.
+   A local callback can shadow a top-level function of the same name. *)
+let translate state deps (site : T.scoped_expression) =
+  let call name base =
+    let output =
+      if List.mem_assoc name site.scope then None
+      else
+        Option.bind (Hashtbl.find_opt state.signatures name)
+          (fun (spec : T.signature) -> spec.output)
+    in
+    let result = input (fresh state name) base output in
+    deps := union !deps result.facts;
+    result.term
+  in
+  Symbolic.term ~call (lookup state deps site)
+
 let assumptions state deps =
   let path = Lazy.force state.path in
   path.active :: predicates (union path.evidence deps)
@@ -63,7 +90,7 @@ let assumptions state deps =
 let condition state (site : T.scoped_expression) =
   let deps = ref Facts.empty in
   let translate expr =
-    let value = Symbolic.term (lookup state deps site) expr in
+    let value = translate state deps site expr in
     require (R.check_divisors (assumptions state !deps) site.source.loc value);
     value
   in
@@ -139,7 +166,7 @@ let evaluate state (local : T.local) name op (site : T.scoped_expression) =
   let deps = ref Facts.empty in
   let get = lookup state deps site in
   let old () = fst (read state deps local) in
-  let rhs = Symbolic.term get site.source.elt in
+  let rhs = translate state deps site site.source.elt in
   let term = Symbolic.assignment op old rhs in
   let known =
     match op with
@@ -195,7 +222,7 @@ let rec check state context target (site : T.scoped_expression) =
       let loc = site.source.loc in
       let display = display state site in
       try
-        let term = Symbolic.term (lookup state deps site) expr in
+        let term = translate state deps site expr in
         let facts = assumptions state !deps in
         require (R.check_divisors ~display facts loc term);
         require (R.check_expression ~display ~context target loc facts term)
@@ -371,6 +398,7 @@ let check_body (body : T.verification_body) =
   let state =
     List.fold_left bind_input
       {
+        signatures = body.signatures;
         env = Env.empty;
         serial = ref 0;
         path = lazy { active = Bool true; evidence = Facts.empty };

@@ -165,6 +165,33 @@ let test_arguments _ =
   fail "fun f() { if test(0, -1) { return; } }" "test";
   fail "fun f() { const a = [test(0, -1)]; }" "test"
 
+let test_call_results _ =
+  let prelude =
+    {|
+    fun prev(n: Positive) => Natural { return n - 1; }
+    fun one() => Positive { return 1; }
+    fun use(n: Natural) {}
+  |}
+  in
+  let pass body = valid (prelude ^ body) in
+  let fail body expected = invalid (prelude ^ body) [ expected ] in
+  pass "fun f() => Natural { return prev(one()); }";
+  pass "fun f() { const a = prev(42); const x: Zero = a - a; use(a); }";
+  pass "fun f() { let n: Natural = 0; n = prev(one()); n += one(); }";
+  pass "fun f() { const x: Positive = prev(42) + one(); }";
+  pass "fun f() { if one() <= 0 { use(-1); } }";
+  pass "fun f(n: Natural) => Natural { if n == 0 { return 0; } return f(n-1); }";
+  pass
+    "fun f() => Natural { return later(); } fun later() => Positive { return \
+     1; }";
+  pass "fun f() => Natural { return 10 / one(); }";
+  fail "fun f() { const x: Positive = prev(42); }" "'Positive'";
+  fail "fun f() { const x: Zero = prev(42) - prev(42); }" "'Zero'";
+  fail "fun f() { const x = prev(prev(42)); }" "Argument 'n' of prev";
+  fail "fun f() { const x: Natural = prev(0); }" "Argument 'n' of prev";
+  fail "fun f() { const one = fn[]() -> i32 {return -1;}; use(one()); }"
+    "Argument 'n' of use"
+
 let test_structure _ =
   let open Typing.Typed_ast in
   let _, bodies =
@@ -193,6 +220,7 @@ let test_structure _ =
          Loop ([], While_guard _, [ Write (w, MinEq, _); Exit `Break ]);
          Bind (outer, _);
        ];
+     _;
    };
   ] ->
       assert_equal [ x.uid; x.uid; x.uid ] [ y.uid; z.uid; w.uid ];
@@ -531,6 +559,7 @@ let suite =
          "assume and preserve parameter refinements" >:: test_parameters;
          "verify every reachable refined return" >:: test_results;
          "check direct arguments at evaluation" >:: test_arguments;
+         "use fresh modular call results" >:: test_call_results;
          "record verification control flow" >:: test_structure;
          "check each refined write against the previous state"
          >:: test_mutable_refinements;
