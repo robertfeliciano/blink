@@ -288,7 +288,10 @@ meaning: `((i32, i32)) -> i32` takes one tuple argument.
 ### Verification
 
 `frontend/src/verification/` defines the `blink.verification` library.
-`logic.ml` defines solver-independent integer terms, predicates and obligations.
+`logic.ml` defines solver-independent expressions indexed by integer or
+Boolean sort. Equality requires matching sorts and obligations have Boolean
+goals. `Symbolic.value` packages an expression with its sort and optional
+known constant for storage in a common environment.
 `Z3_solver.prove` checks one obligation in a fresh context and returns a proof
 status or counterexample. `Typing.Type.type_prog` returns the typed program
 and structured verification steps for each relevant concrete body. Typing
@@ -301,9 +304,10 @@ conditional calls in their selected arms and loop tests at the loop head.
 Refined functions cannot be passed as ordinary function values.
 
 `Verification.Flow.check_program` runs before ownership in both normal and
-`-check-only` modes. `flow.ml` tracks versioned integer values, branch facts,
-and loop exits. Plain definitions are evaluated on demand in the state where
-they were written. Prove every refined initializer and write before assuming
+`-check-only` modes. `flow.ml` tracks versioned integers and Booleans,
+branch facts and loop exits. A saved comparison refers to the versions
+read when the comparison ran. Evaluate plain definitions on demand in the
+state where they were written. Prove every refined initializer and write before assuming
 its equation and inherited predicates. Branches share one decision across all
 merged values. Loops forget exact values of changed locals at an arbitrary
 iteration and preserve checked refinements. Keep break exits separate from

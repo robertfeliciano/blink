@@ -308,6 +308,38 @@ Try the [composition example](examples/verification/composition.bl) and
 [failed exclusive choice](examples/verification/invalid_composition.bl)
 with `-check-only`.
 
+### M8.5 — Typed symbolic values
+
+Blink tracks integer and Boolean expressions in the same verification
+environment. A saved comparison refers to the versions of its operands
+that existed when it ran.
+
+```blink
+type Positive = { v: i32 | v > 0 };
+
+fun choose(n: i32, enabled: bool) => i32 {
+    const ok = enabled and n > 0;
+    if ok {
+        const checked: Positive = n;
+        return checked;
+    }
+    return 0;
+}
+```
+
+The true branch establishes both `enabled` and `n > 0`. Inserting `n = 0;`
+between the declaration and the branch makes the refinement fail. The
+saved Boolean still describes the original input. Each ordinary Boolean
+call has a fresh result, so testing the same call twice need not produce
+the same answer.
+
+The solver-independent expression type enforces operand sorts. Equality
+accepts two values of the same sort, arithmetic requires integers, and
+obligations require Boolean goals. Branch choices use Boolean variables.
+The verifier checks divisors before using a comparison as evidence.
+Refinement aliases still require an integer base. String contents and
+object fields have no symbolic model yet.
+
 ## Reading order
 
 1. [Hoare Logic I](https://softwarefoundations.cis.upenn.edu/plf-current/Hoare.html)
@@ -334,8 +366,8 @@ with `-check-only`.
 
 The `blink.verification` library uses the [Z3 OCaml bindings](https://opam.ocaml.org/packages/z3/).
 `Verification.Z3_solver.prove` checks a `Verification.Logic` obligation and
-returns `Verified`, `Counterexample` with integer assignments, or `Unknown`
-with a reason. The logic uses mathematical integers. `Verification.Symbolic`
+returns `Verified`, `Counterexample` with integer and Boolean assignments,
+or `Unknown` with a reason. The logic uses mathematical integers and Booleans. `Verification.Symbolic`
 translates integer comparisons, arithmetic, and Boolean connectives.
 `Verification.Flow` tracks value versions and path conditions.
 `Verification.Refinement` builds and checks obligations for those values.
@@ -370,6 +402,7 @@ Only `unsat` proves the goal. For `sat`, report a counterexample. Treat
 | M6 | Mutable locals and path-sensitive reasoning | Invalidate stale facts after reassignment. |
 | M7 | Refined parameters and results | Verify arguments and return values. |
 | M8 | Logical composition | Combine compatible predicates with `and`, `or`, `not`, and `xor`. |
+| M8.5 | Typed symbolic values | Use a saved Boolean comparison to prove a refinement and reject a stale proof after a write. |
 | M9 | Function contracts and assertions | Check `requires` at calls and `ensures` at every return. |
 
 Later work includes anonymous and dependent refinements, loop invariants and

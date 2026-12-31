@@ -613,6 +613,24 @@ fun main() => i32 { return prev(43); }|}
         arg result );
   ]
 
+let saved_guard ~refined =
+  let ty = if refined then "Positive" else "i32" in
+  [
+    ( "main.bl",
+      Printf.sprintf
+        {|type Positive = { v: i32 | v > 0 };
+fun choose(n: i32, enabled: bool) => i32 {
+    const ok = enabled and n > 0;
+    if ok {
+        const checked: %s = n;
+        return checked;
+    }
+    return 0;
+}
+fun main() => i32 { return choose(42, true); }|}
+        ty );
+  ]
+
 let composed_program ~refined =
   let arg, result =
     if refined then ("PositiveEven", "Positive") else ("i32", "i32")
@@ -697,6 +715,32 @@ let refinement_tests =
   in
   "refinements"
   >::: [
+         negative ~options:[ "-check-only" ]
+           ~also:[ "enabled = false"; "n = 0"; "main.bl:4:" ]
+           "show both sorts in a counterexample for a saved guard"
+           [
+             ( "main.bl",
+               {|type Positive = { v: i32 | v > 0 };
+fun f(n: i32, enabled: bool) {
+    const ok = enabled or n != 0;
+    if not ok { const bad: Positive = n; }
+}|}
+             );
+           ]
+           "Verification Error";
+         negative ~options:[ "-check-only" ] ~also:[ "main.bl:5:"; "n = 0" ]
+           "writing a variable invalidates the saved guard for its new value"
+           [
+             ( "main.bl",
+               {|type Positive = { v: i32 | v > 0 };
+fun f(n: i32) {
+    const ok = n > 0;
+    n = 0;
+    if ok { const bad: Positive = n; }
+}|}
+             );
+           ]
+           "Verification Error";
          negative ~options:[ "-check-only" ]
            ~also:
              [
@@ -833,6 +877,7 @@ fun main() {
                    mutable_program;
                    function_program;
                    composed_program;
+                   saved_guard;
                  ]) );
          negative ~options:[ "-check-only" ]
            ~also:
@@ -1062,6 +1107,8 @@ fun main() => i32 {
 }|}
                );
              ];
+           native "a saved Boolean guard proves an integer refinement"
+             (saved_guard ~refined:true);
            native "composed refinement across modules" (imported_composition 84);
            native "refined function across modules" (imported_function 43);
            native "guarded countdown keeps its saved value"
