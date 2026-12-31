@@ -5,6 +5,18 @@ module Printer = Pprint_typed_ast
 module Methods = Util.Constants.Methods
 module Gpu = Util.Gpu
 
+let matrix_symbol name =
+  Modules.Module_symbols.encode ~owner:[ "std"; "matrix" ] ~name
+  |> Result.get_ok
+
+let matrix_class = matrix_symbol "Matrix"
+
+let matrix_reader cid method_name =
+  cid = matrix_class
+  && (method_name = "dot" || method_name = "inverse" || method_name = "det")
+
+let matrix_buffer = Typed_ast.TRef (RArray (TFloat Tf64, 0))
+
 type typed_projection = {
   exp : Typed_ast.exp;
   ty : Typed_ast.ty;
@@ -741,6 +753,14 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
           check_expected_ty expected rt e;
           (Typed_ast.Call (typed_callee, typed_args, arg_types, rt, call_id), rt)
       | _ -> type_error e "A void call cannot be used as an expression.")
+  | Bop (At, lhs, rhs) -> (
+      let dot = { lhs with elt = Proj (lhs, "dot") } in
+      let call = { e with elt = Call (dot, [ rhs ]) } in
+      match type_exp ~allow_unique ?expected tc call enclosing_class with
+      | (Typed_ast.Call (Proj (_, _, cid, _), _, _, _, _), _) as result
+        when cid = matrix_class ->
+          result
+      | _ -> type_error e "Operator @ requires std.matrix.Matrix operands.")
   | Bop (binop, e1, e2) -> (
       let te1, lty, te2, rty =
         match (binop, e1.elt, e2.elt) with
@@ -810,7 +830,7 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
         | Add | Sub | Mul | Div ->
             let te1', te2', operand_ty = promote_numbers () in
             (te1', te2', operand_ty, operand_ty)
-        | At -> type_error e "@ not yet supported."
+        | At -> assert false (* Handled as a method call above. *)
       in
       match (eval_const_exp e, operand_ty) with
       | Some ev, Typed_ast.TInt int_ty ->
@@ -1043,6 +1063,15 @@ and type_object_init ~owned expected tc e enclosing_class class_name inits =
     match
       List.find_opt (fun (fieldName, _, _, _) -> fieldName = fname) cfields
     with
+    | Some (_, TUnique ty, _, _)
+      when cname = matrix_class && ty = matrix_buffer
+           &&
+           match init.elt with
+           | Call ({ elt = Id name; _ }, _) -> name = matrix_symbol "allocate"
+           | _ -> false ->
+        (* Only the private, checked calloc wrapper can supply fresh raw storage. *)
+        let value, _ = type_exp_as ty tc init enclosing_class in
+        (fname, value)
     | Some (_, fty, _, _) ->
         let tinit, _init_ty = type_exp_as fty tc init enclosing_class in
         (fname, tinit)
@@ -1153,7 +1182,7 @@ and type_exp_as (expected : Typed_ast.ty) (tc : Tctxt.t) (e : Ast.exp node)
          ^ Printer.show_ty actual ^ ".")
   in
   match (e.elt, expected) with
-  | (Unique _ | Move _ | Id _ | Proj _ | Index _), _
+  | (Unique _ | Move _ | Id _ | Proj _ | Index _ | Bop (At, _, _)), _
   | Tuple _, TTuple _
   | Array _, TRef (RArray _)
     when contains_owner expected ->
@@ -1487,16 +1516,46 @@ and type_generic_app expected tc node (fn : Ast.fdecl Ast.node) args from_exp
     if List.length !bindings > previous then infer_pending ()
   in
   infer_pending ();
-  let instance = request_generic tc node fn !bindings in
-  match
-    type_func_app args instance.ty from_exp application_context enclosing_class
-  with
-  | Ok (arg_types, typed_args, ret) ->
-      ( Typed_ast.Id (instance.fn.elt.fname, instance.ty),
-        arg_types,
-        typed_args,
+  match (fn.elt.fname, !bindings, args) with
+  | ( name,
+      [
+        (_, (Typed_ast.TUnique (TRef (RArray (TFloat Tf64, length))) as source));
+      ],
+      [ values; rows; cols ] )
+    when name = matrix_symbol "from" ->
+      (* A move preserves the allocation. Pass the static length separately
+         so take can validate the runtime shape before storing the pointer. *)
+      let take = matrix_symbol "take" in
+      let target = Typed_ast.TUnique matrix_buffer in
+      let u32 = Typed_ast.TInt (TUnsigned Tu32) in
+      let u64 = Typed_ast.TInt (TUnsigned Tu64) in
+      let types = [ target; u32; u32; u64 ] in
+      let ret = Typed_ast.RetVal (TUnique (TRef (RClass matrix_class))) in
+      let signature = Typed_ast.TRef (RFun (types, ret)) in
+      if Tctxt.lookup_global_option take tc |> Option.map fst <> Some signature
+      then type_error node "Invalid std.matrix.take signature.";
+      let actuals =
+        List.map2
+          (fun ty arg ->
+            fst (type_argument application_context enclosing_class ty arg))
+          [ source; u32; u32 ] [ values; rows; cols ]
+      in
+      ( Typed_ast.Id (take, signature),
+        types,
+        actuals @ [ Typed_ast.Int (Z.of_int length, TUnsigned Tu64) ],
         ret )
-  | Error message -> type_error node message
+  | _ -> (
+      let instance = request_generic tc node fn !bindings in
+      match
+        type_func_app args instance.ty from_exp application_context
+          enclosing_class
+      with
+      | Ok (arg_types, typed_args, ret) ->
+          ( Typed_ast.Id (instance.fn.elt.fname, instance.ty),
+            arg_types,
+            typed_args,
+            ret )
+      | Error message -> type_error node message)
 
 and type_borrow tc enclosing_class arg kind source =
   let value, ty = type_exp tc source enclosing_class in
@@ -1560,6 +1619,21 @@ and type_method_app (proj : exp) (args : exp node list) (from_exp : bool)
   match proj with
   | Proj (obj, mth) -> (
       let tobj, obj_ty = type_exp tc obj enclosing_class in
+      let obj_ty, args =
+        match obj_ty with
+        | Typed_ast.(
+            ( TUnique (TRef (RClass cid) as ty)
+            | TBorrow (_, (TRef (RClass cid) as ty)) ))
+          when matrix_reader cid mth ->
+            let args =
+              match (mth, args) with
+              | "dot", [ { elt = Borrow _; _ } ] -> args
+              | "dot", [ rhs ] -> [ { rhs with elt = Borrow (ReadOnly, rhs) } ]
+              | _ -> args
+            in
+            (ty, args)
+        | _ -> (obj_ty, args)
+      in
       match obj_ty with
       | Typed_ast.(TRef (RClass cid)) -> (
           match Tctxt.lookup_method_option cid mth tc with

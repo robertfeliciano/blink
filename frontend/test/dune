@@ -136,6 +136,7 @@
   ../../runtime/cuda_launch_abi.h
   ../../runtime/stdlib/io.bl
   ../../runtime/stdlib/math.bl
+  ../../runtime/stdlib/matrix.bl
   ../../runtime/stdlib/math_native.bl
   fixtures/cuda/class_buffer.bl
   fixtures/cuda/class_graph.bl
@@ -143,6 +144,7 @@
   fixtures/cuda/module_shared.bl
   fixtures/cuda/shared_memory.bl
   fixtures/cuda/shared_state.bl
+  ../../examples/matrix.bl
   ../../examples/cu/block_sync.bl
   ../../examples/cu/vector_add.bl
   ../../examples/modules/main.bl

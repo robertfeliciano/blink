@@ -314,10 +314,14 @@ conditions:
   | e=exp COMMA { [e] }
   | e=exp COMMA rest=conditions { e :: rest }
 
+function_name:
+  | name=IDENT { name }
+  | FROM { "from" }
+
 fdecl:
-  | annotations=list(annotation) pure=boption(PURE) FUN fname=IDENT type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec contract=contract body=block
+  | annotations=list(annotation) pure=boption(PURE) FUN fname=function_name type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec contract=contract body=block
       { bind_fdecl_params (loc $symbolstartpos $endpos { type_params; annotations; pure; contract; frtyp; fname; args; body; inline = false }) }
-  | annotations=list(annotation) INLINE pure=boption(PURE) FUN fname=IDENT type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec contract=contract body=block
+  | annotations=list(annotation) INLINE pure=boption(PURE) FUN fname=function_name type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec contract=contract body=block
       { bind_fdecl_params (loc $symbolstartpos $endpos { type_params; annotations; pure; contract; frtyp; fname; args; body; inline = true }) }
 
 type_param:
@@ -331,7 +335,7 @@ type_params:
   | LT params=separated_nonempty_list(COMMA, type_param) GT { params }
 
 pdecl:
-  | annotations=list(annotation) pure=boption(PURE) FUN fname=IDENT type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec contract=contract SEMI
+  | annotations=list(annotation) pure=boption(PURE) FUN fname=function_name type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec contract=contract SEMI
       { bind_proto_params (loc $symbolstartpos $endpos { type_params; annotations; pure; contract; frtyp; fname; args }) }
 
 cdecl:
@@ -359,6 +363,8 @@ field_list:
   | hd=field tl=field_list { hd :: tl }
 
 field:
+  | CONST id=IDENT t=ty_spec SEMI
+      { loc $startpos $endpos (id, Some t, None, true) }
   | v=ordinary_vdecl SEMI
     { (loc $startpos $endpos v )}
 
@@ -534,7 +540,7 @@ primary:
   | c=CHAR                          { loc $startpos $endpos @@ Char c }
   | f=FLOAT                         { loc $startpos $endpos @@ Float f }
   | s=STRING                        { loc $startpos $endpos @@ Str s }
-  | id=IDENT                        { loc $startpos $endpos @@ Id id }
+  | id=function_name                { loc $startpos $endpos @@ Id id }
   | LBRACKET elems=separated_list(COMMA, exp) RBRACKET
       { loc $startpos $endpos @@ Array (elems, false) }
   | LPAREN e=exp RPAREN             { e }
@@ -573,7 +579,7 @@ postfix:
   //     }
   | p=postfix AS t=ty
       { loc $startpos $endpos @@ Cast (p, t) }
-  | p=postfix DOT i=IDENT
+  | p=postfix DOT i=function_name
       { loc $startpos $endpos @@ Proj (p, i) }
   | l=lambda { l }
 

@@ -146,6 +146,14 @@ let break_edge edge_updates loop owners =
   loop.exits <- Some exits;
   edge_updates owners exits
 
+(* Keep a borrowed method receiver live while evaluating its arguments. *)
+let receiver_scope scope = function
+  | Proj (obj, _, _, _) -> (
+      match place obj with
+      | Some p -> borrow scope Ast.ReadOnly obj p.loc
+      | None -> scope)
+  | _ -> scope
+
 (* Expression checking returns the rewritten expression alongside the
    outgoing state. Each lambda has its own parameters, exits and loop scope. *)
 let rec evaluate classes scope ?(allow_move = true) ?(receiver = false) owners
@@ -180,7 +188,9 @@ let rec evaluate classes scope ?(allow_move = true) ?(receiver = false) owners
       error loc "Cannot partially move an owner. Move the entire binding."
   | Call (fn, args, types, ret, id) ->
       let owners, fn = eval owners fn in
-      let owners, args = call_arguments classes scope ~allow_move owners args in
+      let owners, args =
+        call_arguments classes (receiver_scope scope fn) ~allow_move owners args
+      in
       (owners, Call (fn, args, types, ret, id))
   | Index (array, index, ty, iter) ->
       let owners, array = base owners array in
@@ -411,7 +421,8 @@ and plan ?destructor classes args ret body =
           | SCall (fn, args, types, ret) ->
               let owners, fn = eval owners fn in
               let owners, args =
-                call_arguments classes scope ~allow_move:true owners args
+                call_arguments classes (receiver_scope scope fn)
+                  ~allow_move:true owners args
               in
               let call =
                 match ret with

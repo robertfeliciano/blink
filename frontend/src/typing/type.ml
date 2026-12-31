@@ -250,6 +250,8 @@ let type_class (tc : Tctxt.t) (tfields : Typed_ast.field list) (cn : cdecl node)
         let self = Typed_ast.TRef (RClass cname) in
         let self =
           if name = Util.Constants.Methods.drop then Typed_ast.TUnique self
+          else if matrix_reader cname name then
+            Typed_ast.TBorrow (ReadOnly, self)
           else self
         in
         add_local class_tc "this" (self, true)

@@ -1,0 +1,10 @@
+import std.matrix;
+
+fun main() => i32 {
+    let left = unique [3.0, 4.0];
+    let right = unique [6.0, 6.0];
+    let a = matrix.from(move left, 1, 2);
+    let b = matrix.from(move right, 2, 1);
+    let product = a @ b;
+    return product.data[0] as i32;
+}

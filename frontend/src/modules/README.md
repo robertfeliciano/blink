@@ -43,7 +43,9 @@ with top-level declarations. Locals may shadow named imports, as they do module
 declarations, while namespace aliases remain reserved within the file.
 Named imports reuse original declaration identities without re-exporting them
 or binding an implicit module alias. No import metadata reaches typing or the
-native bridge. `from` is reserved by the lexer.
+native bridge. The lexer gives `from` its own token. The parser accepts it
+as a function name and after a dot. Use a namespace import to call a function
+named `from`, as in `import std.matrix;` followed by `matrix.from(move values, 2, 3)`.
 
 The parser also accepts `enable cuda;` alongside imports, before declarations.
 The loader follows only imports. The resolver combines CUDA directives from the
