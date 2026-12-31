@@ -348,6 +348,7 @@ let resolve graph : (program, diagnostic) result =
                     bind node locals name )
               | Assn (left, op, right) ->
                   (Assn (recurse left, op, recurse right), locals)
+              | Assert value -> (Assert (recurse value), locals)
               | Ret value -> (Ret (Option.map recurse value), locals)
               | SCall (callee, args) ->
                   (SCall (recurse callee, List.map recurse args), locals)
@@ -390,6 +391,14 @@ let resolve graph : (program, diagnostic) result =
       let args values =
         List.map (fun (value, name) -> (ty value, name)) values
       in
+      let contract args c =
+        let locals = Names.of_list (List.map snd args) in
+        {
+          requires = List.map (exp Names.empty locals) c.requires;
+          ensures =
+            List.map (exp Names.empty (Names.add "result" locals)) c.ensures;
+        }
+      in
       let fn implicit locals identity node =
         let value : fdecl = node.elt in
         let locals =
@@ -407,6 +416,7 @@ let resolve graph : (program, diagnostic) result =
               annotations = annotations value.annotations;
               args = args value.args;
               frtyp = ret_ty value.frtyp;
+              contract = contract value.args value.contract;
               body = block implicit locals value.body;
             };
         }
@@ -458,6 +468,7 @@ let resolve graph : (program, diagnostic) result =
                     elt =
                       {
                         value.elt with
+                        contract = contract value.elt.args value.elt.contract;
                         fname = identity;
                         type_params = map_type_params ty value.elt.type_params;
                         annotations = annotations value.elt.annotations;

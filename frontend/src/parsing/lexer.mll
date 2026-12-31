@@ -124,6 +124,9 @@ rule read = parse
   | "bool" { TBOOL }
   | "null" { NULL }
   | "inline" { INLINE }
+  | "requires" { REQUIRES }
+  | "ensures" { ENSURES }
+  | "assert" { ASSERT }
   | "pure" { PURE }
   | "import" { IMPORT }
   | "enable" { ENABLE }

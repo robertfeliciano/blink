@@ -1054,6 +1054,19 @@ let type_program ?(cuda_enabled = false)
   let cuda_enabled = cuda_enabled || Ast.cuda_enabled prog in
   let gpu_functions = validate_gpu_annotations prog in
   let prog, aliases, signatures = Type_aliases.expand prog in
+  let fs, cs, ps, _ = Ast.partition_declarations prog in
+  let guard node c =
+    if has_contract c then type_error node "Contracts are not yet supported."
+  in
+  List.iter
+    (fun (fn : fdecl node) -> guard fn fn.elt.contract)
+    (fs @ List.concat_map (fun (cn : cdecl node) -> cn.elt.methods) cs);
+  List.iter
+    (fun (pn : proto node) -> guard pn pn.elt.contract)
+    (ps
+    @ List.concat_map
+        (fun (i : idecl node) -> i.elt.protos)
+        (interface_declarations prog));
   Purity.validate prog aliases;
   let functions, classes, prototypes, _ = Ast.partition_declarations prog in
   let nominals =

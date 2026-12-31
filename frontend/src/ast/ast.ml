@@ -158,6 +158,7 @@ and stmt =
   | Destructure of pattern node * ty option * exp node * bool
   | Assn of exp node * aop * exp node
   | Decl of vdecl
+  | Assert of exp node
   | Ret of exp node option
   | SCall of exp node * exp node list
   | SLaunch of launch
@@ -217,7 +218,15 @@ let map_type_params ty params =
       { p with bound = Option.map (fun n -> { n with elt = ty n.elt }) p.bound })
     params
 
+type 'a contract = { requires : 'a node list; ensures : 'a node list }
+
+let has_contract c = c.requires <> [] || c.ensures <> []
+
+let map_contract f c =
+  { requires = List.map f c.requires; ensures = List.map f c.ensures }
+
 type fdecl = {
+  contract : exp contract;
   pure : bool;
   type_params : type_param list;
   annotations : annotation list;
@@ -240,6 +249,7 @@ type cdecl = {
 }
 
 type proto = {
+  contract : exp contract;
   pure : bool;
   type_params : type_param list;
   annotations : annotation list;
@@ -376,6 +386,7 @@ let type_mappers ?local_ty ty =
           Decl (map_variable_decl local_ty exp declaration)
       | Decl declaration -> Decl (map_variable_decl ty exp declaration)
       | Assn (e1, op, e2) -> Assn (exp e1, op, exp e2)
+      | Assert e -> Assert (exp e)
       | Ret e -> Ret (Option.map exp e)
       | SCall (f, es) -> SCall (exp f, List.map exp es)
       | SLaunch launch -> SLaunch (map_launch exp launch)
@@ -408,6 +419,7 @@ let map_fdecl_types ?local_ty ty (fn : fdecl node) =
         args = List.map (fun (t, i) -> (ty t, i)) fn.elt.args;
         frtyp = ret_ty fn.elt.frtyp;
         annotations = List.map (map_annotation_exps exp) fn.elt.annotations;
+        contract = map_contract exp fn.elt.contract;
         body = block fn.elt.body;
       };
   }
@@ -492,6 +504,7 @@ let map_proto_types ty (pn : proto node) =
     elt =
       {
         pn.elt with
+        contract = map_contract (map_exp_types ty) pn.elt.contract;
         type_params = map_type_params ty pn.elt.type_params;
         args = List.map (fun (t, i) -> (ty t, i)) pn.elt.args;
         frtyp =
@@ -741,6 +754,8 @@ and show_stmt ?(lvl = 0) = function
       in
       show_vdecl ~lvl (pattern p, t, Some e, const)
   | Decl v -> show_variable_decl ~lvl v
+  | Assert e ->
+      Printf.sprintf "%sAssert(%s)" (indent lvl) (show_node show_exp e)
   | Ret exp_opt ->
       let e_s =
         match exp_opt with Some e -> show_node show_exp e | None -> "None"
@@ -838,22 +853,45 @@ let show_type_params params =
              params)
       ^ ">"
 
+let show_contract c =
+  let clauses name = function
+    | [] -> ""
+    | xs ->
+        "; " ^ name ^ "={"
+        ^ String.concat ", " (List.map (show_node show_exp) xs)
+        ^ "}"
+  in
+  clauses "requires" c.requires ^ clauses "ensures" c.ensures
+
 let show_proto ?(lvl = 0)
-    { elt = { annotations; frtyp; fname; args; type_params; pure }; loc = _ } =
+    {
+      elt = { annotations; frtyp; fname; args; type_params; pure; contract };
+      loc = _;
+    } =
   let args_s =
     String.concat "; "
       (List.map
          (fun (ty, id) -> Printf.sprintf "(%s, %s)" (show_ty ty) id)
          args)
   in
-  Printf.sprintf "%s[%s]proto{name=%s; ret=%s; args=[%s]}" (indent lvl)
+  Printf.sprintf "%s[%s]proto{name=%s; ret=%s; args=[%s]%s}" (indent lvl)
     (show_annotations annotations)
     ((if pure then "pure " else "") ^ fname ^ show_type_params type_params)
     (show_ret_ty ~lvl:(lvl + 1) frtyp)
-    args_s
+    args_s (show_contract contract)
 
 let show_fdecl ?(lvl = 0)
-    { annotations; frtyp; fname; args; body; inline; type_params; pure } =
+    {
+      annotations;
+      frtyp;
+      fname;
+      args;
+      body;
+      inline;
+      type_params;
+      pure;
+      contract;
+    } =
   let args_s =
     String.concat "; "
       (List.map
@@ -861,13 +899,13 @@ let show_fdecl ?(lvl = 0)
          args)
   in
   Printf.sprintf
-    "%s[%s]fdecl{name=%s; inline=%b; ret=%s; args=[%s]; body=[\n%s\n%s]}"
+    "%s[%s]fdecl{name=%s; inline=%b; ret=%s; args=[%s]%s; body=[\n%s\n%s]}"
     (indent lvl)
     (show_annotations annotations)
     ((if pure then "pure " else "") ^ fname ^ show_type_params type_params)
     inline
     (show_ret_ty ~lvl:(lvl + 1) frtyp)
-    args_s
+    args_s (show_contract contract)
     (String.concat "" (List.map (show_node_stmt ~lvl:(lvl + 1)) body))
     (indent lvl)
 

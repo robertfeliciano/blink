@@ -66,6 +66,31 @@ let invalid_programs =
       "fun apply(f: [i32] -> i32) => i32 { return f(1); }" );
   ]
 
+let test_contracts _ =
+  let program =
+    parse_exn
+      "fun f(x:i32) => i32 requires {x>0, x<5,} ensures {result==x} {assert \
+       x>0; return x;} fun g() requires {true};"
+  in
+  (match partition_declarations program with
+  | [ f ], [], [ p ], [] -> (
+      assert_equal 2 (List.length f.elt.contract.requires);
+      assert_equal ("", (1, 31), (1, 34)) (List.hd f.elt.contract.requires).loc;
+      assert_equal 1 (List.length f.elt.contract.ensures);
+      assert_equal 1 (List.length p.elt.contract.requires);
+      match f.elt.body with
+      | { elt = Assert _; _ } :: _ -> ()
+      | _ -> assert_failure "missing assertion")
+  | _ -> assert_failure "missing declarations");
+  List.iter assert_parse_error
+    [
+      "fun f() requires {} {}";
+      "fun f() requires {true false} {}";
+      "fun f() ensures {true} requires {true} {}";
+      "fun f() requires {true} requires {true} {}";
+      "fun f(){assert true}";
+    ]
+
 let test_pure _ =
   let program =
     parse_exn
@@ -594,6 +619,7 @@ let suite =
          "invalid kernel launch syntax" >:: test_invalid_kernel_launch_syntax;
          "top-level declarations" >:: test_top_level_declarations;
          "global declarations" >:: test_global_declarations;
+         "contract blocks and assertions" >:: test_contracts;
          "pure modifier" >:: test_pure;
          "inline modifier" >:: test_inline_modifier;
          "operator precedence" >:: test_operator_precedence;

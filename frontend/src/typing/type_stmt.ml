@@ -326,6 +326,7 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         | _ -> tc
       in
       (tc, Typed_ast.Assn (tlhs, op, trhs, lhsty), false)
+  | Assert _ -> type_error stmt_n "Assertions are not yet supported."
   | Ret expr ->
       let te_opt =
         match (expr, frtyp) with

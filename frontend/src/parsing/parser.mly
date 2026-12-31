@@ -121,6 +121,7 @@ let refinement binder predicate =
 %token TSTRING   /* string */
 %token TBOOL     /* bool */
 %token FUN       /* fun */
+%token REQUIRES ENSURES ASSERT
 %token PURE
 %token INLINE    /* inline */
 %token IF        /* if */
@@ -301,11 +302,23 @@ fdecl_list:
   | /* empty */ { [] }
   | hd=fdecl tl=fdecl_list { hd :: tl }
 
+contract:
+  | pre=option(clauses(REQUIRES)) post=option(clauses(ENSURES))
+      { { requires = Option.value ~default:[] pre; ensures = Option.value ~default:[] post } }
+
+clauses(keyword):
+  | keyword LBRACE xs=conditions RBRACE { xs }
+
+conditions:
+  | e=exp { [e] }
+  | e=exp COMMA { [e] }
+  | e=exp COMMA rest=conditions { e :: rest }
+
 fdecl:
-  | annotations=list(annotation) pure=boption(PURE) FUN fname=IDENT type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec body=block
-      { bind_fdecl_params (loc $symbolstartpos $endpos { type_params; annotations; pure; frtyp; fname; args; body; inline = false }) }
-  | annotations=list(annotation) INLINE pure=boption(PURE) FUN fname=IDENT type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec body=block
-      { bind_fdecl_params (loc $symbolstartpos $endpos { type_params; annotations; pure; frtyp; fname; args; body; inline = true }) }
+  | annotations=list(annotation) pure=boption(PURE) FUN fname=IDENT type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec contract=contract body=block
+      { bind_fdecl_params (loc $symbolstartpos $endpos { type_params; annotations; pure; contract; frtyp; fname; args; body; inline = false }) }
+  | annotations=list(annotation) INLINE pure=boption(PURE) FUN fname=IDENT type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec contract=contract body=block
+      { bind_fdecl_params (loc $symbolstartpos $endpos { type_params; annotations; pure; contract; frtyp; fname; args; body; inline = true }) }
 
 type_param:
   | i=IDENT bound=option(type_param_bound) { { pname = loc $startpos(i) $endpos(i) i; bound } }
@@ -318,8 +331,8 @@ type_params:
   | LT params=separated_nonempty_list(COMMA, type_param) GT { params }
 
 pdecl:
-  | annotations=list(annotation) pure=boption(PURE) FUN fname=IDENT type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec SEMI
-      { bind_proto_params (loc $symbolstartpos $endpos { type_params; annotations; pure; frtyp; fname; args }) }
+  | annotations=list(annotation) pure=boption(PURE) FUN fname=IDENT type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec contract=contract SEMI
+      { bind_proto_params (loc $symbolstartpos $endpos { type_params; annotations; pure; contract; frtyp; fname; args }) }
 
 cdecl:
   | annotations=list(annotation) CLASS cname=IDENT cparams=type_params impls=impls_spec LBRACE fields=field_list methods=fdecl_list RBRACE
@@ -679,6 +692,7 @@ tuple_pattern:
       { loc $startpos $endpos (PTuple (first :: rest)) }
 
 stmt:
+  | ASSERT e=exp SEMI { loc $startpos $endpos (Assert e) }
   | LET p=tuple_pattern t=ty_spec? EQUAL init=exp SEMI
       { loc $startpos $endpos (Destructure (p, t, init, false)) }
   | CONST p=tuple_pattern t=ty_spec? EQUAL init=exp SEMI
