@@ -168,6 +168,85 @@ let test_composed_definedness _ =
      const x: T = 0; }"
     [ "Unsupported integer expression" ]
 
+let test_composed_subtyping _ =
+  let pass body = valid (composition_types ^ body) in
+  let fail body message = invalid (composition_types ^ body) [ message ] in
+  pass
+    {|
+    type Small = { x: PositiveEven | x <= 100 };
+    type Copy = Small;
+    fun f(n: Copy) => NonZero {
+      const p: Positive = n;
+      const e: Even = n;
+      const bound: Natural = 100 - n;
+      return n;
+    }
+    fun main() { const x: Natural = 42; const result = f(x); }
+  |};
+  pass "fun f(n: Odd) => NonZero { return n; }";
+  pass "fun f(n: NonZero) { const q = 100 / n; const same: Zero = q - q; }";
+  pass "fun f(n: Positive) => Either { if n % 2 == 0 { return 0; } return n; }";
+  fail "fun f(n: PositiveEven) { const x: Odd = n; }" "'Odd'";
+  fail "fun f(n: NonZero) { const p: Positive = n; }" "'Positive'";
+  fail
+    "type Small = { s: PositiveEven | s <= 100 }; fun f() { const n: Small = \
+     3; }"
+    "Failed predicate of 'PositiveEven'";
+  fail
+    "type Small = { s: PositiveEven | s <= 100 }; fun f() { const n: Small = \
+     102; }"
+    "Failed predicate of 'Small'"
+
+let test_composed_flow _ =
+  valid
+    (composition_types
+   ^ {|
+    fun countdown(n: PositiveEven) => PositiveEven {
+      while n > 2 { n -= 2; }
+      return n;
+    }
+    fun select(n: Either) => Odd {
+      if n > 0 { return n; }
+      return 1;
+    }
+    fun update(n: NonZero) => Natural {
+      let value: PositiveEven = 2;
+      if n > 0 { value = 4; } else { value += 4; }
+      return value - 4;
+    }
+  |}
+    );
+  invalid
+    (composition_types ^ "fun f() { let n: PositiveEven = 4; n -= 1; }")
+    [ "'PositiveEven'"; "n = 4" ];
+  invalid
+    (composition_types
+   ^ "fun f(n: NonZero) { if n > 0 { n = -1; const p: Positive = n; } }")
+    [ "'Positive'"; "n = -1" ];
+  invalid
+    (composition_types ^ "fun f(n: PositiveEven) { while n > 0 { n -= 2; } }")
+    [ "'PositiveEven'"; "n = 2" ]
+
+let test_composed_calls _ =
+  let declarations =
+    composition_types
+    ^ {|
+    type Pair = PositiveEven;
+    fun halve(n: Pair) => Positive;
+    fun halve(n: PositiveEven) => Positive { return n / 2; }
+    fun twice(n: Positive) => PositiveEven { return n * 2; }
+  |}
+  in
+  valid
+    (declarations ^ "fun f(n: Positive) => Positive { return halve(twice(n)); }");
+  invalid
+    (declarations ^ "fun f() { const x = halve(3); }")
+    [ "Argument 'n' of halve"; "'PositiveEven'" ];
+  invalid
+    (declarations ^ "fun bad(n: Positive) => PositiveEven { return n; }")
+    [ "Return value of bad"; "'PositiveEven'" ];
+  invalid (declarations ^ "fun f() { const x: Odd = twice(1); }") [ "'Odd'" ]
+
 let test_parameters _ =
   valid "fun f(n: Positive) { const x: Natural = n - 1; }";
   valid "fun f(n: Natural) { if n > 0 { n -= 1; } }";
@@ -618,6 +697,10 @@ let suite =
          "composed truth tables" >:: test_truth_tables;
          "negate all inherited predicates" >:: test_negated_inheritance;
          "definedness under logical composition" >:: test_composed_definedness;
+         "subtyping and further refinement of compositions"
+         >:: test_composed_subtyping;
+         "composed refinements across paths and writes" >:: test_composed_flow;
+         "composed parameter and result contracts" >:: test_composed_calls;
          "assume and preserve parameter refinements" >:: test_parameters;
          "verify every reachable refined return" >:: test_results;
          "check direct arguments at evaluation" >:: test_arguments;

@@ -360,6 +360,9 @@ let suite =
            "type A = { x: i32 | x > 0 }; type C = A and i32;";
          rejects "unknown refinement" "found Missing" "type C = not Missing;";
          "refined signature" >:: test_signature;
+         rejects "incompatible composite prototypes" "Mismatched refinements"
+           "type A = { v: i32 | v >= 0 }; type B = { v: i32 | v < 5 }; type C \
+            = A and B; type D = A or B; fun f(n: C); fun f(n: D) {}";
          rejects "parameter mismatch" "Mismatched refinements"
            "type N = { v: i32 | v >= 0 }; fun f(n: i32); fun f(n: N) {}";
          rejects "result mismatch" "Mismatched refinements"
