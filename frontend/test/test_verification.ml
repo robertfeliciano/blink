@@ -370,6 +370,37 @@ let test_call_results _ =
   fail "fun f() { const one = fn[]() -> i32 {return -1;}; use(one()); }"
     "Argument 'n' of use"
 
+let test_pure_flow _ =
+  let helpers =
+    {|
+    pure fun positive(x:i32) => bool {return x>0;}
+    pure fun abs(n:i32) => i32 {
+      const neg = n < 0;
+      if neg {const y = -n; return y;}
+      return n;
+    }
+    pure fun zero(n:i32) => i32 {return n-n;}
+    pure fun ignoreArg(n:i32) => i32 {return 0;}
+    fun ordinary() => i32 {return 3;}
+    fun use(n:Natural) {}
+  |}
+  in
+  let pass body = valid (helpers ^ body) in
+  let fail body message = invalid (helpers ^ body) [ message ] in
+  pass "fun f(n:i32) => Natural {use(abs(n)); return abs(n);}";
+  pass "fun f(n:i32) {let x:Natural = 0; x = abs(n);}";
+  pass "fun f(n:i32) {if positive(n) {const p:Positive=n;}}";
+  pass "fun f(n:i32) {const ok=positive(n); if not ok {use(-n);}}";
+  pass "fun f() => Zero {return zero(ordinary());}";
+  pass "fun f(n:i32) => Zero {return abs(n) - abs(n);}";
+  fail "fun f(n:i32) {const ok=positive(n); n=0; if ok {const p:Positive=n;}}"
+    "'Positive'";
+  fail "fun f(n:i32) => Positive {return abs(n);}" "n = 0";
+  fail "fun f(n:i32) => Zero {return ignoreArg(1/n);}" "Divisor may be zero";
+  fail "fun f() => Zero {return ordinary()-ordinary();}" "'Zero'";
+  fail "fun f() {const abs=fn[]() -> i32 {return -1;}; use(abs());}"
+    "Argument 'n' of use"
+
 let test_structure _ =
   let open Typing.Typed_ast in
   let _, bodies =
@@ -825,6 +856,7 @@ let suite =
          "assume and preserve parameter refinements" >:: test_parameters;
          "verify every reachable refined return" >:: test_results;
          "check direct arguments at evaluation" >:: test_arguments;
+         "expand direct pure calls in flow proofs" >:: test_pure_flow;
          "use fresh modular call results" >:: test_call_results;
          "record verification control flow" >:: test_structure;
          "check each refined write against the previous state"

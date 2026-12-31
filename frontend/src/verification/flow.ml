@@ -77,20 +77,24 @@ let lookup state facts (site : T.scoped_expression) id =
   | None -> Symbolic.unsupported ()
   | Some local -> read state facts local
 
-(* Argument checks are separate steps. Each evaluation gets a distinct
-   result constrained only by its declared type, even for identical calls.
-   A local callback can shadow a top-level function of the same name. *)
+(* Only direct pure calls expand. Ordinary calls get fresh results with their
+   declared refinements. Local callbacks can shadow either kind of function. *)
 let translate state deps (site : T.scoped_expression) =
-  let call name ty _args =
-    let output =
+  let call name ty args =
+    let lookup table =
       if List.mem_assoc name site.scope then None
-      else
-        Option.bind (Hashtbl.find_opt state.signatures name)
-          (fun (spec : T.signature) -> spec.output)
+      else Hashtbl.find_opt table name
     in
-    let result = input state (fresh state name) ty output in
-    deps := union !deps result.facts;
-    result.scalar
+    match lookup state.pure with
+    | Some fn -> Pure.expand state.pure fn (Lazy.force args)
+    | None ->
+        let output =
+          Option.bind (lookup state.signatures) (fun (spec : T.signature) ->
+              spec.output)
+        in
+        let result = input state (fresh state name) ty output in
+        deps := union !deps result.facts;
+        result.scalar
   in
   Symbolic.translate ~call (lookup state deps site)
 
