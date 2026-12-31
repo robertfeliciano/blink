@@ -97,7 +97,7 @@ type exp =
   | Move of exp * Util.Range.t
   | Borrow of Ast.borrow_kind * exp * Util.Range.t
   | Gpu_builtin of Util.Gpu.builtin
-  | Call of exp * exp list * ty list * ty
+  | Call of exp * exp list * ty list * ty * int option
   | Bop of binop * exp * exp * ty
   | Uop of unop * exp * ty
   | Index of exp * exp * ty * ty
@@ -211,7 +211,18 @@ type scoped_expression = { source : exp Ast.node; scope : (id * local) list }
    separate from the typed statements consumed by ownership and lowering. *)
 type loop_condition = While_guard of scoped_expression | Iterate of local
 
+(* An invocation and its expression share an identity. Arguments are
+   evaluated once even when both pre- and postconditions refer to them. *)
+type invocation = {
+  call_id : int;
+  callee : id;
+  site : scoped_expression;
+  arguments : exp Ast.node list;
+  result : ret_ty;
+}
+
 type verification_step =
+  | Invoke of invocation
   | Check of string * refined_type * scoped_expression
   | Bind of local * scoped_expression
   | Write of local * aop * scoped_expression

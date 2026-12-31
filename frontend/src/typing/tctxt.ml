@@ -85,14 +85,15 @@ let show_tctxt tc =
   Printf.sprintf "Types:\n%s\n%s" (show_tys locals) (show_classes tc)
 
 (* locals ------------------------------------------------------------------- *)
+let fresh_uid (c : t) =
+  match c.refinements with
+  | None -> 0
+  | Some state ->
+      state.next_uid <- state.next_uid + 1;
+      state.next_uid
+
 let add_local ?refined (c : t) id binding =
-  let uid =
-    match c.refinements with
-    | None -> 0
-    | Some state ->
-        state.next_uid <- state.next_uid + 1;
-        state.next_uid
-  in
+  let uid = fresh_uid c in
   let local = { uid; name = id; binding; refined } in
   { c with locals = (id, local) :: c.locals }
 

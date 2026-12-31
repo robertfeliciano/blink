@@ -352,7 +352,7 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       in
       (Tctxt.record tc (Exit `Return), Typed_ast.Ret te_opt, true)
   | SCall (f, args) ->
-      let typed_callee, arg_types, typed_args, ret =
+      let (typed_callee, arg_types, typed_args, ret), _ =
         type_call tc { stmt_n with elt = () } f args false enclosing_class
       in
       (match ret with
@@ -716,7 +716,7 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
                   | None -> type_error e ("variable " ^ i ^ " is not defined")))
           ))
   | Call (f, args) -> (
-      let typed_callee, arg_types, typed_args, ret =
+      let (typed_callee, arg_types, typed_args, ret), call_id =
         type_call ?expected tc { e with elt = () } f args true enclosing_class
       in
       match ret with
@@ -726,7 +726,7 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
              return."
       | RetVal rt ->
           check_expected_ty expected rt e;
-          (Typed_ast.Call (typed_callee, typed_args, arg_types, rt), rt)
+          (Typed_ast.Call (typed_callee, typed_args, arg_types, rt, call_id), rt)
       | _ -> type_error e "A void call cannot be used as an expression.")
   | Bop (binop, e1, e2) -> (
       let te1, lty, te2, rty =
@@ -1151,13 +1151,14 @@ and type_exp_as (expected : Typed_ast.ty) (tc : Tctxt.t) (e : Ast.exp node)
   | Id i, _ when Option.is_some (Tctxt.lookup_generic_option i tc) ->
       type_exp ~expected tc e enclosing_class
   | Call (f, args), _ -> (
-      let typed_callee, arg_types, typed_args, ret =
+      let (typed_callee, arg_types, typed_args, ret), call_id =
         type_call ~expected tc { e with elt = () } f args true enclosing_class
       in
       match ret with
       | RetVal actual ->
           promote
-            (Typed_ast.Call (typed_callee, typed_args, arg_types, actual))
+            (Typed_ast.Call
+               (typed_callee, typed_args, arg_types, actual, call_id))
             actual
       | RetVoid -> type_error e "A void call cannot be used as an expression.")
   | _, ty when contains_owner ty ->
@@ -1298,62 +1299,82 @@ and type_call ?expected tc node f args from_exp enclosing_class =
         (typed_callee, arg_types, typed_args, ret)
     | Error message -> type_error node message
   in
-  match (gpu_function, f.elt) with
-  | _, Id name
-    when tc.in_predicate && Option.is_none (Tctxt.lookup_global_option name tc)
-    ->
-      type_error f "Refinement predicates can call only pure functions."
-  | _ when is_gpu_sync tc enclosing_class f ->
-      require_gpu_context tc node "sync()";
-      require_cuda_target tc node "sync()";
-      let ty = Typed_ast.TRef (RFun ([], RetVoid)) in
-      apply (Typed_ast.Id ("llvm.nvvm.barrier0", ty)) ty
-  | Some (Gpu.Global _), _ ->
-      type_error node "@global kernels require a GPU launch."
-  | Some (Gpu.Device _), Id name ->
-      if not (in_device_code tc) then
-        type_error node "Host code cannot call @device functions.";
-      let ty, _ = Option.get (Tctxt.lookup_global_option name tc) in
-      apply (Typed_ast.Id (name, ty)) ty
-  | _ when in_device_code tc ->
-      type_error node "GPU code can only call @device functions directly."
-  | _, Proj (_, mth) when mth = Methods.drop ->
-      type_error f
-        "Cannot call drop explicitly. Blink invokes destructors automatically."
-  | _, Proj (obj, mth) -> (
-      match
-        type_method_app (Proj (obj, mth)) args from_exp tc enclosing_class
-      with
-      | Ok result -> result
-      | Error message -> type_error node message)
-  | _, Id name when Option.is_some (direct_signature tc enclosing_class name) ->
-      let spec = Option.get (direct_signature tc enclosing_class name) in
-      if has_contract spec.contract then
-        type_error node "Contract calls are not yet supported.";
-      let calls =
-        match tc.calls with
-        | Some calls -> calls
-        | None -> type_error node "Refined calls require a function body."
-      in
-      let ty, _ = Option.get (Tctxt.lookup_option name tc) in
-      let ((_, _, actuals, _) as call) = apply (Typed_ast.Id (name, ty)) ty in
-      List.iter2
-        (fun (parameter, target) (source, elt) ->
-          Option.iter
-            (fun target ->
-              let label = Printf.sprintf "Argument '%s' of %s" parameter name in
-              let site = Tctxt.scoped tc { source with elt } in
-              calls := Typed_ast.Check (label, target, site) :: !calls)
-            target)
-        spec.inputs
-        (List.combine args actuals);
-      call
-  | _, Id i when Option.is_some (Tctxt.lookup_generic_option i tc) ->
-      let fn = Option.get (Tctxt.lookup_generic_option i tc) in
-      type_generic_app expected tc node fn args from_exp enclosing_class
-  | _ ->
-      let typed_callee, ty = type_exp tc f enclosing_class in
-      apply typed_callee ty
+  let call_id = ref None in
+  let application =
+    match (gpu_function, f.elt) with
+    | _, Id name
+      when tc.in_predicate
+           && Option.is_none (Tctxt.lookup_global_option name tc) ->
+        type_error f "Refinement predicates can call only pure functions."
+    | _ when is_gpu_sync tc enclosing_class f ->
+        require_gpu_context tc node "sync()";
+        require_cuda_target tc node "sync()";
+        let ty = Typed_ast.TRef (RFun ([], RetVoid)) in
+        apply (Typed_ast.Id ("llvm.nvvm.barrier0", ty)) ty
+    | Some (Gpu.Global _), _ ->
+        type_error node "@global kernels require a GPU launch."
+    | Some (Gpu.Device _), Id name ->
+        if not (in_device_code tc) then
+          type_error node "Host code cannot call @device functions.";
+        let ty, _ = Option.get (Tctxt.lookup_global_option name tc) in
+        apply (Typed_ast.Id (name, ty)) ty
+    | _ when in_device_code tc ->
+        type_error node "GPU code can only call @device functions directly."
+    | _, Proj (_, mth) when mth = Methods.drop ->
+        type_error f
+          "Cannot call drop explicitly. Blink invokes destructors \
+           automatically."
+    | _, Proj (obj, mth) -> (
+        match
+          type_method_app (Proj (obj, mth)) args from_exp tc enclosing_class
+        with
+        | Ok result -> result
+        | Error message -> type_error node message)
+    | _, Id name when Option.is_some (direct_signature tc enclosing_class name)
+      ->
+        let spec = Option.get (direct_signature tc enclosing_class name) in
+        let calls =
+          match tc.calls with
+          | Some calls -> calls
+          | None -> type_error node "Refined calls require a function body."
+        in
+        let ty, _ = Option.get (Tctxt.lookup_option name tc) in
+        let ((callee, _, actuals, result) as call) =
+          apply (Typed_ast.Id (name, ty)) ty
+        in
+        if has_contract spec.contract then (
+          let id = Tctxt.fresh_uid tc in
+          call_id := Some id;
+          let site = Tctxt.scoped tc { node with elt = callee } in
+          let arguments =
+            List.map2 (fun source elt -> { source with elt }) args actuals
+          in
+          calls :=
+            Typed_ast.Invoke
+              { call_id = id; callee = name; site; arguments; result }
+            :: !calls)
+        else
+          List.iter2
+            (fun (parameter, target) (source, elt) ->
+              Option.iter
+                (fun target ->
+                  let label =
+                    Printf.sprintf "Argument '%s' of %s" parameter name
+                  in
+                  let site = Tctxt.scoped tc { source with elt } in
+                  calls := Typed_ast.Check (label, target, site) :: !calls)
+                target)
+            spec.inputs
+            (List.combine args actuals);
+        call
+    | _, Id i when Option.is_some (Tctxt.lookup_generic_option i tc) ->
+        let fn = Option.get (Tctxt.lookup_generic_option i tc) in
+        type_generic_app expected tc node fn args from_exp enclosing_class
+    | _ ->
+        let typed_callee, ty = type_exp tc f enclosing_class in
+        apply typed_callee ty
+  in
+  (application, !call_id)
 
 and type_generic_app expected tc node (fn : Ast.fdecl Ast.node) args from_exp
     enclosing_class =
@@ -1633,7 +1654,7 @@ and create_default_init (stmt_n : stmt node) (tc : Tctxt.t) = function
       let constructor =
         match Tctxt.lookup_method_option cname default_constructor tc with
         | Some (RetVal rt, []) when equal_ty rt (TRef (RClass cname)) ->
-            Typed_ast.Call (Id (default_constructor, rt), [], [], rt)
+            Typed_ast.Call (Id (default_constructor, rt), [], [], rt, None)
         | Some (RetVal _, _) ->
             type_error stmt_n
               ("Default constructor for " ^ cname
@@ -1681,7 +1702,7 @@ and type_body tc names ret body enclosing_class =
     type_block tc ret body false enclosing_class
   in
   let rec needed = function
-    | Typed_ast.Check _
+    | Typed_ast.Invoke _ | Typed_ast.Check _
     | Bind ({ refined = Some _; _ }, _)
     | Write ({ refined = Some _; _ }, _, _) ->
         true

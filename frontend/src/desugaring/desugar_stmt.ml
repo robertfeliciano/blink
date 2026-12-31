@@ -18,7 +18,7 @@ let rec has_interface_field = function
   | Typed.Proj (receiver, _, _, _) -> has_interface_field receiver
   | Typed.Index (receiver, index, _, _) ->
       has_interface_field receiver || has_interface_field index
-  | Typed.Call (callee, args, _, _) ->
+  | Typed.Call (callee, args, _, _, _) ->
       has_interface_field callee || List.exists has_interface_field args
   | Typed.Bop (_, left, right, _) ->
       has_interface_field left || has_interface_field right
@@ -331,7 +331,7 @@ and desugar_exp ?(rhs_assn = false) ?(lvalue = false) ?(constant = false)
       ( setup @ [ D.local_decl (name, receiver_ty, receiver, true) ],
         D.InterfaceProj (D.Id (name, receiver_ty), slot, convert_ty ty) )
   | InterfaceMethod _ -> desugar_error "Interface method value requires a call."
-  | Call (InterfaceMethod (receiver, slot, _), args, types, ty) ->
+  | Call (InterfaceMethod (receiver, slot, _), args, types, ty, _) ->
       let setup, receiver, args =
         desugar_interface_application receiver args types
       in
@@ -366,13 +366,13 @@ and desugar_exp ?(rhs_assn = false) ?(lvalue = false) ?(constant = false)
              fields)
       in
       (List.concat setups, D.ObjInit (cn, fields))
-  | Call (Proj (inst, pname, cname, _t), args, tys, ty) ->
+  | Call (Proj (inst, pname, cname, _t), args, tys, ty, _) ->
       (* desugar instance method call: inst.method(a,b) → method(inst,a,b) *)
       let setup, name, args =
         desugar_method_application inst pname cname args tys (RetVal ty)
       in
       (setup, D.Call (name, args, convert_ty ty))
-  | Call (fn, args, tys, ty) -> (
+  | Call (fn, args, tys, ty, _) -> (
       let ty' = convert_ty ty in
       let tys' = List.map convert_ty tys in
       let sf, fn' = desugar_exp fn in

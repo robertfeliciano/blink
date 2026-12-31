@@ -178,10 +178,10 @@ let rec evaluate classes scope ?(allow_move = true) ?(receiver = false) owners
       (set_status owners name (Moved loc), exp)
   | Move (_, loc) ->
       error loc "Cannot partially move an owner. Move the entire binding."
-  | Call (fn, args, types, ret) ->
+  | Call (fn, args, types, ret, id) ->
       let owners, fn = eval owners fn in
       let owners, args = call_arguments classes scope ~allow_move owners args in
-      (owners, Call (fn, args, types, ret))
+      (owners, Call (fn, args, types, ret, id))
   | Index (array, index, ty, iter) ->
       let owners, array = base owners array in
       let owners, index =
@@ -416,7 +416,7 @@ and plan ?destructor classes args ret body =
               let call =
                 match ret with
                 | RetVal ty when contains_owner ty ->
-                    Cleanup.drop classes ty (Call (fn, args, types, ty))
+                    Cleanup.drop classes ty (Call (fn, args, types, ty, None))
                 | _ -> SCall (fn, args, types, ret)
               in
               next owners call

@@ -319,7 +319,7 @@ fun main() {
   | [ { grid; block; _ } ] -> (
       (match (grid.input, grid.axes) with
       | T.(
-          ( Call (Id ("geometry", _), _, _, _),
+          ( Call (Id ("geometry", _), _, _, _, _),
             ( Checked_axis (TSigned Ti32, _),
               Checked_axis (TUnsigned Tu32, _),
               Default_axis ) )) ->

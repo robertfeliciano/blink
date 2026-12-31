@@ -378,8 +378,8 @@ let test_function_call_promotes_numeric_argument _ =
     Ast.Call (mk_node (Ast.Id "positive"), [ mk_node (Ast.Id "value") ])
   in
   match type_exp ~tc call with
-  | Typed.Call (_, [ Typed.Cast (_, cast_ty) ], [ recorded_ty ], TBool), TBool
-    ->
+  | ( Typed.Call (_, [ Typed.Cast (_, cast_ty) ], [ recorded_ty ], TBool, _),
+      TBool ) ->
       assert_ty parameter_ty cast_ty;
       assert_ty parameter_ty recorded_ty
   | _ -> assert_failure "expected function argument to be promoted"

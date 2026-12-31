@@ -117,7 +117,7 @@ let rec show_exp ?(lvl = 0) = function
       Printf.sprintf "Gpu_builtin(%s, %s)"
         (Util.Gpu.builtin_name builtin)
         (show_ty (gpu_builtin_type builtin))
-  | Call (fn, args, arg_types, ty) ->
+  | Call (fn, args, arg_types, ty, _) ->
       let args_s =
         String.concat ";\n" (show_call_args ~lvl:(lvl + 2) args arg_types)
       in

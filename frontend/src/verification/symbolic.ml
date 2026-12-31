@@ -49,7 +49,8 @@ let conditional condition (Value (sort, yes, _)) (Value (other, no, _)) =
   | Some Same -> Value (sort, Ite (condition, yes, no), None)
   | None -> unsupported ()
 
-let translate ?(call = fun _ _ _ -> unsupported ()) lookup =
+let translate ?(invocation = fun _ -> unsupported ())
+    ?(call = fun _ _ _ -> unsupported ()) lookup =
   let known id : Z.t option =
     match lookup id with Value (Integer, _, n) -> n | _ -> unsupported ()
   in
@@ -57,7 +58,8 @@ let translate ?(call = fun _ _ _ -> unsupported ()) lookup =
     | T.Int (n, base) -> (Int n, base)
     | Char c -> (Int (U.char_value c), T.TUnsigned Tu8)
     | Id (id, TInt base) -> (integer (lookup id), base)
-    | Call (Id (name, _), args, _, (TInt base as ty)) ->
+    | Call (_, _, _, TInt base, Some id) -> (integer (invocation id), base)
+    | Call (Id (name, _), args, _, (TInt base as ty), None) ->
         (integer (call name ty (lazy (List.map value args))), base)
     | Conditional (test, yes, no, TInt base) ->
         (Ite (boolean (value test), term yes, term no), base)
@@ -82,7 +84,8 @@ let translate ?(call = fun _ _ _ -> unsupported ()) lookup =
         conditional (boolean (value test)) (value yes) (value no)
     | T.Bool b -> Value (Boolean, Bool b, Some b)
     | Id (name, TBool) -> lookup name
-    | Call (Id (name, _), args, _, TBool) ->
+    | Call (_, _, _, TBool, Some id) -> invocation id
+    | Call (Id (name, _), args, _, TBool, None) ->
         call name TBool (lazy (List.map value args))
     | (Uop (_, _, TBool) | Bop (_, _, _, TBool)) as expr ->
         Value (Boolean, predicate expr, None)

@@ -50,9 +50,37 @@ let fails name expected source =
 
 let natural = "type Natural={n:i32|n>=0}; "
 
+let sub =
+  natural
+  ^ "fun sub(a:Natural,b:Natural)=>Natural requires {a>=b} {return a-b;} "
+
 let suite =
   "Contracts"
   >::: [
+         passes "guarded calls"
+           (sub
+          ^ "fun distance(a:Natural,b:Natural)=>Natural {if a>=b {return \
+             sub(a,b);} return sub(b,a);}");
+         fails "wrong arm"
+           [ "Precondition of sub"; "condition at"; "a ="; "b =" ]
+           (sub
+          ^ "fun bad(a:Natural,b:Natural)=>Natural {if a>=b {return sub(a,b);} \
+             return sub(a,b);}");
+         fails "bad refined argument" [ "Argument 'b'" ]
+           (sub ^ "fun f(){const x=sub(0,-1);}");
+         fails "ignored result" [ "Precondition of sub" ]
+           (sub ^ "fun f(){sub(1,3);}");
+         fails "nested call" [ "Precondition of sub" ]
+           (sub ^ "fun f(){const x=sub(5,sub(1,2));}");
+         passes "conditional call"
+           (sub
+          ^ "fun f(a:Natural,b:Natural)=>Natural{return a>=b ? sub(a,b) : \
+             sub(b,a);}");
+         passes "void requires"
+           "fun take(b:bool) requires {b} {} fun f(b:bool){if b {take(b);}}";
+         fails "loop rechecks calls" [ "Precondition of test" ]
+           "fun test(n:i32)=>bool requires {n>0} {return n>1;} fun f(){let \
+            x=1; while test(x){x=0;}}";
          passes "precondition relates inputs"
            (natural
           ^ "fun sub(a:Natural,b:Natural)=>Natural requires {a>=b} {return \

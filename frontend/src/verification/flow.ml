@@ -15,6 +15,7 @@ type state = {
   entry : Contract.bindings;
   signatures : (T.id, T.signature) Hashtbl.t;
   env : slot Env.t;
+  results : value Env.t;
   serial : int ref;
   path : path Lazy.t;
 }
@@ -97,7 +98,14 @@ let translate state deps (site : T.scoped_expression) =
         deps := union !deps result.facts;
         result.scalar
   in
-  Symbolic.translate ~call (lookup state deps site)
+  let invocation id =
+    match Env.find_opt id state.results with
+    | None -> Symbolic.unsupported ()
+    | Some result ->
+        deps := union !deps result.facts;
+        result.scalar
+  in
+  Symbolic.translate ~invocation ~call (lookup state deps site)
 
 let assumptions state deps =
   let path = Lazy.force state.path in
@@ -244,6 +252,49 @@ let rec check state context target (site : T.scoped_expression) =
       | Symbolic.Unsupported _ -> ()
       | Unproved _ when unreachable state -> ())
 
+let check_clauses state bindings site facts label clauses =
+  let loc = site.T.source.loc in
+  let display = display state site in
+  List.iter
+    (fun clause ->
+      let elt = require (Contract.translate state.pure bindings clause) in
+      require (Contract.prove ~display ~loc ~label facts { clause with elt }))
+    clauses
+
+let invoke state (call : T.invocation) =
+  let spec = Hashtbl.find state.signatures call.callee in
+  let deps = ref Facts.empty in
+  let argument (name, target) source =
+    let site = { call.site with source } in
+    let loc = source.loc in
+    let context = Printf.sprintf "Argument '%s' of %s" name call.callee in
+    let (Symbolic.Value (_, expr, _) as value) =
+      try translate state deps site source.elt
+      with Symbolic.Unsupported _ ->
+        require
+          (R.failure loc (context ^ " requires a supported scalar expression."))
+    in
+    let facts = assumptions state !deps in
+    let display = display state site in
+    require (R.check_divisors ~display facts loc expr);
+    Option.iter
+      (fun target ->
+        require
+          (R.check_expression ~pure:state.pure ~display ~context target loc
+             facts (Symbolic.integer value)))
+      target;
+    (name, value)
+  in
+  let bindings = List.map2 argument spec.inputs call.arguments in
+  check_clauses state bindings call.site (assumptions state !deps)
+    ("Precondition of " ^ call.callee)
+    spec.contract.requires;
+  match call.result with
+  | RetVoid -> state
+  | RetVal ty ->
+      let result = input state (fresh state call.callee) ty spec.output in
+      { state with results = Env.add call.call_id result state.results }
+
 let store state (local : T.local) op site =
   let name = fresh state local.name in
   let stored =
@@ -340,7 +391,17 @@ let join ?(complete = false) incoming left right =
           in
           { original with stored }
       in
-      Some { incoming with env = Env.mapi merge incoming.env; path }
+      (* Calls in distinct conditional arms have distinct identities.
+         A loop test can replace a result from the previous iteration. *)
+      let results =
+        Env.union
+          (fun id a b ->
+            match Env.find_opt id incoming.results with
+            | Some old when old == a -> Some b
+            | _ -> Some a)
+          yes.results no.results
+      in
+      Some { incoming with env = Env.mapi merge incoming.env; path; results }
 
 let bind_input state (local : T.local) =
   if T.symbolic_scalar (fst local.binding) then forget state local else state
@@ -350,6 +411,9 @@ let rec block breaks state = function
   | step :: rest -> (
       let next =
         match step with
+        | T.Invoke call -> (
+            try Some (invoke state call)
+            with Unproved _ when unreachable state -> Some state)
         | T.Check (context, target, site) ->
             check state context target site;
             Some state
@@ -378,8 +442,8 @@ let rec block breaks state = function
 and loop state checks kind body =
   let test state guard =
     (* Check calls before assuming the test, including at a later iteration. *)
-    ignore (block (ref []) state checks);
-    split state guard
+    let checked = Option.get (block (ref []) state checks) in
+    split checked guard
   in
   let guard =
     match kind with T.While_guard test -> Some test | Iterate _ -> None
@@ -410,6 +474,7 @@ let start pure (body : T.verification_body) =
         entry = [];
         signatures = body.signatures;
         env = Env.empty;
+        results = Env.empty;
         serial = ref 0;
         path = lazy { active = Bool true; evidence = Facts.empty };
       }
