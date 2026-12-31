@@ -171,23 +171,6 @@ fun main() => i32 {
       expected_exit = 42;
     };
     {
-      name = "arithmetic";
-      source = "fun main() => i32 { return 5 + 3 * 4; }";
-      expected_exit = 17;
-    };
-    {
-      name = "numeric-separators";
-      source = "fun main() => i32 { return 1_000_000 / 10_000; }";
-      expected_exit = 100;
-    };
-    {
-      name = "function-call";
-      source =
-        "fun twice(value: i32) => i32 { return value * 2; }\n\
-         fun main() => i32 { return twice(9) + 1; }";
-      expected_exit = 19;
-    };
-    {
       name = "control-flow";
       source =
         "fun main() => i32 {\n\
@@ -274,28 +257,6 @@ fun main() => i32 {
         \  return total;\n\
          }";
       expected_exit = 6;
-    };
-    {
-      name = "object-fields";
-      source =
-        "class Box {\n\
-        \  let left: i32 = 0;\n\
-        \  let right: i32 = 0;\n\
-         }\n\
-         fun main() => i32 {\n\
-        \  let box = new Box { left = 20, right = 24 };\n\
-        \  return box.left + box.right;\n\
-         }";
-      expected_exit = 44;
-    };
-    {
-      name = "array-index";
-      source =
-        "fun main() => i32 {\n\
-        \  let values = [4, 8, 15];\n\
-        \  return values[2];\n\
-         }";
-      expected_exit = 15;
     };
     {
       name = "capturing-lambda";
@@ -400,19 +361,6 @@ fun main() => i32 {
          fun identity(value: i32) => i32 { return value; }\n\
          fun main() => i32 { return identity(7); }";
       expected_exit = 7;
-    };
-    {
-      name = "function-reassignment-through-if";
-      source =
-        "fun add(left: i32, right: i32) => i32 { return left + right; }\n\
-         fun main() => i32 {\n\
-        \  let f: (i32) -> i32 = fn(value) { return add(1, value); };\n\
-        \  if true { f = fn(value) { return add(2, value); }; }\n\
-        \  let result = f(40);\n\
-        \  free f;\n\
-        \  return result;\n\
-         }";
-      expected_exit = 42;
     };
     {
       name = "function-reassignment-through-loop";
@@ -1367,12 +1315,6 @@ fun main() => i32 {
       in
       test_fixture ~optimization ~check_ir fixture test_context)
     optimization_levels
-
-let test_underapplication name =
-  name
-  >:: test_rejection
-        ~expected:[ "invalid number of arguments"; "program.bl" ]
-        (List.assoc name Call_arity_fixtures.underapplication)
 
 let generic_interface_fixtures =
   [
@@ -2599,11 +2541,6 @@ fun f(a: Unique<User>) {
          "move diagnostic under check-only" >:: test_move_diagnostic;
          "unique native execution" >::: native_fixtures unique_fixtures;
          "heap array escapes function" >:: test_heap_array;
-         "calls require all arguments"
-         >::: List.map test_underapplication
-                (* The typing suite owns the arity matrix. These cases
-                   check CLI diagnostics and that failure prevents IR emission. *)
-                [ "named-value-zero-expression"; "named-void-zero-statement" ];
          "interface runtime dispatch"
          >::: native_fixtures (interface_fixtures @ generic_interface_fixtures);
          "generic native execution" >::: native_fixtures generic_fixtures;

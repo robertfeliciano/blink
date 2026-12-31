@@ -70,6 +70,22 @@ type aop =
   | BOrEq
 [@@deriving show]
 
+let compound_operator : aop -> binop option = function
+  | PluEq -> Some Add
+  | MinEq -> Some Sub
+  | TimEq -> Some Mul
+  | DivEq -> Some Div
+  | AtEq -> Some At
+  | PowEq -> Some Pow
+  | ModEq -> Some Mod
+  | ShlEq -> Some Shl
+  | LShrEq -> Some Lshr
+  | AShrEq -> Some Ashr
+  | BXorEq -> Some BXor
+  | BAndEq -> Some BAnd
+  | BOrEq -> Some BOr
+  | Eq -> None
+
 type exp =
   | Bool of bool
   | Int of Z.t * int_ty
@@ -81,7 +97,7 @@ type exp =
   | Move of exp * Util.Range.t
   | Borrow of Ast.borrow_kind * exp * Util.Range.t
   | Gpu_builtin of Util.Gpu.builtin
-  | Call of exp * exp list * ty list * ty
+  | Call of exp * exp list * ty list * ty * int option
   | Bop of binop * exp * exp * ty
   | Uop of unop * exp * ty
   | Index of exp * exp * ty * ty
@@ -161,6 +177,70 @@ and launch_axis =
 
 type annotation = id * exp list option
 
+(* Each named clause keeps its declaration site. A reference includes all
+   inherited clauses so a surrounding operator applies to the whole type. *)
+type refinement = { alias : id; predicate : formula Ast.node }
+
+and formula =
+  | Predicate of id * exp
+  | Reference of refinement list
+  | Negate of formula Ast.node
+  | Combine of Ast.composition_op * formula Ast.node * formula Ast.node
+
+type refined_type = { name : id; base : int_ty; predicates : refinement list }
+
+type signature = {
+  contract : exp Ast.contract;
+  inputs : (id * refined_type option) list;
+  output : refined_type option;
+}
+
+let symbolic_scalar = function TInt _ | TBool -> true | _ -> false
+
+(* Binding identities survive writes and distinguish shadowed locals. *)
+type local = {
+  uid : int;
+  name : id;
+  binding : ty * bool;
+  refined : refined_type option;
+}
+
+type scoped_expression = { source : exp Ast.node; scope : (id * local) list }
+
+(* Only verification needs source scopes and annotations. Keep these steps
+   separate from the typed statements consumed by ownership and lowering. *)
+type loop_condition = While_guard of scoped_expression | Iterate of local
+
+(* An invocation and its expression share an identity. Arguments are
+   evaluated once even when both pre- and postconditions refer to them. *)
+type invocation = {
+  call_id : int;
+  callee : id;
+  site : scoped_expression;
+  arguments : exp Ast.node list;
+  result : ret_ty;
+}
+
+type verification_step =
+  | Assert of scoped_expression
+  | Invoke of invocation
+  | Post of id * signature * scoped_expression option Ast.node
+  | Check of string * refined_type * scoped_expression
+  | Bind of local * scoped_expression
+  | Write of local * aop * scoped_expression
+  | Branch of scoped_expression * verification_block * verification_block
+  | Loop of verification_block * loop_condition * verification_block
+  | Exit of [ `Return | `Break | `Continue ]
+
+and verification_block = verification_step list
+
+type verification_body = {
+  current_function : (id * signature) option;
+  signatures : (id, signature) Hashtbl.t;
+  parameters : local list;
+  steps : verification_block;
+}
+
 (* Preserve specialization diagnostics for checks on the concrete body. *)
 type origin = { loc : Util.Range.t; name : string }
 
@@ -173,6 +253,7 @@ type fdecl = {
   args : (ty * id) list;
   body : block;
   inline : bool;
+  pure : bool;
 }
 
 type field = { fieldName : id; ftyp : ty; init : exp }

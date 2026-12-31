@@ -1,0 +1,10 @@
+type Small = { v: i32 | v >= 0 and v <= 100 };
+type Positive = { n: i32 | n > 0 };
+
+fun main() => i32 {
+    const a: Small = 10;
+    const b: Small = 20;
+    const c = b - a * 2;
+    const d: Positive = c * 2;
+    return d;
+}

@@ -119,10 +119,7 @@ let validate_c_signature node annotations typed_args typed_ret =
 
 let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
     Typed_ast.fdecl =
-  let {
-    elt = { annotations; frtyp; fname; args; body; inline; type_params = _ };
-    loc = _;
-  } =
+  let { elt = { annotations; frtyp; fname; args; body; inline; _ }; loc = _ } =
     fn
   in
   let args', frtyp' = validate_and_convert_signature fn tc args frtyp in
@@ -141,14 +138,21 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
   if Gpu.is_device_code execution_space then (
     List.iter (fun (ty, _) -> check_gpu_value tc fn ty) args';
     match frtyp' with RetVoid -> () | RetVal ty -> check_gpu_scalar fn ty);
+  let spec =
+    if enclosing_class = None then Tctxt.signature tc fname else None
+  in
+  let current_function = Option.map (fun s -> (fname, s)) spec in
   let body_context =
     List.fold_left
-      (fun acc (ty, id) -> bind_parameter fn acc id ty)
-      { tc with execution_space }
+      (fun acc (ty, id) ->
+        let refined = Option.bind spec (fun s -> List.assoc id s.inputs) in
+        bind_parameter ?refined fn acc id ty)
+      { tc with execution_space; current_function }
       args'
   in
   let _tc_final, typed_body, does_ret =
-    type_block body_context frtyp' body false enclosing_class
+    type_body ~location:fn.loc body_context (List.map snd args') frtyp' body
+      enclosing_class
   in
   let annotations' =
     List.filter
@@ -167,12 +171,11 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
     args = args';
     body = typed_body;
     inline;
+    pure = fn.elt.pure;
   }
 
 let type_proto (tc : Tctxt.t) (pn : proto node) : Typed_ast.proto =
-  let { elt = { annotations; frtyp; fname; args; type_params = _ }; loc = _ } =
-    pn
-  in
+  let { elt = { annotations; frtyp; fname; args; _ }; loc = _ } = pn in
   let typed_args, frtyp' = validate_and_convert_signature pn tc args frtyp in
   validate_c_signature pn annotations typed_args frtyp';
   let args' = List.map fst typed_args in
@@ -376,6 +379,15 @@ let create_fn_ctxt (tc : Tctxt.t) (fns : fdecl node list) : Tctxt.t =
               | None -> tc
             in
             let new_tc = Tctxt.add_global tc fn.elt.fname (func_type, false) in
+            let new_tc =
+              if fn.elt.pure then
+                {
+                  new_tc with
+                  pure_globals =
+                    (fn.elt.fname, (func_type, false)) :: tc.pure_globals;
+                }
+              else new_tc
+            in
             let new_tc' = reconcile_proto new_tc fn func_type in
             aux new_tc' t)
     | [] -> tc
@@ -930,8 +942,9 @@ let type_generic_instances tc =
   aux []
 
 let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
-    ~cuda_enabled ?(optimization_level = Util.Optimization_level.default)
-    (prog : Ast.program) : Typed_ast.program =
+    ~refinements ~cuda_enabled
+    ?(optimization_level = Util.Optimization_level.default) (prog : Ast.program)
+    : Typed_ast.program =
   (* create global var ctxt *)
   (match Ast.program_imports prog with
   | import :: _ -> type_error import "Imports must be resolved before typing."
@@ -940,7 +953,14 @@ let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
   let fns = List.map Ast.bind_fdecl_params fns in
   let pns = List.map Ast.bind_proto_params pns in
   let class_names =
-    create_class_name_ctxt { Tctxt.empty with gpu_functions; cuda_enabled } cns
+    create_class_name_ctxt
+      {
+        Tctxt.empty with
+        gpu_functions;
+        cuda_enabled;
+        refinements = Some refinements;
+      }
+      cns
   in
   let interfaces = Ast.interface_declarations prog in
   let interface_ctxt = create_interface_ctxt class_names interfaces in
@@ -994,9 +1014,12 @@ let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
   List.iter
     (fun item ->
       match item.elt.declaration with
-      | TypeAlias alias ->
-          typecheck_ty ~allow_unique:true ~allow_owned_elements:true
-            alias.elt.target fc alias.elt.target.elt
+      | TypeAlias alias -> (
+          match alias.elt.target.elt with
+          | AliasType ty ->
+              typecheck_ty ~allow_unique:true ~allow_owned_elements:true
+                alias.elt.target fc ty
+          | AliasNot _ | AliasBinary _ -> assert false)
       | _ -> ())
     declarations;
   validate_impl_fields fc cns;
@@ -1036,7 +1059,8 @@ let type_program ?(cuda_enabled = false)
     ?(optimization_level = Util.Optimization_level.default) prog =
   let cuda_enabled = cuda_enabled || Ast.cuda_enabled prog in
   let gpu_functions = validate_gpu_annotations prog in
-  let prog = Type_aliases.expand prog in
+  let prog, aliases, signatures = Type_aliases.expand prog in
+  Purity.validate prog aliases;
   let functions, classes, prototypes, _ = Ast.partition_declarations prog in
   let nominals =
     Nominal_generics.create classes (Ast.interface_declarations prog)
@@ -1053,9 +1077,15 @@ let type_program ?(cuda_enabled = false)
   in
   let rec specialize () =
     let concrete = Nominal_generics.prepare nominals prog in
+    (* A new nominal instance restarts typing. Only keep obligations from
+       the successful pass, including those in concrete generic bodies. *)
+    let refinements = { aliases; signatures; next_uid = 0; bodies = [] } in
     try
-      type_concrete_program nominals ~gpu_functions ~cuda_enabled
-        ~optimization_level concrete
+      let typed =
+        type_concrete_program nominals ~gpu_functions ~cuda_enabled ~refinements
+          ~optimization_level concrete
+      in
+      (typed, List.rev refinements.bodies)
     with Nominal_generics.New_instances -> specialize ()
   in
   try
@@ -1073,7 +1103,9 @@ let type_program ?(cuda_enabled = false)
 
 let type_prog ?cuda_enabled
     ?(optimization_level = Util.Optimization_level.default) (prog : Ast.program)
-    : (Typed_ast.program, Core.Error.t) result =
+    :
+    (Typed_ast.program * Typed_ast.verification_body list, Core.Error.t) result
+    =
   try Ok (type_program ?cuda_enabled ~optimization_level prog) with
   | Nominal_generics.Error (loc, msg)
   | Generics.GenericError (loc, msg)

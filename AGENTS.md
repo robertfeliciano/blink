@@ -28,6 +28,7 @@ The primary implementation languages and tools are:
 - CMake for the backend build.
 - LLVM 16 for IR construction, optimization, and native lowering.
 - OUnit2 for tests.
+- Z3 OCaml bindings for the verification library.
 - Docker Compose for a reproducible development toolchain.
 
 ## Compiler pipeline
@@ -40,13 +41,14 @@ The end-to-end flow is:
 3. `frontend/src/parsing/` turns each source file into `Ast.program`;
    `frontend/src/modules/` loads dependencies and resolves export-aware names.
 4. `frontend/src/typing/` validates and annotates the source AST.
-5. `frontend/src/ownership/` checks transfers and plans automatic cleanup.
-6. `frontend/src/desugaring/` lowers high-level constructs.
-7. `Desugared_ast.convert_caml_ast` calls the C++ OCaml FFI entry point.
-8. `backend/src/bridge/` converts OCaml runtime values into C++ values.
-9. `backend/src/codegen/` creates and optionally optimizes an LLVM module.
-10. `backend/main.cpp` writes the module to `new_output.ll`.
-11. `compile` uses `llc` and `clang` to create a native executable.
+5. `frontend/src/verification/` checks host integer refinements and writes.
+6. `frontend/src/ownership/` checks transfers and plans automatic cleanup.
+7. `frontend/src/desugaring/` lowers high-level constructs.
+8. `Desugared_ast.convert_caml_ast` calls the C++ OCaml FFI entry point.
+9. `backend/src/bridge/` converts OCaml runtime values into C++ values.
+10. `backend/src/codegen/` creates and optionally optimizes an LLVM module.
+11. `backend/main.cpp` writes the module to `new_output.ll`.
+12. `compile` uses `llc` and `clang` to create a native executable.
 
 The frontend supports `-O0`, `-O1`, `-O2`, and `-O3`.
 The selected level is stored in the desugared program and consumed in C++.
@@ -126,6 +128,16 @@ Single-quoted character literals are byte values. The `char` type spelling
 aliases `u8`, so characters use ordinary integer promotion. The desugared
 `Char of char` constructor is appended to the expression variants and crosses
 the bridge as an immediate byte code, lowered through the existing `u8` path.
+
+Named refinements such as `type Natural = { v: i32 | v >= 0 };` store the
+base in the alias target and the located binder and predicate in the optional
+`refinement` field. The parser checks binder use. Alias expansion checks
+integer bases and Boolean predicates, preserving each inherited predicate's
+binder and source location. Alias targets use `AliasType`, `AliasNot` and
+`AliasBinary`. Resolve names in all operands with `map_alias_target`.
+Compositions require named refinements with identical integer bases.
+Each reference in a typed formula groups the operand's inherited clauses
+before applying `not`, `xor`, `and` or `or`. See `FORMAL_VERIFICATION.md`.
 
 When adding syntax, update the lexer, parser, AST, and parser tests together.
 Preserve source ranges on newly constructed parser nodes.
@@ -272,6 +284,60 @@ globals support tuples whose elements have supported global types. Tuple
 equality, tuple types in C ABI signatures, destructuring assignment, and
 patterns in loop headers are unsupported. Function type argument lists retain their
 meaning: `((i32, i32)) -> i32` takes one tuple argument.
+
+### Verification
+
+`frontend/src/verification/` defines the `blink.verification` library.
+`logic.ml` defines solver-independent expressions indexed by integer or
+Boolean sort. Equality requires matching sorts and obligations have Boolean
+goals. `Symbolic.value` packages an expression with its sort and optional
+known constant for storage in a common environment.
+`Z3_solver.prove` checks one obligation in a fresh context and returns a proof
+status or counterexample. `Typing.Type.type_prog` returns the typed program
+and structured verification steps for each relevant concrete body. Typing
+allocates stable local identities and retains source scopes and locations.
+It isolates nested lambdas and discards steps from specialization retries.
+Alias expansion registers refined signatures for named, non-generic host
+functions by resolved name. Typing records checks for direct call arguments
+and returned expressions, including calls whose results are unused. Keep
+conditional calls in their selected arms and loop tests at the loop head.
+Functions with refined signatures or contracts require direct calls.
+
+Source `fdecl` and `proto` share a contract payload of located expressions.
+`typing/type_aliases.ml` checks predicates in the pure function context and
+stores typed contracts with refined signatures. `verification/contract.ml`
+substitutes scalar bindings and reports failed conditions. `Flow` freezes
+entry parameter values for postconditions. Each contracted `Invoke` step and
+its typed call expression share a compilation-local identity. Prove requirements
+using the actual arguments before assuming path-guarded guarantees for the
+fresh result. Check explicit returns and void fallthrough. An assertion
+produces only a verification step and is proved before becoming a fact.
+
+`Verification.Flow.check_program` runs before ownership in both normal and
+`-check-only` modes. `flow.ml` tracks versioned integers and Booleans,
+branch facts and loop exits. A saved comparison refers to the versions
+read when the comparison ran. Evaluate plain definitions on demand in the
+state where they were written. Prove every refined initializer and write before assuming
+its equation and inherited predicates. Branches share one decision across all
+merged values. Loops forget exact values of changed locals at an arbitrary
+iteration and preserve checked refinements. Keep break exits separate from
+failed loop tests. Assume parameter refinements on entry and verify their
+writes. Model each ordinary call result as a fresh value with its declared bounds
+and predicates. Keep ordinary callee bodies out of caller proofs.
+
+`pure fun` shares the regular function declaration and lowering path.
+`typing/purity.ml` registers scalar headers for refinement predicates, checks
+the body before constant folding, and rejects cycles in direct pure calls.
+`verification/pure.ml` indexes typed pure definitions by resolved name and
+expands direct calls in a fresh lexical scope. Keep shadowed callbacks opaque.
+`Logic.definedness` guards divisor checks by the selected conditional arm
+and preserves checks for evaluated arguments and local initializers.
+
+`symbolic.ml` translates typed arithmetic and predicates. `refinement.ml`
+constructs obligations, checks divisors, and reports failures. Verification
+and desugaring share `Typed_ast.compound_operator` for assignments including
+`%=`. Proofs assume arithmetic stays in range. Only ordinary base types reach
+ownership and lowering. See `FORMAL_VERIFICATION.md`.
 
 ### Ownership
 
@@ -441,6 +507,10 @@ The native module targets the build host and uses position-independent code.
 - `frontend/test/test_gpu.ml` covers GPU annotations, built-ins, and typing rules.
 - `frontend/test/test_type_aliases.ml` covers alias syntax, source ranges,
   expansion, generic interactions, diagnostics, and transparent lowering.
+- `frontend/test/test_contracts.ml` covers contract typing, calls, returns and assertions.
+- `frontend/test/test_purity.ml` covers pure signatures, restrictions and call cycles.
+- `frontend/test/test_verification.ml` checks Blink's proof obligations, symbolic
+  arithmetic, refinement subtyping, control flow, writes, and counterexamples.
 - `frontend/test/test_tuples.ml` covers tuple parsing, typing, destructuring,
   source ranges, diagnostics, inference, and lowering.
 - `frontend/test/test_desugaring.ml` contains lowering unit tests.

@@ -42,6 +42,80 @@ echo $?
 
 The character example prints `BLINK!` followed by a newline.
 
+[Refined arithmetic](verification/arithmetic.bl) verifies an intermediate
+sum and returns `42` when compiled. The [failing example](verification/invalid_arithmetic.bl)
+requires a strictly positive result. With `a = 10` and `b = 20`, the expression
+`b - a * 2` equals zero, so verification fails with exit code `1`.
+
+```sh
+./blink -check-only examples/verification/arithmetic.bl
+./blink -check-only examples/verification/invalid_arithmetic.bl
+```
+
+The [refinement example](verification/subtyping.bl) copies a `Natural` into
+a `Positive`. Blink remembers that the value is `42`. The
+[failing copy](verification/invalid_subtype.bl) uses `0`, which fails the
+`Positive` predicate and produces exit code `1`.
+
+```sh
+./blink -check-only examples/verification/subtyping.bl
+./blink -check-only examples/verification/invalid_subtype.bl
+```
+
+[Mutable refinements](verification/mutable.bl) checks an early return, saves
+the initial count, and decrements a `Natural` in a loop. It returns `42`.
+The [invalid write](verification/invalid_write.bl) decrements twice under
+one guard. The second write fails with `count = 0` and exit code `1`.
+
+```sh
+./blink -check-only examples/verification/mutable.bl
+./blink -check-only examples/verification/invalid_write.bl
+```
+
+[Refined function signatures](verification/functions.bl) uses a branch to
+prove that a call to `decrement` is safe. The program returns `42`.
+The [invalid argument](verification/invalid_argument.bl) passes zero to a
+`Positive` parameter. The [invalid return](verification/invalid_return.bl)
+fails for `n = 0`, even though the only call passes `43`. Both failures exit
+with status `1`.
+
+```sh
+./blink -check-only examples/verification/functions.bl
+./blink -check-only examples/verification/invalid_argument.bl
+./blink -check-only examples/verification/invalid_return.bl
+```
+
+[Contracts and assertions](verification/contracts.bl) proves that the
+distance between `8` and `50` is `42`. The three invalid programs fail
+at a call, a return and a local assertion, respectively.
+
+```sh
+./blink -check-only examples/verification/contracts.bl
+./blink -check-only examples/verification/invalid_requires.bl
+./blink -check-only examples/verification/invalid_ensures.bl
+./blink -check-only examples/verification/invalid_assert.bl
+```
+
+[Pure functions](verification/pure.bl) uses `isDigit` in a refinement
+and verifies that the digits `'4'` and `'2'` produce `42`.
+The [failing example](verification/invalid_pure.bl) assigns `'a'` to a `Digit`.
+
+```sh
+./blink -check-only examples/verification/pure.bl
+./blink -check-only examples/verification/invalid_pure.bl
+```
+
+[Logical composition](verification/composition.bl) combines named refinements
+and passes a `SmallPositiveEven` to `halve`. The program returns `42`.
+The [failing example](verification/invalid_composition.bl) rejects `42`
+because it satisfies both `Positive` and `Even`, while `xor` requires exactly
+one to hold.
+
+```sh
+./blink -check-only examples/verification/composition.bl
+./blink -check-only examples/verification/invalid_composition.bl
+```
+
 The module example also needs the standard library root:
 
 ```sh

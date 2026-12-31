@@ -1,0 +1,8 @@
+type Positive = { p: i32 | p > 0 };
+type Even = { e: i32 | e % 2 == 0 };
+type PositiveXorEven = Positive xor Even;
+
+fun main() => i32 {
+    const both: PositiveXorEven = 42;
+    return both;
+}

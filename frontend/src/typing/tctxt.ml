@@ -16,13 +16,26 @@ type class_ctxt =
 
 type interface_info = { fields : ifield list; methods : method_header list }
 
+type refinements = {
+  signatures : (id, signature) Hashtbl.t;
+  aliases : (id, Ast.ty * refinement list) Hashtbl.t;
+  mutable next_uid : int;
+  mutable bodies : verification_body list;
+}
+
 type t = {
+  pure_globals : ctxt;
+  in_predicate : bool;
+  refinements : refinements option;
+  verification : verification_block;
+  calls : verification_block ref option;
+  current_function : (id * signature) option;
   generics : Generics.t option;
   cuda_enabled : bool;
   execution_space : Util.Gpu.execution_space;
   gpu_functions : (id * Util.Gpu.execution_space) list;
   kernel_transfers : (id * Util.Gpu.buffer_transfer option list) list;
-  locals : ctxt;
+  locals : (id * local) list;
   globals : ctxt;
   shared_globals : id list;
   classes : class_ctxt;
@@ -33,6 +46,12 @@ type t = {
 
 let empty =
   {
+    pure_globals = [];
+    in_predicate = false;
+    refinements = None;
+    verification = [];
+    calls = None;
+    current_function = None;
     generics = None;
     cuda_enabled = false;
     execution_space = Util.Gpu.Host;
@@ -64,13 +83,38 @@ let show_classes tc =
          tc.classes)
 
 let show_tctxt tc =
-  Printf.sprintf "Types:\n%s\n%s" (show_tys tc.locals) (show_classes tc)
+  let locals = List.map (fun (id, local) -> (id, local.binding)) tc.locals in
+  Printf.sprintf "Types:\n%s\n%s" (show_tys locals) (show_classes tc)
 
 (* locals ------------------------------------------------------------------- *)
-let add_local (c : t) (id : id) (bnd : ty * bool) : t =
-  { c with locals = (id, bnd) :: c.locals }
+let fresh_uid (c : t) =
+  match c.refinements with
+  | None -> 0
+  | Some state ->
+      state.next_uid <- state.next_uid + 1;
+      state.next_uid
 
-let lookup_local_option id c : (ty * bool) option = List.assoc_opt id c.locals
+let add_local ?refined (c : t) id binding =
+  let uid = fresh_uid c in
+  let local = { uid; name = id; binding; refined } in
+  { c with locals = (id, local) :: c.locals }
+
+let signature c name =
+  Option.bind c.refinements (fun state ->
+      Hashtbl.find_opt state.signatures name)
+
+(* Expression typing returns a value, not a new context. Collect its call
+   obligations separately so even unused results are checked at evaluation. *)
+let collect_calls c f =
+  let calls = ref [] in
+  let result = f { c with calls = Some calls } in
+  (result, List.rev !calls)
+
+let record c step = { c with verification = step :: c.verification }
+let scoped c source = { source; scope = c.locals }
+
+let lookup_local_option id c =
+  Option.map (fun local -> local.binding) (List.assoc_opt id c.locals)
 
 (* globals ------------------------------------------------------------------ *)
 let add_global (c : t) (id : id) (bnd : ty * bool) : t =

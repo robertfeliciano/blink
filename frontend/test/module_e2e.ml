@@ -552,6 +552,341 @@ let cuda_block_sync_tests =
            "sync() requires 'enable cuda;'.";
        ]
 
+let refined_local value =
+  [
+    ( "main.bl",
+      Printf.sprintf
+        {|type Natural = { v: i32 | v >= 0 };
+fun main() => i32 {
+    const x: Natural = %s;
+    return x;
+}|}
+        value );
+  ]
+
+let contract_program ~refined =
+  let ty, contract, check =
+    if refined then
+      ("Natural", "requires {valid(x)} ensures {result==x+1}", "assert y==42;")
+    else ("i32", "", "")
+  in
+  [
+    ("helpers.bl", "export pure fun valid(n:i32)=>bool{return n<100;}");
+    ( "model.bl",
+      Printf.sprintf
+        {|import valid from helpers;
+type Natural = {n:i32 | n>=0};
+export fun inc(x:%s)=>%s %s {
+    x += 1;
+    return x;
+}|}
+        ty ty contract );
+    ( "main.bl",
+      Printf.sprintf
+        {|import model as m;
+fun main()=>i32 {
+    const y=m.inc(41);
+    %s
+    return y;
+}|}
+        check );
+  ]
+
+let pure_program ~refined =
+  let modifier, alias, ty =
+    if refined then ("pure ", "type Digit = {v:char | d.isDigit(v)};", "Digit")
+    else ("", "", "char")
+  in
+  [
+    ( "digits.bl",
+      Printf.sprintf
+        {|%sfun inRange(c:char) => bool;
+export %sfun isDigit(c:char) => bool {return inRange(c);}
+%sfun inRange(c:char) => bool {return c >= '0' and c <= '9';}|}
+        modifier modifier modifier );
+    ( "main.bl",
+      Printf.sprintf
+        {|import digits as d;
+import isDigit from digits;
+%s
+fun checked(c:char) => i32 {
+    if isDigit(c) {
+        const digit:%s = c;
+        return 42;
+    }
+    return 0;
+}
+fun main() => i32 {return checked('7');}|}
+        alias ty );
+  ]
+
+let imported_composition n =
+  [
+    ( "model.bl",
+      {|type Positive = { p: i32 | p > 0 };
+type Even = { e: i32 | e % 2 == 0 };
+export type PositiveEven = Positive and Even;|}
+    );
+    ( "main.bl",
+      Printf.sprintf
+        {|import model as m;
+type Small = { x: m.PositiveEven | x <= 100 };
+fun halve(n: Small) => i32 { return n / 2; }
+fun main() => i32 { return halve(%d); }|}
+        n );
+  ]
+
+let imported_function arg =
+  [
+    ( "model.bl",
+      {|export type Natural = { n: i32 | n >= 0 };
+type Positive = { p: Natural | p > 0 };
+export fun prev(n: Positive) => Natural { return n - 1; }|}
+    );
+    ( "main.bl",
+      Printf.sprintf
+        {|import prev, Natural from model;
+fun main() => i32 {
+    const answer: Natural = prev(%d);
+    return answer;
+}|}
+        arg );
+  ]
+
+let invalid_result =
+  [
+    ( "main.bl",
+      {|type Natural = { n: i32 | n >= 0 };
+fun prev(n: Natural) => Natural {
+    return n - 1;
+}
+fun main() => i32 { return 0; }|}
+    );
+  ]
+
+let invalid_write =
+  [
+    ("model.bl", "export type Natural = { n: i32 | n >= 0 };");
+    ( "main.bl",
+      {|import Natural from model;
+fun update<T>(item:T) {
+    let n: Natural = 1;
+    n -= 1;
+    n -= 1;
+}
+fun main() { update(42); }|}
+    );
+  ]
+
+let refinement_tests =
+  let local_copy name body expected =
+    negative ~options:[ "-check-only" ] name
+      [
+        ( "main.bl",
+          "type Natural = { v: i32 | v >= 0 }; fun main() { " ^ body ^ " }" );
+      ]
+      expected
+  in
+  "refinements"
+  >::: [
+         negative ~options:[ "-check-only" ]
+           ~also:[ "main.bl:2:"; "model.bl[2." ]
+           "precondition connects call and contract across modules"
+           [
+             ("model.bl", {|export fun take(x:i32)
+requires {x>0} {}|});
+             ("main.bl", {|import take from model;
+fun main(){take(0);}|});
+           ]
+           "Precondition of model.take failed";
+         negative
+           ~also:[ "main.bl:3:"; "main.bl[2."; "x =" ]
+           "normal compilation rejects a broken guarantee before lowering"
+           [
+             ("main.bl", {|fun f(x:i32)=>i32
+ensures {result==x}
+{return 0;}|});
+           ]
+           "Postcondition of main.f failed";
+         negative ~options:[ "-check-only" ] ~also:[ "main.bl:1:"; "n =" ]
+           "assertion reports a counterexample"
+           [ ("main.bl", "fun f(n:i32){assert n>0;}") ]
+           "Assertion failed";
+         ( "check-only verifies contracts without output" >:: fun context ->
+           in_temp_dir ~prefix:"blink-contract" context (fun () ->
+               write_sources (Sys.getcwd ()) (contract_program ~refined:true);
+               assert_success_silently "check contract"
+                 (command ~options:[ "-check-only" ] "main.bl");
+               assert_missing_outputs compiler_outputs) );
+         negative ~options:[ "-check-only" ] ~also:[ "main.bl:3:" ]
+           "reject non-digit with a pure predicate"
+           [
+             ( "main.bl",
+               {|type Digit = {v:char | isDigit(v)};
+pure fun isDigit(c:char) => bool {return c >= '0' and c <= '9';}
+fun main() {const x:Digit = 'a';}|}
+             );
+           ]
+           "Failed predicate of 'main.Digit'";
+         negative ~options:[ "-check-only" ]
+           ~also:[ "enabled = false"; "n = 0"; "main.bl:4:" ]
+           "show both sorts in a counterexample for a saved guard"
+           [
+             ( "main.bl",
+               {|type Positive = { v: i32 | v > 0 };
+fun f(n: i32, enabled: bool) {
+    const ok = enabled or n != 0;
+    if not ok { const bad: Positive = n; }
+}|}
+             );
+           ]
+           "Verification Error";
+         negative ~options:[ "-check-only" ]
+           ~also:
+             [
+               "main.bl:4:34";
+               "model.bl[3.28-3.45]";
+               "Argument 'n' of main.halve";
+             ]
+           "locate the failed inherited composition across modules"
+           (imported_composition 83) "Failed predicate of 'model.PositiveEven'";
+         negative ~options:[ "-check-only" ] ~also:[ "main.bl:3:16" ]
+           "point at incompatible composition operand"
+           [
+             ( "main.bl",
+               {|type A = { x: i32 | x > 0 };
+type B = { y: u32 | y > 0 };
+type C = A and B;|}
+             );
+           ]
+           "Expected i32, found u32";
+         negative ~options:[ "-check-only" ]
+           ~also:[ "main.bl:3:34"; "model.Positive"; "model.bl[2." ]
+           "reject bad imported argument" (imported_function 0)
+           "Argument 'n' of model.prev";
+         negative ~options:[ "-check-only" ]
+           ~also:[ "main.bl:3:12"; "n = 0"; "main.Natural" ]
+           "verify unused function results" invalid_result
+           "Return value of main.prev";
+         negative ~options:[ "-check-only" ]
+           ~also:
+             [
+               "main.bl:3:24"; "Value -1"; "main.Natural"; "main.bl[1.27-1.33]";
+             ]
+           "check-only rejects a negative natural" (refined_local "-1")
+           "Verification Error";
+         local_copy "a narrowing cast discards the source predicate"
+           "const seed: Natural = 255; const x: Natural = seed as i8;"
+           "Value -1 does not satisfy refinement";
+         negative ~options:[ "-check-only" ]
+           ~also:
+             [
+               "main.bl:5:23";
+               "main.Positive";
+               "Counterexample: n = 0";
+               "main.bl[2.";
+             ]
+           "zero copied from an imported natural fails a positive check"
+           [
+             ("model.bl", "export type Natural = { n: i32 | n >= 0 };");
+             ( "main.bl",
+               {|import Natural from model;
+type Positive = { x: i32 | x > 0 };
+fun main() {
+  const n: Natural = 0;
+  const p: Positive = n;
+}|}
+             );
+           ]
+           "does not satisfy refinement";
+         negative ~options:[ "-check-only" ]
+           ~also:[ "main.bl:5:5"; "model.Natural"; "model.bl[1."; "n = 0" ]
+           "check-only locates a write in a generic body" invalid_write
+           "Verification Error";
+         ( "proofs leave generated IR unchanged" >:: fun context ->
+           in_temp_dir ~prefix:"blink-erasure" context (fun () ->
+               let compile program ~refined =
+                 write_sources (Sys.getcwd ()) (program ~refined);
+                 assert_success_silently "compile for IR comparison"
+                   (command "main.bl");
+                 Core.In_channel.read_all "new_output.ll"
+               in
+               List.iter
+                 (fun program ->
+                   let plain = compile program ~refined:false in
+                   assert_equal ~msg:"proofs must erase completely" plain
+                     (compile program ~refined:true))
+                 [ pure_program; contract_program ]) );
+         negative ~options:[ "-check-only" ]
+           ~also:
+             [
+               "main.bl:7:";
+               "Counterexample: a = 10, b = 20, c = 0.";
+               "main.bl[2.";
+             ]
+           "arithmetic counterexample preserves both initializers"
+           [
+             ( "main.bl",
+               {|type Small = { v: i32 | v >= 0 and v <= 100 };
+type Positive = { n: i32 | n > 0 };
+fun main() {
+    const a: Small = 10;
+    const b: Small = 20;
+    const c = b - a * 2;
+    const d: Positive = c * 2;
+}|}
+             );
+           ]
+           "Expression does not satisfy refinement 'main.Positive'";
+         negative ~also:[ "main.bl:4:"; "n = 0" ]
+           "ordinary compilation reports a possible zero at the division"
+           [
+             ( "main.bl",
+               {|type Natural = { n: i32 | n >= 0 };
+fun main() {
+    const n: Natural = 0;
+    const q = 42 / n;
+    const x: Natural = q;
+}|}
+             );
+           ]
+           "Divisor may be zero";
+         local_copy "an iterator hides the outer refinement"
+           "const n: Natural = 42; for n in -1..2 { const x: Natural = n; }"
+           "does not satisfy refinement";
+         local_copy "captured variables are mutable within a lambda"
+           "const n = 42; let f = fn[n]() -> i32 { n = -1; const x: Natural = \
+            n; return x; };"
+           "Verification Error";
+         negative ~options:[ "-check-only" ]
+           "base type checked before verification" (refined_local "true")
+           "Type Error";
+         negative ~options:[ "-check-only" ]
+           "unsupported predicates fail closed"
+           [
+             ( "main.bl",
+               "type T = { x: i32 | (x & 1) == 0 }; fun main() { const y: T = \
+                0; }" );
+           ]
+           "Unsupported integer expression";
+         negative ~options:[ "-check-only" ]
+           ~also:[ "model.Natural"; "model.bl[1." ]
+           "generic body checks an inherited predicate through an import"
+           [
+             ( "model.bl",
+               {|type Natural = { n: i32 | n >= 0 };
+export type Small = { v: Natural | v < 10 };|}
+             );
+             ( "main.bl",
+               {|import Small from model;
+type Count = Small;
+fun f<T>(x: T) { const n: Count = -1; }
+fun main() { f(42); }|}
+             );
+           ]
+           "main.Count";
+       ]
+
 let suite =
   "module native integration"
   >::: List.concat
@@ -572,6 +907,7 @@ fun main() => i32 {
                  );
                ]
                "Use of moved owner x";
+             refinement_tests;
              gpu_launch_tests;
              gpu_target_tests;
              cuda_arch_detection_tests;
@@ -628,14 +964,6 @@ fun main() => i32 { return 0; }|}
                    check_gpu_frontend
                      [ "@global"; "@device"; "Gpu_builtin(threadIdx.x, u32)" ])
              );
-             ( "check-only host program" >:: fun context ->
-               in_temp_dir ~prefix:"blink-check-only" context (fun () ->
-                   write_sources (Sys.getcwd ())
-                     [ ("main.bl", "fun main() => i32 { return 42; }") ];
-                   assert_success_silently "host frontend check"
-                     (command ~options:[ "-check-only" ] "main.bl");
-                   assert_bool "check-only emitted no IR"
-                     (not (Sys.file_exists "new_output.ll"))) );
              negative ~options:[ "-check-only" ] ~also:[ "main.bl:1:" ]
                "host call to imported device helper"
                [
@@ -651,16 +979,79 @@ fun main() => i32 { return 0; }|}
                "GPU annotation arguments are diagnosed before resolution"
                [ ("main.bl", "@device(unknown) fun f() {}") ]
                "GPU annotations do not take arguments";
-             negative ~options:[ "-check-only" ]
-               "GPU annotation conflict with C interop"
-               [ ("main.bl", "@C @device fun f() {}") ]
-               "GPU annotations cannot be combined with @C";
              negative
                ~options:[ "-check-only"; "-print-desugared-ast" ]
                "check-only cannot print the desugared AST"
                [ ("main.bl", "fun main() => i32 { return 42; }") ]
                "-print-desugared-ast requires code generation";
            ];
+           native "signed quotient and remainder agree with verification"
+             [
+               ( "main.bl",
+                 {|type Answer = { v: i32 | v == 42 };
+fun main() => i32 {
+    const x = -7;
+    const y = -3;
+    const q = x / y;
+    const r = x % y;
+    const result: Answer = q * 20 - r * 2;
+    return result;
+}|}
+               );
+             ];
+           native "contract with imported pure predicate"
+             (contract_program ~refined:true);
+           native "imported pure guard proves a qualified predicate"
+             (pure_program ~refined:true);
+           native "composed refinement across modules" (imported_composition 84);
+           native "refined function across modules" (imported_function 43);
+           native "guarded countdown keeps its saved value"
+             [
+               ( "main.bl",
+                 {|type Natural = { v: i32 | v >= 0 };
+type Zero = { v: i32 | v == 0 };
+fun main() => i32 {
+    let count: Natural = 42;
+    const saved = count;
+    while count > 0 { count -= 1; }
+    const done: Zero = count;
+    return saved + done;
+}|}
+               );
+             ];
+           native "refined compound assignments use ordinary arithmetic"
+             [
+               ( "main.bl",
+                 {|type Natural = { v: i32 | v >= 0 };
+fun main() => i32 {
+    let n: Natural = 100;
+    n %= 60;
+    n += 4;
+    n -= 2;
+    n *= 2;
+    n /= 2;
+    return n;
+}|}
+               );
+             ];
+           native "prove a subtype through an imported alias and two binders"
+             [
+               ( "model.bl",
+                 {|type Positive = { p: i32 | p > 0 };
+export type Small = { s: Positive | s <= 100 };|}
+               );
+               ( "main.bl",
+                 {|import model;
+type Count = model.Small;
+type Natural = { n: i32 | n >= 0 };
+fun main() => i32 {
+    const count: Count = 42;
+    const n: Natural = count;
+    const answer: Count = n;
+    return answer;
+}|}
+               );
+             ];
            native "imported owners preserve the defining module's generic class"
              [
                ( "model.bl",

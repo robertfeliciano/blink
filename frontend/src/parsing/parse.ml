@@ -96,6 +96,8 @@ let parse_prog_diagnostic (lexbuf : Lexing.lexbuf) =
           message =
             Fmt.str "Unknown enable target '%s'. Expected 'cuda'." target.elt;
         }
+  | Ast.InvalidRefinement (loc, message) ->
+      Error { loc; message = "Parser Error: " ^ message }
   | Ast.InvalidObjectType loc ->
       Error
         {

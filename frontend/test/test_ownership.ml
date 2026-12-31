@@ -59,7 +59,7 @@ let assert_rejected ?(expected = []) source =
   let message =
     match Typing.Type.type_prog (parse_exn ~filename source) with
     | Error _ as error -> check_error_message ~prefix:"Type Error:" error
-    | Ok typed ->
+    | Ok (typed, _) ->
         check_error_message ~prefix:"Ownership Error:"
           (Ownership.check_program typed)
   in

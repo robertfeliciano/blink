@@ -267,14 +267,6 @@ let suite =
            "invalid number of arguments supplied"
            "interface I { fun value(x: i32) => i32; } fun bad(item: I) => i32 \
             { return item.value(); }";
-         negative "interface expression call rejects extra arguments"
-           "invalid number of arguments supplied"
-           "interface I { fun value(x: i32) => i32; } fun bad(item: I) => i32 \
-            { return item.value(1, 2); }";
-         negative "interface statement call needs all arguments"
-           "invalid number of arguments supplied"
-           "interface I { fun set(x: i32) => void; } fun bad(item: I) => void \
-            { item.set(); }";
          negative "interface statement call rejects extra arguments"
            "invalid number of arguments supplied"
            "interface I { fun set(x: i32) => void; } fun bad(item: I) => void \

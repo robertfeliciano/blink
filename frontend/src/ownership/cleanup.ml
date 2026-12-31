@@ -33,6 +33,7 @@ let helper fname ty body =
     frtyp = RetVoid;
     body = body (Id ("this", ty)) @ [ Ret None ];
     inline = false;
+    pure = false;
   }
 
 let call name ty value =

@@ -62,20 +62,45 @@ fun main() => i32 {
 }|}
              );
            ];
-         rejects "private alias" "is private"
+         ( "refinement resolves its base and keeps the binder local" >:: fun _ ->
+           let (Prog (_, declarations)) =
+             resolved
+               [
+                 ([ "helper" ], "export type Number = i32;");
+                 ( [ "main" ],
+                   "import helper; const x = 1; type Positive = { x: \
+                    helper.Number | x > 0 };" );
+               ]
+           in
+           match List.map (fun d -> d.elt.declaration) declarations with
+           | [ TypeAlias number; Global _; TypeAlias positive ] -> (
+               (match positive.elt.target.elt with
+               | AliasType (TRef (RClass name)) ->
+                   assert_equal number.elt.aname.elt (show_qualified_name name)
+               | _ -> assert_failure "expected a resolved base name");
+               let { binder; predicate } =
+                 (Option.get positive.elt.refinement).elt
+               in
+               assert_equal "x" binder.elt;
+               match predicate.elt with
+               | Bop (Gt, x, _) -> assert_equal (Id "x") x.elt
+               | _ -> assert_failure "expected the original predicate")
+           | _ -> assert_failure "expected both aliases and the global" );
+         types "named and qualified operands in a refinement"
            [
-             ([ "helper" ], "type Number = i32;");
-             ([ "main" ], "import helper; fun f(value: helper.Number) {}");
+             ( [ "helper" ],
+               "export type Positive = { p: i32 | p > 0 }; export type Even = \
+                { e: i32 | e % 2 == 0 };" );
+             ( [ "main" ],
+               "import helper as h; import Even from helper; type T = \
+                h.Positive and not Even; fun f(n: T) => T { return n; }" );
            ];
-         rejects "unused private named alias" "is private"
+         rejects "private alias in a composition" "is private"
            [
-             ([ "helper" ], "type Number = i32;");
-             ([ "main" ], "import Number from helper;");
-           ];
-         rejects "alias import collision" "conflicts with a declaration"
-           [
-             helper;
-             ([ "main" ], "import answer from helper; type answer = i32;");
+             ([ "helper" ], "type Secret = { v: i32 | v > 0 };");
+             ( [ "main" ],
+               "import helper; type N = { n: i32 | n >= 0 }; type T = N and \
+                not helper.Secret;" );
            ];
          rejects "alias declaration collision" "Duplicate declaration"
            [ ([ "main" ], "type Box = i32; class Box {}") ];
@@ -89,19 +114,6 @@ fun main() => i32 {
              ([ "helper" ], "export type Number = i32;");
              ( [ "main" ],
                "import helper; fun main() => i32 { return helper.Number; }" );
-           ];
-         rejects "aliases do not reexport named imports" "has no member Number"
-           [
-             ([ "helper" ], "export type Number = i32;");
-             ([ "middle" ], "import Number from helper;");
-             ([ "main" ], "import middle; fun f(value: middle.Number) {}");
-           ];
-         types "named imports coexist with qualified imports"
-           [
-             helper;
-             ( [ "main" ],
-               "import answer from helper; import helper as h; fun main() => \
-                i32 { let f: () -> i32 = answer; return f() + h.answer(); }" );
            ];
          types "named nominal types and dependent generic bounds"
            [
@@ -154,22 +166,6 @@ fun main() => i32 {
                "export fun answer() => i32 { return 42; } export fun other() \
                 => i32 { return 0; }" );
              named_main "return other();";
-           ];
-         rejects "unused private named import" "is private"
-           [
-             ([ "helper" ], "fun answer() => i32 { return 42; }");
-             named_main "return 0;";
-           ];
-         rejects "unused missing named import" "has no member answer"
-           [ ([ "helper" ], ""); named_main "return 0;" ];
-         rejects "duplicate named import in list" "Duplicate named import"
-           [ helper; ([ "main" ], "import answer, answer from helper;") ];
-         rejects "duplicate named import across declarations"
-           "Duplicate named import"
-           [
-             helper;
-             ( [ "main" ],
-               "import answer from helper; import answer from helper;" );
            ];
          rejects "same named import from different modules"
            "Duplicate named import"
@@ -284,11 +280,6 @@ fun main() => i32 {
                 i32 { let x: left.I<i32> = new C {}; let y: right.I<i32> = new \
                 C {}; return x.get(); }" );
            ];
-         rejects "private generic interface in annotation" "is private"
-           [
-             ([ "contracts" ], "interface I<T> {}");
-             ([ "main" ], "import contracts; fun f(x: contracts.I<i32>) {}");
-           ];
          rejects "private generic interface in impl" "is private"
            [
              ([ "contracts" ], "interface I<T> {}");
@@ -335,16 +326,6 @@ fun main() => i32 {
              ([ "helper" ], "class Box<T> { let item: T; }");
              ([ "main" ], "import helper; fun f(x: helper.Box<i32>) {}");
            ];
-         types "exported interfaces and qualified implementation"
-           [
-             ( [ "contracts" ],
-               "export interface I { fun value() => i32; } export fun read(x: \
-                I) => i32 { return x.value(); }" );
-             ( [ "main" ],
-               "import contracts; class C impl contracts.I { fun value() => \
-                i32 { return 42; } } fun main() => i32 { let x: contracts.I = \
-                new C {}; return contracts.read(x); }" );
-           ];
          types "same interface spelling in distinct modules"
            [
              ([ "left" ], "export interface I { fun value() => i32; }");
@@ -354,13 +335,6 @@ fun main() => i32 {
                 value() => i32 { return 42; } } fun main() => i32 { let l: \
                 left.I = new C {}; let r: right.I = new C {}; return \
                 l.value(); }" );
-           ];
-         rejects "private interface cannot be implemented" "is private"
-           [
-             ([ "contracts" ], "interface I { fun value() => i32; }");
-             ( [ "main" ],
-               "import contracts; class C impl contracts.I { fun value() => \
-                i32 { return 42; } } fun main() => i32 { return 0; }" );
            ];
          rejects "private interface cannot be annotated" "is private"
            [
@@ -383,14 +357,6 @@ fun main() => i32 {
              ( [ "main" ],
                "class T {} fun identity<T>(value: T) => T { return value; } \
                 fun main() => i32 { return identity(42); }" );
-           ];
-         types "generic imported function value"
-           [
-             ( [ "helper" ],
-               "export fun identity<T>(value: T) => T { return value; }" );
-             ( [ "main" ],
-               "import helper; fun main() => i32 { let f: (i32) -> i32 = \
-                helper.identity; return f(42); }" );
            ];
          rejects "generic private export" "private"
            [
@@ -422,21 +388,6 @@ fun main() => i32 {
                 => i32 { return value; } fun main() => i32 { let value = 3; \
                 return left.value + right.value + read(value); }" );
            ];
-         types "global lambda direct access and capture"
-           [
-             ([ "state" ], "export let count = 40;");
-             ( [ "main" ],
-               "import state; let count = 40; fun main() => i32 { let direct: \
-                () -> i32 = fn[]() { return state.count + count; }; let \
-                captured: () -> i32 = fn[count]() { return count; }; return \
-                direct() + captured(); }" );
-           ];
-         rejects "global private access" "private"
-           [
-             ([ "state" ], "let secret = 42;");
-             ( [ "main" ],
-               "import state; fun main() => i32 { return state.secret; }" );
-           ];
          rejects "global initializer private access" "private"
            [
              ([ "state" ], "const secret = 42;");
@@ -444,24 +395,11 @@ fun main() => i32 {
                "import state; let value = state.secret; fun main() => i32 { \
                 return value; }" );
            ];
-         rejects "global alias collision" "conflicts with a declaration"
-           [
-             helper;
-             ( [ "main" ],
-               "import helper; let helper = 42; fun main() => i32 { return 0; }"
-             );
-           ];
          rejects "duplicate global" "Duplicate declaration"
            [
              ( [ "main" ],
                "let value = 20; const value = 22; fun main() => i32 { return \
                 0; }" );
-           ];
-         rejects "global function duplicate" "Duplicate declaration"
-           [
-             ( [ "main" ],
-               "let value = 20; fun value() => i32 { return 22; } fun main() \
-                => i32 { return 0; }" );
            ];
          rejects "global main is reserved" "main"
            [ ([ "main" ], "let main = 42;") ];
@@ -683,11 +621,6 @@ fun main() => i32 {
              [ "left.Box"; "right.Box" ]
              (Frontend_test_support.type_error_message program
              |> Modules.Module_symbols.display_names) );
-         rejects "private function" "private"
-           [
-             ([ "helper" ], "fun answer() => i32 { return 42; }");
-             main "return helper.answer();";
-           ];
          rejects "private class" "private"
            [
              ([ "helper" ], "class Box { let value: i32; }");

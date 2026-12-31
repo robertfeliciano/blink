@@ -1,0 +1,5 @@
+fun check(n: i32)
+    requires { n >= 0 }
+{
+    assert n > 0;
+}

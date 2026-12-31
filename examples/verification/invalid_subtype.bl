@@ -1,0 +1,9 @@
+// This example intentionally fails verification.
+type Positive = { p: i32 | p > 0 };
+type Natural = { n: i32 | n >= 0 };
+
+fun main() => i32 {
+    const n: Natural = 0;
+    const p: Positive = n;
+    return p;
+}

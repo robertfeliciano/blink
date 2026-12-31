@@ -1,0 +1,22 @@
+type Natural = { v: i32 | v >= 0 };
+type Positive = { p: Natural | p > 0 };
+type Negative = { n: i32 | n < 0 };
+type Even = { e: i32 | e % 2 == 0 };
+
+type PositiveEven = Positive and Even;
+type NonZero = Positive or Negative;
+type Odd = not Even;
+type PositiveXorEven = Positive xor Even;
+type SmallPositiveEven = { x: PositiveEven | x <= 100 };
+
+fun halve(n: PositiveEven) => Positive {
+    return n / 2;
+}
+
+fun main() => i32 {
+    const input: SmallPositiveEven = 84;
+    const odd: Odd = -3;
+    const nonzero: NonZero = odd;
+    const either: PositiveXorEven = -2;
+    return halve(input);
+}

@@ -17,6 +17,8 @@
   core
   core_unix
   zarith
+  ;; Z3 5.1.0 needs <format>, unavailable in the Debian 12 toolchain.
+  (z3 (= 4.15.2))
   fmt
   
   ;; ppxs

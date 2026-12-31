@@ -1,0 +1,22 @@
+type Natural = { n: i32 | n >= 0 };
+type Positive = { p: Natural | p > 0 };
+type Zero = { z: i32 | z == 0 };
+
+fun countdown(start: i32) => i32 {
+    if start <= 0 {
+        return 0;
+    }
+
+    let remaining: Natural = start;
+    const saved: Positive = remaining;
+    while remaining > 0 {
+        remaining -= 1;
+    }
+
+    const done: Zero = remaining;
+    return saved + done;
+}
+
+fun main() => i32 {
+    return countdown(42);
+}

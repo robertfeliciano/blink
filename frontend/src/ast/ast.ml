@@ -5,6 +5,7 @@ type 'a node = { elt : 'a; loc : Range.t }
 exception ParserError of Lexing.position * string
 exception InvalidObjectType of Range.t
 exception Unknown_enable_target of string node
+exception InvalidRefinement of Range.t * string
 
 let show_node show_elt { elt; loc } =
   Printf.sprintf "{ elt = %s; loc = %s }" (show_elt elt)
@@ -157,6 +158,7 @@ and stmt =
   | Destructure of pattern node * ty option * exp node * bool
   | Assn of exp node * aop * exp node
   | Decl of vdecl
+  | Assert of exp node
   | Ret of exp node option
   | SCall of exp node * exp node list
   | SLaunch of launch
@@ -216,7 +218,16 @@ let map_type_params ty params =
       { p with bound = Option.map (fun n -> { n with elt = ty n.elt }) p.bound })
     params
 
+type 'a contract = { requires : 'a node list; ensures : 'a node list }
+
+let has_contract c = c.requires <> [] || c.ensures <> []
+
+let map_contract f c =
+  { requires = List.map f c.requires; ensures = List.map f c.ensures }
+
 type fdecl = {
+  contract : exp contract;
+  pure : bool;
   type_params : type_param list;
   annotations : annotation list;
   frtyp : ret_ty;
@@ -238,6 +249,8 @@ type cdecl = {
 }
 
 type proto = {
+  contract : exp contract;
+  pure : bool;
   type_params : type_param list;
   annotations : annotation list;
   frtyp : ret_ty;
@@ -260,7 +273,29 @@ type import_selection =
 
 type import = { path : qualified_name node; selection : import_selection }
 type directive = Import of import | Enable_cuda
-type alias_decl = { aname : id node; target : ty node }
+type refinement = { binder : id node; predicate : exp node }
+type composition_op = TypeAnd | TypeOr | TypeXor
+
+type alias_target =
+  | AliasType of ty
+  | AliasNot of alias_target node
+  | AliasBinary of composition_op * alias_target node * alias_target node
+
+let rec map_alias_target ty target =
+  let map = map_alias_target ty in
+  let elt =
+    match target.elt with
+    | AliasType t -> AliasType (ty t)
+    | AliasNot arg -> AliasNot (map arg)
+    | AliasBinary (op, l, r) -> AliasBinary (op, map l, map r)
+  in
+  { target with elt }
+
+type alias_decl = {
+  aname : id node;
+  target : alias_target node;
+  refinement : refinement node option;
+}
 
 type top_level_decl =
   | Function of fdecl node
@@ -303,7 +338,8 @@ let partition_declarations (Prog (_, declarations)) =
 (* Type parameters are bound before module resolution. Share this traversal
    with specialization so annotations inside lambdas and local declarations
    follow the same substitution as the function signature. *)
-let type_mappers ty =
+let type_mappers ?local_ty ty =
+  let local_ty = Option.value local_ty ~default:ty in
   let ret_ty = function RetVoid -> RetVoid | RetVal t -> RetVal (ty t) in
   let rec exp en =
     let elt =
@@ -346,8 +382,11 @@ let type_mappers ty =
       match sn.elt with
       | Destructure (p, t, e, const) ->
           Destructure (p, Option.map ty t, exp e, const)
+      | Decl (Ordinary _ as declaration) ->
+          Decl (map_variable_decl local_ty exp declaration)
       | Decl declaration -> Decl (map_variable_decl ty exp declaration)
       | Assn (e1, op, e2) -> Assn (exp e1, op, exp e2)
+      | Assert e -> Assert (exp e)
       | Ret e -> Ret (Option.map exp e)
       | SCall (f, es) -> SCall (exp f, List.map exp es)
       | SLaunch launch -> SLaunch (map_launch exp launch)
@@ -368,8 +407,8 @@ let map_exp_types ty = fst (type_mappers ty)
 let map_vdecl_types ty (name, annotation, init, const) =
   (name, Option.map ty annotation, Option.map (map_exp_types ty) init, const)
 
-let map_fdecl_types ty (fn : fdecl node) =
-  let exp, block = type_mappers ty in
+let map_fdecl_types ?local_ty ty (fn : fdecl node) =
+  let exp, block = type_mappers ?local_ty ty in
   let ret_ty = function RetVoid -> RetVoid | RetVal t -> RetVal (ty t) in
   {
     fn with
@@ -380,11 +419,12 @@ let map_fdecl_types ty (fn : fdecl node) =
         args = List.map (fun (t, i) -> (ty t, i)) fn.elt.args;
         frtyp = ret_ty fn.elt.frtyp;
         annotations = List.map (map_annotation_exps exp) fn.elt.annotations;
+        contract = map_contract exp fn.elt.contract;
         body = block fn.elt.body;
       };
   }
 
-let map_cdecl_types ty (cn : cdecl node) =
+let map_cdecl_types ?local_ty ty (cn : cdecl node) =
   {
     cn with
     elt =
@@ -396,7 +436,7 @@ let map_cdecl_types ty (cn : cdecl node) =
           List.map
             (fun field -> { field with elt = map_vdecl_types ty field.elt })
             cn.elt.fields;
-        methods = List.map (map_fdecl_types ty) cn.elt.methods;
+        methods = List.map (map_fdecl_types ?local_ty ty) cn.elt.methods;
         annotations =
           List.map (map_annotation_exps (map_exp_types ty)) cn.elt.annotations;
       };
@@ -464,6 +504,7 @@ let map_proto_types ty (pn : proto node) =
     elt =
       {
         pn.elt with
+        contract = map_contract (map_exp_types ty) pn.elt.contract;
         type_params = map_type_params ty pn.elt.type_params;
         args = List.map (fun (t, i) -> (ty t, i)) pn.elt.args;
         frtyp =
@@ -713,6 +754,8 @@ and show_stmt ?(lvl = 0) = function
       in
       show_vdecl ~lvl (pattern p, t, Some e, const)
   | Decl v -> show_variable_decl ~lvl v
+  | Assert e ->
+      Printf.sprintf "%sAssert(%s)" (indent lvl) (show_node show_exp e)
   | Ret exp_opt ->
       let e_s =
         match exp_opt with Some e -> show_node show_exp e | None -> "None"
@@ -810,22 +853,45 @@ let show_type_params params =
              params)
       ^ ">"
 
+let show_contract c =
+  let clauses name = function
+    | [] -> ""
+    | xs ->
+        "; " ^ name ^ "={"
+        ^ String.concat ", " (List.map (show_node show_exp) xs)
+        ^ "}"
+  in
+  clauses "requires" c.requires ^ clauses "ensures" c.ensures
+
 let show_proto ?(lvl = 0)
-    { elt = { annotations; frtyp; fname; args; type_params }; loc = _ } =
+    {
+      elt = { annotations; frtyp; fname; args; type_params; pure; contract };
+      loc = _;
+    } =
   let args_s =
     String.concat "; "
       (List.map
          (fun (ty, id) -> Printf.sprintf "(%s, %s)" (show_ty ty) id)
          args)
   in
-  Printf.sprintf "%s[%s]proto{name=%s; ret=%s; args=[%s]}" (indent lvl)
+  Printf.sprintf "%s[%s]proto{name=%s; ret=%s; args=[%s]%s}" (indent lvl)
     (show_annotations annotations)
-    (fname ^ show_type_params type_params)
+    ((if pure then "pure " else "") ^ fname ^ show_type_params type_params)
     (show_ret_ty ~lvl:(lvl + 1) frtyp)
-    args_s
+    args_s (show_contract contract)
 
 let show_fdecl ?(lvl = 0)
-    { annotations; frtyp; fname; args; body; inline; type_params } =
+    {
+      annotations;
+      frtyp;
+      fname;
+      args;
+      body;
+      inline;
+      type_params;
+      pure;
+      contract;
+    } =
   let args_s =
     String.concat "; "
       (List.map
@@ -833,13 +899,13 @@ let show_fdecl ?(lvl = 0)
          args)
   in
   Printf.sprintf
-    "%s[%s]fdecl{name=%s; inline=%b; ret=%s; args=[%s]; body=[\n%s\n%s]}"
+    "%s[%s]fdecl{name=%s; inline=%b; ret=%s; args=[%s]%s; body=[\n%s\n%s]}"
     (indent lvl)
     (show_annotations annotations)
-    (fname ^ show_type_params type_params)
+    ((if pure then "pure " else "") ^ fname ^ show_type_params type_params)
     inline
     (show_ret_ty ~lvl:(lvl + 1) frtyp)
-    args_s
+    args_s (show_contract contract)
     (String.concat "" (List.map (show_node_stmt ~lvl:(lvl + 1)) body))
     (indent lvl)
 
@@ -903,9 +969,33 @@ let show_top_level { elt = { declaration; export_loc }; _ } =
     | Class cn -> show_cdecl ~lvl:1 cn
     | Prototype pn -> show_proto ~lvl:1 pn
     | TypeAlias alias ->
-        "type " ^ alias.elt.aname.elt ^ " = "
-        ^ show_ty alias.elt.target.elt
-        ^ ";"
+        let rec show_target target =
+          match target.elt with
+          | AliasType (TRef (RClass name)) -> show_qualified_name name
+          | AliasType ty -> show_ty ty
+          | AliasNot arg -> "not " ^ show_target arg
+          | AliasBinary (op, l, r) ->
+              let op =
+                match op with
+                | TypeAnd -> "and"
+                | TypeOr -> "or"
+                | TypeXor -> "xor"
+              in
+              Printf.sprintf "(%s %s %s)" (show_target l) op (show_target r)
+        in
+        let target =
+          match alias.elt.target.elt with
+          | AliasType ty -> show_ty ty
+          | AliasNot _ | AliasBinary _ -> show_target alias.elt.target
+        in
+        let rhs =
+          match alias.elt.refinement with
+          | None -> target
+          | Some { elt = { binder; predicate }; _ } ->
+              Printf.sprintf "{ %s: %s | %s }" binder.elt target
+                (show_node show_exp predicate)
+        in
+        "type " ^ alias.elt.aname.elt ^ " = " ^ rhs ^ ";"
     | Interface value ->
         "interface " ^ value.elt.iname
         ^ show_type_params value.elt.iparams

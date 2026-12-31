@@ -1,0 +1,9 @@
+type Natural = { n: i32 | n >= 0 };
+
+fun decrement(n: Natural) => Natural {
+    return n - 1;
+}
+
+fun main() => i32 {
+    return decrement(43);
+}

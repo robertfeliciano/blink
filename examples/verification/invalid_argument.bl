@@ -1,0 +1,10 @@
+type Natural = { n: i32 | n >= 0 };
+type Positive = { p: Natural | p > 0 };
+
+fun decrement(n: Positive) => Natural {
+    return n - 1;
+}
+
+fun main() => i32 {
+    return decrement(0);
+}

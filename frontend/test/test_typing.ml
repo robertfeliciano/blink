@@ -378,8 +378,8 @@ let test_function_call_promotes_numeric_argument _ =
     Ast.Call (mk_node (Ast.Id "positive"), [ mk_node (Ast.Id "value") ])
   in
   match type_exp ~tc call with
-  | Typed.Call (_, [ Typed.Cast (_, cast_ty) ], [ recorded_ty ], TBool), TBool
-    ->
+  | ( Typed.Call (_, [ Typed.Cast (_, cast_ty) ], [ recorded_ty ], TBool, _),
+      TBool ) ->
       assert_ty parameter_ty cast_ty;
       assert_ty parameter_ty recorded_ty
   | _ -> assert_failure "expected function argument to be promoted"
@@ -1132,7 +1132,21 @@ let suite =
                   assert_program_type_error
                     ~expected:[ "invalid number of arguments" ]
                     source)
-                Call_arity_fixtures.underapplication;
+                [
+                  ( "named expression",
+                    "fun add(x:i32,y:i32)=>i32{return x+y;} fun \
+                     f()=>i32{return add(1);}" );
+                  ("function value", "fun f(cb:(i32,i32)->void){cb(1);}");
+                  ( "direct lambda",
+                    "fun f()=>i32{return (fn[](x:i32)->i32{return x;})();}" );
+                  ( "returned function",
+                    "fun make()=>(i32)->i32{return fn[](x:i32)->i32{return \
+                     x;};} fun f()=>i32{return make()();}" );
+                  ("method", "class C {fun m(x:i32){}} fun f(c:C){c.m();}");
+                  ( "this method",
+                    "class C {fun m(x:i32)=>i32{return x;} fun f()=>i32{return \
+                     this.m();}}" );
+                ];
          "const assignment" >:: test_const_assignment_rejected;
          "const field assignment" >:: test_const_field_assignment_rejected;
          "shallow const references" >:: test_const_references_are_shallow;

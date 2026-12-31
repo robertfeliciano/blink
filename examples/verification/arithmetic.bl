@@ -1,0 +1,10 @@
+type Natural = { n: i32 | n >= 0 };
+type Small = { v: Natural | v <= 100 };
+
+fun main() => i32 {
+    const a: Small = 10;
+    const b: Small = 11;
+    const c = a + b;
+    const d: Natural = c * 2;
+    return d;
+}

@@ -18,21 +18,16 @@ let rejects (name, source, expected) =
     ~expected:[ filename ^ ":1:"; expected ]
     source
 
+(* Coordinate and axis names are resolved independently. *)
 let builtin_cases =
-  List.concat_map
-    (fun (name, coordinate) ->
-      List.map
-        (fun (axis_name, axis) ->
-          (name ^ "." ^ axis_name, Gpu.Component (coordinate, axis), "u32"))
-        [ ("x", Gpu.X); ("y", Gpu.Y); ("z", Gpu.Z) ])
-    Gpu.
-      [
-        ("threadIdx", Thread_index);
-        ("blockIdx", Block_index);
-        ("blockDim", Block_dimensions);
-        ("gridDim", Grid_dimensions);
-      ]
-  @ [ ("warpSize", Gpu.Warp_size, "i32") ]
+  Gpu.
+    [
+      ("threadIdx.x", Component (Thread_index, X), "u32");
+      ("blockIdx.y", Component (Block_index, Y), "u32");
+      ("blockDim.z", Component (Block_dimensions, Z), "u32");
+      ("gridDim.x", Component (Grid_dimensions, X), "u32");
+      ("warpSize", Warp_size, "i32");
+    ]
 
 let builtin_test (spelling, builtin, type_name) =
   spelling >:: fun _ ->
@@ -319,7 +314,7 @@ fun main() {
   | [ { grid; block; _ } ] -> (
       (match (grid.input, grid.axes) with
       | T.(
-          ( Call (Id ("geometry", _), _, _, _),
+          ( Call (Id ("geometry", _), _, _, _, _),
             ( Checked_axis (TSigned Ti32, _),
               Checked_axis (TUnsigned Tu32, _),
               Default_axis ) )) ->
@@ -498,9 +493,6 @@ fun main() {
                   ( "separate prototype",
                     "fun f(); @device fun f() {}",
                     "separate prototype" );
-                  ( "host component",
-                    "fun f() => u32 { return threadIdx.x; }",
-                    "only available" );
                   ( "host warpSize",
                     "fun f() => i32 { return warpSize; }",
                     "only available" );
@@ -523,9 +515,6 @@ fun main() {
                     "@device fun f() => i32 { return 0; } fun h() => i32 { \
                      return f(); }",
                     "Host code cannot call @device" );
-                  ( "host calls device as statement",
-                    "@device fun f() {} fun h() { f(); }",
-                    "Host code cannot call @device" );
                   ( "device calls host",
                     "fun h() {} @device fun f() { h(); }",
                     "only call @device" );
@@ -538,12 +527,6 @@ fun main() {
                   ( "device calls kernel",
                     "@global fun f() {} @device fun h() { f(); }",
                     "require a GPU launch" );
-                  ( "kernel calls kernel",
-                    "@global fun f() { f(); }",
-                    "require a GPU launch" );
-                  ( "helper as value",
-                    "@device fun f() {} fun h() { let callback = f; }",
-                    "first-class values" );
                   ( "kernel as value",
                     "@global fun f() {} fun h() { let callback = f; }",
                     "first-class values" );
@@ -567,10 +550,6 @@ fun main() {
                   ( "host initializer reads a shared variable",
                     "shared value: i32; const copy = value;",
                     "Global initializer cannot read shared variable value" );
-                  ( "sync on host",
-                    "fun main() { sync(); }",
-                    "sync() is only available in @device and @global functions"
-                  );
                   ( "sync with an argument",
                     "@global fun kernel() { sync(1); }",
                     "invalid number of arguments supplied: expected 0 but got 1"

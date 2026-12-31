@@ -4,6 +4,32 @@ open Ast
 let loc (startpos:Lexing.position) (endpos:Lexing.position) (elt:'a) : 'a node =
   { elt ; loc = Range.mk_lex_range startpos endpos }
 
+(* A named refinement is closed over its binder. Check both operands even
+   after finding the binder, so a later typo cannot pass unnoticed. *)
+let refinement binder predicate =
+  let rec check expr =
+    match expr.elt with
+    | Id name ->
+        if name <> binder.elt then
+          raise (InvalidRefinement (expr.loc,
+            Printf.sprintf "Expected refinement variable '%s', found '%s'." binder.elt name));
+        true
+    | Bool _ | Int _ | Float _ | Char _ -> false
+    | Uop (_, operand) -> check operand
+    | Call ({ elt = Id _ | Proj ({ elt = Id _; _ }, _); _ }, args) ->
+        List.fold_left (fun used arg -> check arg || used) false args
+    | Bop (_, left, right) ->
+        let left_uses_binder = check left in
+        check right || left_uses_binder
+    | _ ->
+        raise (InvalidRefinement (expr.loc,
+          "Expected a scalar expression in a refinement predicate."))
+  in
+  if not (check predicate) then
+    raise (InvalidRefinement (predicate.loc,
+      Printf.sprintf "Refinement predicate must use '%s'." binder.elt));
+  { binder; predicate }
+
 %}
 
 /* tokens */
@@ -51,6 +77,7 @@ let loc (startpos:Lexing.position) (endpos:Lexing.position) (elt:'a) : 'a node =
 %token MINEQ     /* -= */
 %token TIMEQ     /* *= */
 %token DIVEQ     /* /= */
+%token MODEQ     /* %= */
 %token ATEQ      /* @= */
 %token POWEQ     /* **= */
 %token LTLTEQ    /* <<= */
@@ -94,6 +121,8 @@ let loc (startpos:Lexing.position) (endpos:Lexing.position) (elt:'a) : 'a node =
 %token TSTRING   /* string */
 %token TBOOL     /* bool */
 %token FUN       /* fun */
+%token REQUIRES ENSURES ASSERT
+%token PURE
 %token INLINE    /* inline */
 %token IF        /* if */
 %token IN        /* in */
@@ -127,6 +156,7 @@ let loc (startpos:Lexing.position) (endpos:Lexing.position) (elt:'a) : 'a node =
 %left OR
 %left AND
 %left XOR
+%nonassoc TYPE_NOT
 
 %left EQEQ NEQ
 %left LT LTE GT GTE
@@ -179,10 +209,30 @@ tdecl:
           { d.elt with export_loc = Some (Range.mk_lex_range $startpos $endpos($1)) } }
 
 alias_decl:
-  | TYPE name=IDENT EQUAL target=ty SEMI
-      { loc $startpos $endpos
-          { aname = loc $startpos(name) $endpos(name) name;
-            target = loc $startpos(target) $endpos(target) target } }
+  | TYPE name=IDENT EQUAL rhs=alias_target SEMI
+      { let target, refinement = rhs in
+        loc $startpos $endpos
+          { aname = loc $startpos(name) $endpos(name) name; target; refinement } }
+
+alias_target:
+  | t=alias_expr { t, None }
+  | LBRACE name=IDENT COLON t=ty BOR predicate=exp RBRACE
+      { let binder = loc $startpos(name) $endpos(name) name in
+        loc $startpos(t) $endpos(t) (AliasType t),
+        Some (loc $startpos $endpos (refinement binder predicate)) }
+
+/* Parentheses around ordinary types belong to ty, including function and
+   tuple aliases. Only compositions need a separate grouping production. */
+alias_expr:
+  | t=ty { loc $startpos $endpos (AliasType t) }
+  | c=composition { c }
+
+composition:
+  | NOT a=alias_expr %prec TYPE_NOT { loc $startpos $endpos (AliasNot a) }
+  | l=alias_expr AND r=alias_expr { loc $startpos $endpos (AliasBinary (TypeAnd, l, r)) }
+  | l=alias_expr OR r=alias_expr  { loc $startpos $endpos (AliasBinary (TypeOr, l, r)) }
+  | l=alias_expr XOR r=alias_expr { loc $startpos $endpos (AliasBinary (TypeXor, l, r)) }
+  | LPAREN c=composition RPAREN { loc $startpos $endpos c.elt }
 
 qualified_name:
   | name=IDENT %prec QUALIFIED_NAME_END
@@ -252,11 +302,23 @@ fdecl_list:
   | /* empty */ { [] }
   | hd=fdecl tl=fdecl_list { hd :: tl }
 
+contract:
+  | pre=option(clauses(REQUIRES)) post=option(clauses(ENSURES))
+      { { requires = Option.value ~default:[] pre; ensures = Option.value ~default:[] post } }
+
+clauses(keyword):
+  | keyword LBRACE xs=conditions RBRACE { xs }
+
+conditions:
+  | e=exp { [e] }
+  | e=exp COMMA { [e] }
+  | e=exp COMMA rest=conditions { e :: rest }
+
 fdecl:
-  | annotations=list(annotation) FUN fname=IDENT type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec body=block
-      { bind_fdecl_params (loc $symbolstartpos $endpos { type_params; annotations; frtyp; fname; args; body; inline = false }) }
-  | annotations=list(annotation) INLINE FUN fname=IDENT type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec body=block
-      { bind_fdecl_params (loc $symbolstartpos $endpos { type_params; annotations; frtyp; fname; args; body; inline = true }) }
+  | annotations=list(annotation) pure=boption(PURE) FUN fname=IDENT type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec contract=contract body=block
+      { bind_fdecl_params (loc $symbolstartpos $endpos { type_params; annotations; pure; contract; frtyp; fname; args; body; inline = false }) }
+  | annotations=list(annotation) INLINE pure=boption(PURE) FUN fname=IDENT type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec contract=contract body=block
+      { bind_fdecl_params (loc $symbolstartpos $endpos { type_params; annotations; pure; contract; frtyp; fname; args; body; inline = true }) }
 
 type_param:
   | i=IDENT bound=option(type_param_bound) { { pname = loc $startpos(i) $endpos(i) i; bound } }
@@ -269,8 +331,8 @@ type_params:
   | LT params=separated_nonempty_list(COMMA, type_param) GT { params }
 
 pdecl:
-  | annotations=list(annotation) FUN fname=IDENT type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec SEMI
-      { bind_proto_params (loc $symbolstartpos $endpos { type_params; annotations; frtyp; fname; args }) }
+  | annotations=list(annotation) pure=boption(PURE) FUN fname=IDENT type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec contract=contract SEMI
+      { bind_proto_params (loc $symbolstartpos $endpos { type_params; annotations; pure; contract; frtyp; fname; args }) }
 
 cdecl:
   | annotations=list(annotation) CLASS cname=IDENT cparams=type_params impls=impls_spec LBRACE fields=field_list methods=fdecl_list RBRACE
@@ -414,6 +476,7 @@ ref_ty:
   | MINEQ { MinEq }
   | TIMEQ { TimEq }
   | DIVEQ { DivEq }
+  | MODEQ { ModEq }
   | ATEQ  { AtEq }
   | POWEQ { PowEq }
   | LTLTEQ { ShlEq }
@@ -629,6 +692,7 @@ tuple_pattern:
       { loc $startpos $endpos (PTuple (first :: rest)) }
 
 stmt:
+  | ASSERT e=exp SEMI { loc $startpos $endpos (Assert e) }
   | LET p=tuple_pattern t=ty_spec? EQUAL init=exp SEMI
       { loc $startpos $endpos (Destructure (p, t, init, false)) }
   | CONST p=tuple_pattern t=ty_spec? EQUAL init=exp SEMI

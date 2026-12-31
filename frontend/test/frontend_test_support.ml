@@ -23,6 +23,7 @@ let type_program_exn ?filename ?cuda_enabled ?optimization_level source =
   get_ok
     (Typing.Type.type_prog ?cuda_enabled ?optimization_level
        (parse_exn ?filename source))
+  |> fst
 
 let assert_program_type_checks source = ignore (type_program_exn source)
 
@@ -43,7 +44,7 @@ let check_error_message ~prefix = function
 
 let type_error_message ?cuda_enabled program =
   check_error_message ~prefix:"Type Error:"
-    (Typing.Type.type_prog ?cuda_enabled program)
+    (Result.map fst (Typing.Type.type_prog ?cuda_enabled program))
 
 let assert_program_type_error ?filename ?cuda_enabled ?(expected = [])
     ?(forbidden = []) source =

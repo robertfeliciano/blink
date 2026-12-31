@@ -86,9 +86,21 @@ let lookup_gpu_function (tc : Tctxt.t) enclosing_class name =
       space
   | _ -> None
 
-let reject_gpu_function_value tc enclosing_class name node =
+let direct_signature tc enclosing_class name =
+  match Tctxt.signature tc name with
+  | Some _ as spec
+    when Option.is_none (Tctxt.lookup_local_option name tc)
+         && Option.is_none
+              (Option.bind enclosing_class (fun cls ->
+                   Tctxt.lookup_field_option cls name tc)) ->
+      spec
+  | _ -> None
+
+let reject_function_value tc enclosing_class name node =
   if Option.is_some (lookup_gpu_function tc enclosing_class name) then
-    type_error node "GPU functions cannot be used as first-class values."
+    type_error node "GPU functions cannot be used as first-class values.";
+  if Option.is_some (direct_signature tc enclosing_class name) then
+    type_error node "Refined functions can only be called directly."
 
 let require_gpu_context tc node name =
   if not (in_device_code tc) then
@@ -145,16 +157,6 @@ let type_integer_constant ?(description = "Constant expression result") node
       (description ^ " " ^ Z.to_string value ^ " does not fit in "
      ^ Printer.show_ty ty ^ ".")
 
-let rec launch_integer_constant = function
-  | Typed_ast.Cast (value, TInt int_ty) ->
-      Option.map
-        (fun n ->
-          match int_ty with
-          | Typed_ast.TSigned ty -> Z.signed_extract n 0 (sint_width ty)
-          | Typed_ast.TUnsigned ty -> Z.extract n 0 (uint_width ty))
-        (launch_integer_constant value)
-  | value -> integer_literal_value value
-
 let validate_assignment_operator stmt_n op lhs_ty =
   let require_number () =
     if not (is_number lhs_ty) then
@@ -181,12 +183,12 @@ let validate_assignment_operator stmt_n op lhs_ty =
       require_integer ()
   | AtEq -> type_error stmt_n "Assignment operator AtEq is not supported."
 
-let bind_parameter node tc name ty =
+let bind_parameter ?refined node tc name ty =
   (match (ty, Tctxt.lookup_local_option name tc) with
   | ty, Some (prior, _) when tracked_binding ty || tracked_binding prior ->
       type_error node ("Duplicate owner parameter " ^ name ^ ".")
   | _ -> ());
-  Tctxt.add_local tc name (ty, is_borrow ty)
+  Tctxt.add_local ?refined tc name (ty, is_borrow ty)
 
 (* Keep the source range on each use of an owner for the ownership pass. *)
 let typed_id loc name ty =
@@ -208,6 +210,12 @@ let bind_iterator tc name ty =
     type_error name
       ("Unique owner " ^ name.elt ^ " cannot be shadowed by an iterator.");
   Tctxt.add_local tc name.elt (ty, is_borrow ty)
+
+let postcondition (tc : Tctxt.t) loc result =
+  match tc.current_function with
+  | Some (name, spec) when spec.contract.ensures <> [] ->
+      Some (Typed_ast.Post (name, spec, { elt = result; loc }))
+  | _ -> None
 
 let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
     (frtyp : Typed_ast.ret_ty) (stmt_n : stmt node) (in_loop : bool) :
@@ -263,11 +271,38 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         false )
   | Decl (Ordinary (i, annotation, init, const)) ->
       var_exists stmt_n i tc;
+      let annotation, refinement =
+        match (tc.refinements, annotation) with
+        | Some state, Some (TRef (RClass name)) -> (
+            let alias = show_qualified_name name in
+            match Hashtbl.find_opt state.aliases alias with
+            | Some (base, (_ :: _ as predicates)) ->
+                if in_device_code tc then
+                  type_error name "Refinements are host-only.";
+                (Some base, Some (alias, predicates))
+            | _ -> (annotation, None))
+        | _ -> (annotation, None)
+      in
       let te, ty =
         type_variable_initializer ~local:true stmt_n tc annotation init
           enclosing_class
       in
-      let tc' = Tctxt.add_local tc i (ty, const) in
+      let tc' =
+        match ty with
+        | ty when Typed_ast.symbolic_scalar ty ->
+            let loc = match init with Some e -> e.loc | None -> stmt_n.loc in
+            let source = { elt = te; loc } in
+            let refined =
+              match (ty, refinement) with
+              | Typed_ast.TInt base, Some (name, predicates) ->
+                  Some Typed_ast.{ name; base; predicates }
+              | _ -> None
+            in
+            let next = Tctxt.add_local ?refined tc i (ty, const) in
+            Tctxt.record next
+              (Bind (List.assoc i next.locals, Tctxt.scoped tc source))
+        | _ -> Tctxt.add_local tc i (ty, const)
+      in
       let decl = (i, ty, Gpu.Initialized te, const) in
       let stmt =
         if contains_owner ty then Typed_ast.UniqueDecl decl
@@ -284,7 +319,20 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       let tlhs, lhsty = type_lvalue tc lhs enclosing_class in
       validate_assignment_operator stmt_n op lhsty;
       let trhs, _ = type_exp_as lhsty tc rhs enclosing_class in
-      (tc, Typed_ast.Assn (tlhs, convert_aop op, trhs, lhsty), false)
+      let op = convert_aop op in
+      let tc =
+        match tlhs with
+        | Typed_ast.Id (id, ty) when Typed_ast.symbolic_scalar ty -> (
+            match List.assoc_opt id tc.locals with
+            | Some local ->
+                let loc = if op = Typed_ast.Eq then rhs.loc else stmt_n.loc in
+                Tctxt.record tc
+                  (Write (local, op, Tctxt.scoped tc { elt = trhs; loc }))
+            | None -> tc)
+        | _ -> tc
+      in
+      (tc, Typed_ast.Assn (tlhs, op, trhs, lhsty), false)
+  | Assert _ -> type_error stmt_n "Assertions require a verified block."
   | Ret expr ->
       let te_opt =
         match (expr, frtyp) with
@@ -301,9 +349,23 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
              ^ ", found void.")
         | None, RetVoid -> None
       in
-      (tc, Typed_ast.Ret te_opt, true)
+      let result =
+        match (expr, te_opt) with
+        | Some source, Some elt -> Some (Tctxt.scoped tc { source with elt })
+        | _ -> None
+      in
+      let tc =
+        match
+          (postcondition tc stmt_n.loc result, tc.current_function, result)
+        with
+        | Some step, _, _ -> Tctxt.record tc step
+        | None, Some (name, { output = Some target; _ }), Some site ->
+            Tctxt.record tc (Check ("Return value of " ^ name, target, site))
+        | _ -> tc
+      in
+      (Tctxt.record tc (Exit `Return), Typed_ast.Ret te_opt, true)
   | SCall (f, args) ->
-      let typed_callee, arg_types, typed_args, ret =
+      let (typed_callee, arg_types, typed_args, ret), _ =
         type_call tc { stmt_n with elt = () } f args false enclosing_class
       in
       (match ret with
@@ -313,24 +375,39 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       (tc, Typed_ast.SCall (typed_callee, typed_args, arg_types, ret), false)
   | If (cond, then_branch, else_branch) ->
       let tcond, _ = type_exp_as Typed_ast.TBool tc cond enclosing_class in
-      let _tc_then, t_then, if_ret =
+      let tc_then, t_then, if_ret =
         type_block tc frtyp then_branch in_loop enclosing_class
       in
-      let _tc_else, t_else, else_ret =
+      let tc_else, t_else, else_ret =
         type_block tc frtyp else_branch in_loop enclosing_class
+      in
+      let guard = Tctxt.scoped tc { cond with elt = tcond } in
+      let tc =
+        Tctxt.record tc
+          (Branch (guard, tc_then.verification, tc_else.verification))
       in
       (tc, Typed_ast.If (tcond, t_then, t_else), if_ret && else_ret)
   | While (cond, body) ->
-      let tcond, _ = type_exp_as Typed_ast.TBool tc cond enclosing_class in
-      let _tc_while, t_body, _body_returns =
+      let (tcond, _), checks =
+        Tctxt.collect_calls tc (fun tc ->
+            type_exp_as Typed_ast.TBool tc cond enclosing_class)
+      in
+      let tc_while, t_body, _body_returns =
         type_block tc frtyp body true enclosing_class
       in
       (* A while body may execute zero times, so a return in the body does not
          guarantee that control cannot fall through the loop. *)
+      let guard = Tctxt.scoped tc { cond with elt = tcond } in
+      let tc =
+        Tctxt.record tc
+          (Loop (checks, While_guard guard, tc_while.verification))
+      in
       (tc, Typed_ast.While (tcond, t_body), false)
   | For (i_node, (start, fin, incl), step_opt, body) ->
       let tstart, start_ty = type_exp tc start enclosing_class in
-      let tfin, fin_ty = type_exp tc fin enclosing_class in
+      let (tfin, fin_ty), checks =
+        Tctxt.collect_calls tc (fun tc -> type_exp tc fin enclosing_class)
+      in
       if not (is_number start_ty) then
         type_error start "Expected number type for left bound.";
       if not (is_number fin_ty) then
@@ -351,10 +428,14 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
         | None -> (default_step start_ty stmt_n, start_ty)
       in
       let tc_loop = bind_iterator tc i_node start_ty in
-      let _tc_body, t_body, _body_returns =
+      let tc_body, t_body, _body_returns =
         type_block tc_loop frtyp body true enclosing_class
       in
-      ( tc,
+      ( Tctxt.record tc
+          (Loop
+             ( checks,
+               Iterate (List.assoc i_node.elt tc_loop.locals),
+               tc_body.verification )),
         Typed_ast.For (i_node.elt, tstart, tfin, incl, t_step, s_ty, t_body),
         false )
   | ForEach (kind, i_node, iter_exp, body) ->
@@ -390,17 +471,23 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
           "Iteration would copy an owner. Use an index loop or borrow class \
            elements with & or &mut.";
       let tc_loop = bind_iterator tc i_node elem_ty in
-      let _tc_body, t_body, _body_returns =
+      let tc_body, t_body, _body_returns =
         type_block tc_loop frtyp body true enclosing_class
       in
-      (tc, Typed_ast.ForEach (kind, i_node.elt, titer, iter_ty, t_body), false)
+      ( Tctxt.record tc
+          (Loop
+             ( [],
+               Iterate (List.assoc i_node.elt tc_loop.locals),
+               tc_body.verification )),
+        Typed_ast.ForEach (kind, i_node.elt, titer, iter_ty, t_body),
+        false )
   | Break ->
       if not in_loop then type_error stmt_n "break can only be used inside loop"
-      else (tc, Typed_ast.Break, true)
+      else (Tctxt.record tc (Exit `Break), Typed_ast.Break, true)
   | Continue ->
       if not in_loop then
         type_error stmt_n "continue can only be used inside loop"
-      else (tc, Typed_ast.Continue, true)
+      else (Tctxt.record tc (Exit `Continue), Typed_ast.Continue, true)
   | Free ens ->
       let type_free_exp en =
         let te, ety = type_exp tc en enclosing_class in
@@ -412,6 +499,24 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       in
       let tes = List.map type_free_exp ens in
       (tc, Typed_ast.Free tes, false)
+
+and type_condition tc node =
+  let read site =
+    match Tctxt.lookup_local_option site.elt tc with
+    | Some (ty, _) when Typed_ast.symbolic_scalar ty -> ()
+    | _ -> type_error site ("Unavailable variable in proof: " ^ site.elt ^ ".")
+  in
+  let call site =
+    if
+      Option.is_some (Tctxt.lookup_local_option site.elt tc)
+      || Option.is_none (Tctxt.lookup_global_option site.elt tc)
+    then type_error site "Proofs may call only pure functions directly."
+  in
+  Purity.check_expression read call node;
+  let expr, ty = type_exp tc node None in
+  if ty <> Typed_ast.TBool then
+    type_error node "A proof condition must have type bool.";
+  { node with elt = expr }
 
 and type_lvalue (tc : Tctxt.t) (lhs : Ast.exp node)
     (enclosing_class : id option) : Typed_ast.exp * Typed_ast.ty =
@@ -577,7 +682,7 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
       check_expected_ty expected instance.ty e;
       (Typed_ast.Id (instance.fn.elt.fname, instance.ty), instance.ty)
   | Id i -> (
-      reject_gpu_function_value tc enclosing_class i e;
+      reject_function_value tc enclosing_class i e;
       match Tctxt.lookup_local_option i tc with
       | Some (t, _) ->
           check_expected_ty expected t e;
@@ -624,7 +729,7 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
                   | None -> type_error e ("variable " ^ i ^ " is not defined")))
           ))
   | Call (f, args) -> (
-      let typed_callee, arg_types, typed_args, ret =
+      let (typed_callee, arg_types, typed_args, ret), call_id =
         type_call ?expected tc { e with elt = () } f args true enclosing_class
       in
       match ret with
@@ -634,7 +739,7 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
              return."
       | RetVal rt ->
           check_expected_ty expected rt e;
-          (Typed_ast.Call (typed_callee, typed_args, arg_types, rt), rt)
+          (Typed_ast.Call (typed_callee, typed_args, arg_types, rt, call_id), rt)
       | _ -> type_error e "A void call cannot be used as an expression.")
   | Bop (binop, e1, e2) -> (
       let te1, lty, te2, rty =
@@ -752,21 +857,28 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
       (Typed_ast.Uop (unop', te1, res_ty), res_ty)
   | Conditional (cond, when_true, when_false) ->
       let typed_cond, _ = type_exp_as Typed_ast.TBool tc cond enclosing_class in
+      (* Only the selected arm evaluates its calls. *)
+      let arm source =
+        let run tc =
+          match expected with
+          | Some ty -> type_exp_as ty tc source enclosing_class
+          | None -> type_exp tc source enclosing_class
+        in
+        match tc.calls with
+        | None -> (run tc, [])
+        | Some _ -> Tctxt.collect_calls tc run
+      in
+      let (typed_true, true_ty), yes = arm when_true in
+      let (typed_false, false_ty), no = arm when_false in
+      (match tc.calls with
+      | Some calls when yes <> [] || no <> [] ->
+          let guard = Tctxt.scoped tc { cond with elt = typed_cond } in
+          calls := Typed_ast.Branch (guard, yes, no) :: !calls
+      | _ -> ());
       let typed_true, typed_false, result_ty =
         match expected with
-        | Some target_ty ->
-            let typed_true, _ =
-              type_exp_as target_ty tc when_true enclosing_class
-            in
-            let typed_false, _ =
-              type_exp_as target_ty tc when_false enclosing_class
-            in
-            (typed_true, typed_false, target_ty)
+        | Some target_ty -> (typed_true, typed_false, target_ty)
         | None ->
-            let typed_true, true_ty = type_exp tc when_true enclosing_class in
-            let typed_false, false_ty =
-              type_exp tc when_false enclosing_class
-            in
             if is_number true_ty && is_number false_ty then
               let result_ty = meet_number e (true_ty, false_ty) in
               let promote typed_exp actual_ty =
@@ -1052,13 +1164,14 @@ and type_exp_as (expected : Typed_ast.ty) (tc : Tctxt.t) (e : Ast.exp node)
   | Id i, _ when Option.is_some (Tctxt.lookup_generic_option i tc) ->
       type_exp ~expected tc e enclosing_class
   | Call (f, args), _ -> (
-      let typed_callee, arg_types, typed_args, ret =
+      let (typed_callee, arg_types, typed_args, ret), call_id =
         type_call ~expected tc { e with elt = () } f args true enclosing_class
       in
       match ret with
       | RetVal actual ->
           promote
-            (Typed_ast.Call (typed_callee, typed_args, arg_types, actual))
+            (Typed_ast.Call
+               (typed_callee, typed_args, arg_types, actual, call_id))
             actual
       | RetVoid -> type_error e "A void call cannot be used as an expression.")
   | _, ty when contains_owner ty ->
@@ -1157,7 +1270,7 @@ and type_launch_dimensions tc kind node enclosing_class :
   let axis source ty value =
     match ty with
     | Typed_ast.TInt int_ty -> (
-        match Option.bind value launch_integer_constant with
+        match Option.bind value integer_constant with
         | Some size ->
             if Z.sign size <= 0 || not (fits_in_int_ty size (TUnsigned Tu32))
             then type_error source (dimension ^ " must be a positive u32.");
@@ -1199,41 +1312,91 @@ and type_call ?expected tc node f args from_exp enclosing_class =
         (typed_callee, arg_types, typed_args, ret)
     | Error message -> type_error node message
   in
-  match (gpu_function, f.elt) with
-  | _ when is_gpu_sync tc enclosing_class f ->
-      require_gpu_context tc node "sync()";
-      require_cuda_target tc node "sync()";
-      let ty = Typed_ast.TRef (RFun ([], RetVoid)) in
-      apply (Typed_ast.Id ("llvm.nvvm.barrier0", ty)) ty
-  | Some (Gpu.Global _), _ ->
-      type_error node "@global kernels require a GPU launch."
-  | Some (Gpu.Device _), Id name ->
-      if not (in_device_code tc) then
-        type_error node "Host code cannot call @device functions.";
-      let ty, _ = Option.get (Tctxt.lookup_global_option name tc) in
-      apply (Typed_ast.Id (name, ty)) ty
-  | _ when in_device_code tc ->
-      type_error node "GPU code can only call @device functions directly."
-  | _, Proj (_, mth) when mth = Methods.drop ->
-      type_error f
-        "Cannot call drop explicitly. Blink invokes destructors automatically."
-  | _, Proj (obj, mth) -> (
-      match
-        type_method_app (Proj (obj, mth)) args from_exp tc enclosing_class
-      with
-      | Ok result -> result
-      | Error message -> type_error node message)
-  | _, Id i when Option.is_some (Tctxt.lookup_generic_option i tc) ->
-      let fn = Option.get (Tctxt.lookup_generic_option i tc) in
-      type_generic_app expected tc node fn args from_exp enclosing_class
-  | _ ->
-      let typed_callee, ty = type_exp tc f enclosing_class in
-      apply typed_callee ty
+  let call_id = ref None in
+  let application =
+    match (gpu_function, f.elt) with
+    | _, Id name
+      when tc.in_predicate
+           && Option.is_none (Tctxt.lookup_global_option name tc) ->
+        type_error f "Refinement predicates can call only pure functions."
+    | _ when is_gpu_sync tc enclosing_class f ->
+        require_gpu_context tc node "sync()";
+        require_cuda_target tc node "sync()";
+        let ty = Typed_ast.TRef (RFun ([], RetVoid)) in
+        apply (Typed_ast.Id ("llvm.nvvm.barrier0", ty)) ty
+    | Some (Gpu.Global _), _ ->
+        type_error node "@global kernels require a GPU launch."
+    | Some (Gpu.Device _), Id name ->
+        if not (in_device_code tc) then
+          type_error node "Host code cannot call @device functions.";
+        let ty, _ = Option.get (Tctxt.lookup_global_option name tc) in
+        apply (Typed_ast.Id (name, ty)) ty
+    | _ when in_device_code tc ->
+        type_error node "GPU code can only call @device functions directly."
+    | _, Proj (_, mth) when mth = Methods.drop ->
+        type_error f
+          "Cannot call drop explicitly. Blink invokes destructors \
+           automatically."
+    | _, Proj (obj, mth) -> (
+        match
+          type_method_app (Proj (obj, mth)) args from_exp tc enclosing_class
+        with
+        | Ok result -> result
+        | Error message -> type_error node message)
+    | _, Id name when Option.is_some (direct_signature tc enclosing_class name)
+      ->
+        let spec = Option.get (direct_signature tc enclosing_class name) in
+        let calls =
+          match tc.calls with
+          | Some calls -> calls
+          | None -> type_error node "Refined calls require a function body."
+        in
+        let ty, _ = Option.get (Tctxt.lookup_option name tc) in
+        let ((callee, _, actuals, result) as call) =
+          apply (Typed_ast.Id (name, ty)) ty
+        in
+        if has_contract spec.contract then (
+          let id = Tctxt.fresh_uid tc in
+          call_id := Some id;
+          let site = Tctxt.scoped tc { node with elt = callee } in
+          let arguments =
+            List.map2 (fun source elt -> { source with elt }) args actuals
+          in
+          calls :=
+            Typed_ast.Invoke
+              { call_id = id; callee = name; site; arguments; result }
+            :: !calls)
+        else
+          List.iter2
+            (fun (parameter, target) (source, elt) ->
+              Option.iter
+                (fun target ->
+                  let label =
+                    Printf.sprintf "Argument '%s' of %s" parameter name
+                  in
+                  let site = Tctxt.scoped tc { source with elt } in
+                  calls := Typed_ast.Check (label, target, site) :: !calls)
+                target)
+            spec.inputs
+            (List.combine args actuals);
+        call
+    | _, Id i when Option.is_some (Tctxt.lookup_generic_option i tc) ->
+        let fn = Option.get (Tctxt.lookup_generic_option i tc) in
+        type_generic_app expected tc node fn args from_exp enclosing_class
+    | _ ->
+        let typed_callee, ty = type_exp tc f enclosing_class in
+        apply typed_callee ty
+  in
+  (application, !call_id)
 
 and type_generic_app expected tc node (fn : Ast.fdecl Ast.node) args from_exp
     enclosing_class =
   if List.length args <> List.length fn.elt.args then
     type_error node "Invalid number of arguments supplied to generic function.";
+  (* Inference may visit each argument several times and inspect conditional
+     arms in isolation. Only the final application evaluates the arguments. *)
+  let application_context = tc in
+  let tc = { tc with calls = Option.map (fun _ -> ref []) tc.calls } in
   let bindings = ref [] in
   let rec needs_context en =
     match en.elt with
@@ -1325,7 +1488,9 @@ and type_generic_app expected tc node (fn : Ast.fdecl Ast.node) args from_exp
   in
   infer_pending ();
   let instance = request_generic tc node fn !bindings in
-  match type_func_app args instance.ty from_exp tc enclosing_class with
+  match
+    type_func_app args instance.ty from_exp application_context enclosing_class
+  with
   | Ok (arg_types, typed_args, ret) ->
       ( Typed_ast.Id (instance.fn.elt.fname, instance.ty),
         arg_types,
@@ -1502,7 +1667,7 @@ and create_default_init (stmt_n : stmt node) (tc : Tctxt.t) = function
       let constructor =
         match Tctxt.lookup_method_option cname default_constructor tc with
         | Some (RetVal rt, []) when equal_ty rt (TRef (RClass cname)) ->
-            Typed_ast.Call (Id (default_constructor, rt), [], [], rt)
+            Typed_ast.Call (Id (default_constructor, rt), [], [], rt, None)
         | Some (RetVal _, _) ->
             type_error stmt_n
               ("Default constructor for " ^ cname
@@ -1530,13 +1695,81 @@ and type_block (tc : Tctxt.t) (frtyp : Typed_ast.ret_ty)
       (fun (tc_acc, tstmts, terminated) s ->
         if terminated then
           type_error s "Dead code, control already leaves this block.";
-        let tc', tstmt, stop =
-          type_stmt enclosing_class tc_acc frtyp s in_loop
-        in
-        (tc', tstmt :: tstmts, stop))
-      (tc, [], false) stmts
+        match s.elt with
+        | Assert expression ->
+            (* Assertions only contribute a proof step. No executable statement
+               reaches ownership or lowering. *)
+            if in_device_code tc_acc then
+              type_error s "Assertions require host code.";
+            let context =
+              {
+                Tctxt.empty with
+                in_predicate = true;
+                globals = tc_acc.pure_globals;
+                locals = tc_acc.locals;
+              }
+            in
+            let site =
+              Tctxt.scoped tc_acc (type_condition context expression)
+            in
+            (Tctxt.record tc_acc (Assert site), tstmts, false)
+        | _ ->
+            let (tc', tstmt, stop), calls =
+              Tctxt.collect_calls { tc_acc with verification = [] }
+                (fun context ->
+                  type_stmt enclosing_class context frtyp s in_loop)
+            in
+            let verification =
+              tc'.verification @ List.rev_append calls tc_acc.verification
+            in
+            ( { tc' with verification; calls = tc_acc.calls },
+              tstmt :: tstmts,
+              stop ))
+      ({ tc with verification = [] }, [], false)
+      stmts
   in
-  (tc_new, List.rev rev_stmts, terminated)
+  ( { tc_new with verification = List.rev tc_new.verification },
+    List.rev rev_stmts,
+    terminated )
+
+and type_body ?location tc names ret body enclosing_class =
+  let ((final, _, terminated) as result) =
+    type_block tc ret body false enclosing_class
+  in
+  let rec needed = function
+    | Typed_ast.Assert _ | Typed_ast.Invoke _ | Typed_ast.Check _
+    | Bind ({ refined = Some _; _ }, _)
+    | Write ({ refined = Some _; _ }, _, _) ->
+        true
+    | Branch (_, yes, no) -> List.exists needed yes || List.exists needed no
+    | Loop (checks, _, body) -> checks <> [] || List.exists needed body
+    | _ -> false
+  in
+  (match tc.refinements with
+  | Some state
+    when List.exists needed final.verification
+         ||
+         match tc.current_function with
+         | Some (_, spec) -> has_contract spec.contract
+         | None -> false ->
+      let parameters = List.map (fun name -> List.assoc name tc.locals) names in
+      let steps =
+        match (location, ret, terminated) with
+        | Some loc, RetVoid, false ->
+            final.verification @ Option.to_list (postcondition tc loc None)
+        | _ -> final.verification
+      in
+      state.bodies <-
+        Typed_ast.
+          {
+            current_function = tc.current_function;
+            signatures = state.signatures;
+            parameters;
+            steps;
+          }
+        :: state.bodies
+  | _ -> ());
+  result
 
 and create_typed_lambda (lambda_node : exp node) (tc : Tctxt.t)
     (args : (id * Typed_ast.ty) list) (ret : Typed_ast.ret_ty) (body : block)
@@ -1546,32 +1779,33 @@ and create_typed_lambda (lambda_node : exp node) (tc : Tctxt.t)
       (fun tc' (i, t) -> bind_parameter lambda_node tc' i t)
       tc args
   in
-  let _, t_body, does_ret = type_block ltc ret body false enclosing_class in
+  let _, t_body, does_ret =
+    type_body
+      { ltc with current_function = None }
+      (List.map fst args) ret body enclosing_class
+  in
   check_body_return_completeness lambda_node ret ~does_ret ~body_kind:"lambda";
   let lambda_typ = Typed_ast.(TRef (RFun (List.map snd args, ret))) in
   let t_lambda = Typed_ast.Lambda (scope, args, ret, t_body) in
   (t_lambda, lambda_typ)
 
 and type_lambda_scope (tc : Tctxt.t) enclosing_class (scope : exp node list) =
-  let locals', scope' =
-    List.fold_left
-      (fun (locals, scope_acc) en ->
-        let { elt = v; loc = _ } = en in
-        match v with
-        | Id i -> (
-            reject_gpu_function_value tc enclosing_class i en;
-            check_shared_global_access tc en i;
-            match Tctxt.lookup_option i tc with
-            | Some (t, _) ->
-                let tid = typed_id en.loc i t in
-                let tc_entry = (i, (t, false)) in
-                (tc_entry :: locals, tid :: scope_acc)
-            | None -> type_error en ("Variable " ^ i ^ "is not defined."))
-        | _ -> type_error en "Only support ids for lambda scope now.")
-      ([], []) scope
-  in
-  (* A lambda has its own exits, independent of the defining function. *)
-  ({ tc with locals = locals' }, scope')
+  (* Captures are mutable inside the lambda, so start without outer facts. *)
+  List.fold_left
+    (fun (context, scope_acc) en ->
+      let { elt = v; loc = _ } = en in
+      match v with
+      | Id i -> (
+          reject_function_value tc enclosing_class i en;
+          check_shared_global_access tc en i;
+          match Tctxt.lookup_option i tc with
+          | Some (t, _) ->
+              let tid = typed_id en.loc i t in
+              (Tctxt.add_local context i (t, false), tid :: scope_acc)
+          | None -> type_error en ("Variable " ^ i ^ "is not defined."))
+      | _ -> type_error en "Only support ids for lambda scope now.")
+    ({ tc with locals = [] }, [])
+    scope
 
 and type_variable_initializer ?(local = false) stmt_n tc annotation init
     enclosing_class =

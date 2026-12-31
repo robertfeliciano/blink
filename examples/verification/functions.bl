@@ -1,0 +1,18 @@
+type Natural = { n: i32 | n >= 0 };
+type Positive = { p: Natural | p > 0 };
+
+fun decrement(n: Positive) => Natural {
+    return n - 1;
+}
+
+fun previousOrZero(n: i32) => Natural {
+    if n > 0 {
+        return decrement(n);
+    }
+    return 0;
+}
+
+fun main() => i32 {
+    const answer: Natural = previousOrZero(43);
+    return answer;
+}

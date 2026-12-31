@@ -117,7 +117,7 @@ let rec show_exp ?(lvl = 0) = function
       Printf.sprintf "Gpu_builtin(%s, %s)"
         (Util.Gpu.builtin_name builtin)
         (show_ty (gpu_builtin_type builtin))
-  | Call (fn, args, arg_types, ty) ->
+  | Call (fn, args, arg_types, ty, _) ->
       let args_s =
         String.concat ";\n" (show_call_args ~lvl:(lvl + 2) args arg_types)
       in
@@ -338,7 +338,8 @@ let show_proto ?(lvl = 0) { annotations; frtyp; fname; args } =
     anno_s (indent lvl) fname (show_ret_ty frtyp) args_s
 
 let show_fdecl ?(lvl = 0)
-    { annotations; execution_space; frtyp; fname; args; body; inline; _ } =
+    { annotations; execution_space; frtyp; fname; args; body; inline; pure; _ }
+    =
   let args_s =
     String.concat "; "
       (List.map
@@ -356,7 +357,9 @@ let show_fdecl ?(lvl = 0)
   in
   Printf.sprintf
     "%s[\n%s\n%s]fdecl{name=%s; inline=%b; ret=%s; args=[%s]; body=[\n%s\n%s]}"
-    (indent lvl) anno_s (indent lvl) fname inline (show_ret_ty frtyp) args_s
+    (indent lvl) anno_s (indent lvl)
+    ((if pure then "pure " else "") ^ fname)
+    inline (show_ret_ty frtyp) args_s
     (show_block ~lvl:(lvl + 1) body)
     (indent lvl)
 
