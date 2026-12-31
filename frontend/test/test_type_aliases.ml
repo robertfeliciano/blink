@@ -258,6 +258,9 @@ let suite =
            "type N = { v: i32 | v >= 0 }; fun f<T>(n: N, x: T) {}";
          rejects "duplicate parameter name" "distinct parameter names"
            "type N = { v: i32 | v >= 0 }; fun f(n: N, n: i32) {}";
+         rejects "refined function value" "only be called directly"
+           "type N = { v: i32 | v >= 0 }; fun f(n: N) {} fun main() { const \
+            callback = f; }";
          rejects "main input" "main cannot require"
            "type N = { v: i32 | v >= 0 }; fun main(n: N) {}";
          rejects "cast" "local integer"

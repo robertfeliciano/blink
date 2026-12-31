@@ -86,9 +86,21 @@ let lookup_gpu_function (tc : Tctxt.t) enclosing_class name =
       space
   | _ -> None
 
-let reject_gpu_function_value tc enclosing_class name node =
+let direct_signature tc enclosing_class name =
+  match Tctxt.signature tc name with
+  | Some _ as spec
+    when Option.is_none (Tctxt.lookup_local_option name tc)
+         && Option.is_none
+              (Option.bind enclosing_class (fun cls ->
+                   Tctxt.lookup_field_option cls name tc)) ->
+      spec
+  | _ -> None
+
+let reject_function_value tc enclosing_class name node =
   if Option.is_some (lookup_gpu_function tc enclosing_class name) then
-    type_error node "GPU functions cannot be used as first-class values."
+    type_error node "GPU functions cannot be used as first-class values.";
+  if Option.is_some (direct_signature tc enclosing_class name) then
+    type_error node "Refined functions can only be called directly."
 
 let require_gpu_context tc node name =
   if not (in_device_code tc) then
@@ -171,12 +183,12 @@ let validate_assignment_operator stmt_n op lhs_ty =
       require_integer ()
   | AtEq -> type_error stmt_n "Assignment operator AtEq is not supported."
 
-let bind_parameter node tc name ty =
+let bind_parameter ?refined node tc name ty =
   (match (ty, Tctxt.lookup_local_option name tc) with
   | ty, Some (prior, _) when tracked_binding ty || tracked_binding prior ->
       type_error node ("Duplicate owner parameter " ^ name ^ ".")
   | _ -> ());
-  Tctxt.add_local tc name (ty, is_borrow ty)
+  Tctxt.add_local ?refined tc name (ty, is_borrow ty)
 
 (* Keep the source range on each use of an owner for the ownership pass. *)
 let typed_id loc name ty =
@@ -622,7 +634,7 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
       check_expected_ty expected instance.ty e;
       (Typed_ast.Id (instance.fn.elt.fname, instance.ty), instance.ty)
   | Id i -> (
-      reject_gpu_function_value tc enclosing_class i e;
+      reject_function_value tc enclosing_class i e;
       match Tctxt.lookup_local_option i tc with
       | Some (t, _) ->
           check_expected_ty expected t e;
@@ -1591,7 +1603,9 @@ and type_body tc names ret body enclosing_class =
     type_block tc ret body false enclosing_class
   in
   let rec needed = function
-    | Typed_ast.Bind ({ refined = Some _; _ }, _) -> true
+    | Typed_ast.Bind ({ refined = Some _; _ }, _)
+    | Write ({ refined = Some _; _ }, _, _) ->
+        true
     | Branch (_, yes, no) -> List.exists needed yes || List.exists needed no
     | Loop (_, body) -> List.exists needed body
     | _ -> false
@@ -1627,7 +1641,7 @@ and type_lambda_scope (tc : Tctxt.t) enclosing_class (scope : exp node list) =
       let { elt = v; loc = _ } = en in
       match v with
       | Id i -> (
-          reject_gpu_function_value tc enclosing_class i en;
+          reject_function_value tc enclosing_class i en;
           check_shared_global_access tc en i;
           match Tctxt.lookup_option i tc with
           | Some (t, _) ->

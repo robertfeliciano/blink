@@ -92,6 +92,33 @@ let type_program source =
 
 let verify source = Verification.Flow.check_program (type_program source)
 
+let functions body =
+  verify
+    ({|
+  type Natural = { n: i32 | n >= 0 };
+  type Positive = { p: Natural | p > 0 };
+  type Zero = { z: i32 | z == 0 };
+|}
+   ^ body)
+
+let valid body = ignore (Frontend_test_support.get_ok (functions body))
+
+let invalid body expected =
+  match functions body with
+  | Ok _ -> assert_failure ("expected verification failure for " ^ body)
+  | Error e ->
+      Test_support.assert_diagnostic expected (Core.Error.to_string_hum e)
+
+let test_parameters _ =
+  valid "fun f(n: Positive) { const x: Natural = n - 1; }";
+  valid "fun f(n: Natural) { if n > 0 { n -= 1; } }";
+  valid "fun f(n: Natural) { n = 42; const p: Positive = n; }";
+  invalid "fun f(n: Natural) { n -= 1; }" [ "'Natural'"; "n = 0" ];
+  invalid "fun f(n: Natural) { const p: Positive = n; }"
+    [ "'Positive'"; "n = 0" ];
+  invalid "fun f(n: Positive) { while n > 0 { n -= 1; } }"
+    [ "'Positive'"; "n = 1" ]
+
 let test_structure _ =
   let open Typing.Typed_ast in
   let _, bodies =
@@ -455,6 +482,7 @@ let suite =
          "exact negative counterexample" >:: test_integer_precision;
          "translate typed predicates" >:: test_predicates;
          "reject unsupported operations" >:: test_unsupported;
+         "assume and preserve parameter refinements" >:: test_parameters;
          "record verification control flow" >:: test_structure;
          "check each refined write against the previous state"
          >:: test_mutable_refinements;

@@ -141,11 +141,16 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
   if Gpu.is_device_code execution_space then (
     List.iter (fun (ty, _) -> check_gpu_value tc fn ty) args';
     match frtyp' with RetVoid -> () | RetVal ty -> check_gpu_scalar fn ty);
-  if enclosing_class = None && Option.is_some (Tctxt.signature tc fname) then
-    type_error fn "Refined function bodies are not supported yet.";
+  let spec =
+    if enclosing_class = None then Tctxt.signature tc fname else None
+  in
+  if Option.is_some (Option.bind spec (fun s -> s.output)) then
+    type_error fn "Refined results are not supported yet.";
   let body_context =
     List.fold_left
-      (fun acc (ty, id) -> bind_parameter fn acc id ty)
+      (fun acc (ty, id) ->
+        let refined = Option.bind spec (fun s -> List.assoc id s.inputs) in
+        bind_parameter ?refined fn acc id ty)
       { tc with execution_space }
       args'
   in
