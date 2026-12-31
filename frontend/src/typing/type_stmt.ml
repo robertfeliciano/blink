@@ -341,6 +341,13 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
              ^ ", found void.")
         | None, RetVoid -> None
       in
+      let tc =
+        match (tc.result_refinement, expr, te_opt) with
+        | Some (name, target), Some source, Some elt ->
+            let site = Tctxt.scoped tc { source with elt } in
+            Tctxt.record tc (Check ("Return value of " ^ name, target, site))
+        | _ -> tc
+      in
       (Tctxt.record tc (Exit `Return), Typed_ast.Ret te_opt, true)
   | SCall (f, args) ->
       let typed_callee, arg_types, typed_args, ret =
@@ -1603,7 +1610,8 @@ and type_body tc names ret body enclosing_class =
     type_block tc ret body false enclosing_class
   in
   let rec needed = function
-    | Typed_ast.Bind ({ refined = Some _; _ }, _)
+    | Typed_ast.Check _
+    | Bind ({ refined = Some _; _ }, _)
     | Write ({ refined = Some _; _ }, _, _) ->
         true
     | Branch (_, yes, no) -> List.exists needed yes || List.exists needed no
@@ -1627,7 +1635,9 @@ and create_typed_lambda (lambda_node : exp node) (tc : Tctxt.t)
       tc args
   in
   let _, t_body, does_ret =
-    type_body ltc (List.map fst args) ret body enclosing_class
+    type_body
+      { ltc with result_refinement = None }
+      (List.map fst args) ret body enclosing_class
   in
   check_body_return_completeness lambda_node ret ~does_ret ~body_kind:"lambda";
   let lambda_typ = Typed_ast.(TRef (RFun (List.map snd args, ret))) in

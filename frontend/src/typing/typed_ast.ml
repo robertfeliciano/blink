@@ -196,6 +196,7 @@ type scoped_expression = { source : exp Ast.node; scope : (id * local) list }
 type loop_condition = While_guard of scoped_expression | Iterate of local
 
 type verification_step =
+  | Check of string * refined_type * scoped_expression
   | Bind of local * scoped_expression
   | Write of local * aop * scoped_expression
   | Branch of scoped_expression * verification_block * verification_block

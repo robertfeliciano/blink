@@ -85,8 +85,8 @@ let explain value target values =
       Printf.sprintf "Expression does not satisfy refinement '%s'.%s" target
         (counterexample values)
 
-let check_expression ?(display = Fun.id) (target : T.refined_type) loc facts
-    value =
+let check_expression ?(display = Fun.id) ?context (target : T.refined_type) loc
+    facts value =
   let rec verify = function
     | [] -> Ok ()
     | r :: rest -> (
@@ -102,7 +102,12 @@ let check_expression ?(display = Fun.id) (target : T.refined_type) loc facts
             | Counterexample values ->
                 failure loc
                   (Printf.sprintf "%s\nFailed predicate of '%s' at %s."
-                     (explain value target.name (display values))
+                     (match context with
+                     | None -> explain value target.name (display values)
+                     | Some label ->
+                         Printf.sprintf "%s does not satisfy refinement '%s'.%s"
+                           label target.name
+                           (counterexample (display values)))
                      r.alias
                      (Ast.Range.string_of_range r.predicate.loc))))
   in

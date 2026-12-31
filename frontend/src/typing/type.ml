@@ -144,14 +144,17 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
   let spec =
     if enclosing_class = None then Tctxt.signature tc fname else None
   in
-  if Option.is_some (Option.bind spec (fun s -> s.output)) then
-    type_error fn "Refined results are not supported yet.";
+  let result_refinement =
+    Option.map
+      (fun target -> (fname, target))
+      (Option.bind spec (fun s -> s.output))
+  in
   let body_context =
     List.fold_left
       (fun acc (ty, id) ->
         let refined = Option.bind spec (fun s -> List.assoc id s.inputs) in
         bind_parameter ?refined fn acc id ty)
-      { tc with execution_space }
+      { tc with execution_space; result_refinement }
       args'
   in
   let _tc_final, typed_body, does_ret =

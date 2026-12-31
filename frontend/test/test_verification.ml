@@ -119,6 +119,23 @@ let test_parameters _ =
   invalid "fun f(n: Positive) { while n > 0 { n -= 1; } }"
     [ "'Positive'"; "n = 1" ]
 
+let test_results _ =
+  valid "fun decrement(n: Positive) => Natural { return n - 1; }";
+  valid "fun clamp(n: i32) => Natural { if n < 0 { return 0; } return n; }";
+  valid "fun clamp(n: i32) => Natural { return n >= 0 ? n : 0; }";
+  valid "fun f(n: Natural) => Natural { if n < 0 { return -1; } return n; }";
+  valid
+    "fun f() => Natural { const g = fn[]() -> i32 { return -1; }; return 0; }";
+  invalid "fun decrement(n: Natural) => Natural { return n - 1; }"
+    [ "Return value of decrement"; "'Natural'"; "n = 0" ];
+  invalid "fun bad() => Natural { return -1; }"
+    [ "Return value of bad"; "'Natural'" ];
+  invalid "fun f(n: i32) => Natural { if n >= 0 { return n; } return -1; }"
+    [ "Return value of f" ];
+  invalid "fun f(n: i32) => Natural { while n < 0 { return n; } return 0; }"
+    [ "Return value of f" ];
+  invalid "fun f(n: i32) => Natural { return 4 / n; }" [ "Divisor may be zero" ]
+
 let test_structure _ =
   let open Typing.Typed_ast in
   let _, bodies =
@@ -483,6 +500,7 @@ let suite =
          "translate typed predicates" >:: test_predicates;
          "reject unsupported operations" >:: test_unsupported;
          "assume and preserve parameter refinements" >:: test_parameters;
+         "verify every reachable refined return" >:: test_results;
          "record verification control flow" >:: test_structure;
          "check each refined write against the previous state"
          >:: test_mutable_refinements;

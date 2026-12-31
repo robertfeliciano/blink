@@ -181,6 +181,32 @@ let unreachable state =
         { assumptions = assumptions state Facts.empty; goal = Bool false }
       = Verified
 
+(* A boundary proof uses the current path and bindings without creating a
+   local or strengthening the caller's knowledge of the checked value. *)
+let rec check state context target (site : T.scoped_expression) =
+  match site.source.elt with
+  | T.Conditional (guard, yes, no, _) ->
+      let at elt = { site with source = { site.source with elt } } in
+      let left, right = split state (Some (at guard)) in
+      check left context target (at yes);
+      check right context target (at no)
+  | expr -> (
+      let deps = ref Facts.empty in
+      let loc = site.source.loc in
+      let display = display state site in
+      try
+        let term = Symbolic.term (lookup state deps site) expr in
+        let facts = assumptions state !deps in
+        require (R.check_divisors ~display facts loc term);
+        require (R.check_expression ~display ~context target loc facts term)
+      with
+      | Symbolic.Unsupported _ when not (unreachable state) ->
+          require
+            (R.failure loc
+               (context ^ " requires a supported integer expression."))
+      | Symbolic.Unsupported _ -> ()
+      | Unproved _ when unreachable state -> ())
+
 let store state (local : T.local) op site =
   let name = fresh state local.name in
   let stored =
@@ -289,6 +315,9 @@ let rec block breaks state = function
   | step :: rest -> (
       let next =
         match step with
+        | T.Check (context, target, site) ->
+            check state context target site;
+            Some state
         | T.Bind (local, site) -> Some (store state local Eq site)
         | Write (local, op, site) -> Some (store state local op site)
         | Branch (guard, yes, no) ->
