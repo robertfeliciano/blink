@@ -65,9 +65,8 @@ let test_predicates _ =
     let expected =
       if valid then Verified else Counterexample [ ("v", value) ]
     in
-    match goal with
-    | Ok obligation -> assert_equal ~msg:source expected (prove obligation)
-    | Error msg -> assert_failure msg
+    let obligation = Frontend_test_support.get_ok goal in
+    assert_equal ~msg:source expected (prove obligation)
   in
   check "v >= 0 and v < 10" 0 true;
   check "v > 0 and v <= 10" 0 false;
@@ -111,6 +110,63 @@ let invalid body expected =
   | Ok _ -> assert_failure ("expected verification failure for " ^ body)
   | Error e ->
       Test_support.assert_diagnostic expected (Core.Error.to_string_hum e)
+
+let composition_types =
+  {|
+  type Negative = { x: i32 | x < 0 };
+  type Even = { y: i32 | y % 2 == 0 };
+  type PositiveEven = Positive and Even;
+  type NonZero = Positive or Negative;
+  type Odd = not Even;
+  type Either = Positive xor Even;
+|}
+
+let test_truth_tables _ =
+  let check formula values =
+    List.iter2
+      (fun n expected ->
+        let source =
+          Printf.sprintf "%s type Test = %s; fun main() { const x: Test = %d; }"
+            composition_types formula n
+        in
+        if expected then valid source
+        else invalid source [ "Failed predicate of 'Test'" ])
+      [ -3; -2; 0; 3; 4 ] values
+  in
+  check "Positive and Even" [ false; false; false; false; true ];
+  check "Positive or Even" [ false; true; true; true; true ];
+  check "not Even" [ true; false; false; true; false ];
+  check "Positive xor Even" [ false; true; true; true; false ];
+  check "not (Negative or Zero) and not Even"
+    [ false; false; false; true; false ]
+
+let test_negated_inheritance _ =
+  let types =
+    {|
+    type Small = { s: Natural | s <= 10 };
+    type Outside = not Small;
+    type Large = Outside and Natural;
+  |}
+  in
+  valid (types ^ "fun f() { const a: Outside = -1; const b: Large = 11; }");
+  invalid (types ^ "fun f() { const a: Outside = 0; }") [ "'Outside'" ];
+  valid (types ^ "fun f(v: Outside) { if v >= 0 { const p: Positive = v; } }")
+
+let test_composed_definedness _ =
+  let types = "type Div = { d: i32 | d / d == 1 }; " in
+  List.iter
+    (fun rhs ->
+      invalid
+        (types ^ "type Bad = " ^ rhs ^ "; fun f() { const x: Bad = 0; }")
+        [ "Failed predicate of 'Bad'" ])
+    [ "not Div"; "Zero or Div"; "Zero xor Div" ];
+  valid
+    (types
+   ^ "type Safe = Div and Natural; fun f(n: Safe) { const x: Positive = n; }");
+  invalid
+    "type Bit = { b: i32 | (b & 1) == 0 }; type T = Zero or Bit; fun f() { \
+     const x: T = 0; }"
+    [ "Unsupported integer expression" ]
 
 let test_parameters _ =
   valid "fun f(n: Positive) { const x: Natural = n - 1; }";
@@ -559,6 +615,9 @@ let suite =
          "exact negative counterexample" >:: test_integer_precision;
          "translate typed predicates" >:: test_predicates;
          "reject unsupported operations" >:: test_unsupported;
+         "composed truth tables" >:: test_truth_tables;
+         "negate all inherited predicates" >:: test_negated_inheritance;
+         "definedness under logical composition" >:: test_composed_definedness;
          "assume and preserve parameter refinements" >:: test_parameters;
          "verify every reachable refined return" >:: test_results;
          "check direct arguments at evaluation" >:: test_arguments;

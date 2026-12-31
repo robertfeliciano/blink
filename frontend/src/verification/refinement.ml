@@ -8,18 +8,40 @@ let failure loc message =
     (Core.Error.of_string
        ("Verification " ^ Typing.Type_util.format_error loc message))
 
-let translate binder (r : T.refinement) =
-  match r.predicate.elt with
-  | T.Predicate (name, expr) -> (
-      let lookup id =
-        if id = name then (binder, None) else Symbolic.unsupported ()
-      in
-      try Ok (Symbolic.predicate (Symbolic.term lookup) expr)
-      with Unsupported message -> Error message)
-  | Reference _ | Negate _ | Combine _ ->
-      Error "Unsupported refinement composition."
-
 let ( let* ) = Result.bind
+
+(* All leaves describe the same value, even when each alias uses a different
+   binder. Keep inherited predicates inside their operand before negation. *)
+let translate binder (r : T.refinement) =
+  let rec formula (node : T.formula Ast.node) =
+    match node.elt with
+    | T.Predicate (name, expr) -> (
+        let lookup id =
+          if id = name then (binder, None) else Symbolic.unsupported ()
+        in
+        try Ok (Symbolic.predicate (Symbolic.term lookup) expr)
+        with Unsupported message -> failure node.loc message)
+    | Reference clauses -> conjunction clauses
+    | Negate operand ->
+        let* p = formula operand in
+        Ok (Not p)
+    | Combine (op, left, right) ->
+        let* a = formula left in
+        let* b = formula right in
+        Ok
+          (match op with
+          | Ast.TypeAnd -> And (a, b)
+          | TypeOr -> Or (a, b)
+          | TypeXor -> Xor (a, b))
+  and conjunction = function
+    | [] -> assert false
+    | [ clause ] -> formula clause.T.predicate
+    | clause :: rest ->
+        let* p = formula clause.T.predicate in
+        let* q = conjunction rest in
+        Ok (And (p, q))
+  in
+  formula r.predicate
 
 let with_assumptions binder assumptions r =
   let* goal = translate binder r in
@@ -32,10 +54,9 @@ let input_assumptions acc (id, (ty : T.refined_type)) =
   let lower, upper = Typing.Type_util.integer_bounds ty.base in
   let rec collect acc = function
     | [] -> Ok acc
-    | r :: rest -> (
-        match translate binder r with
-        | Ok fact -> collect (fact :: acc) rest
-        | Error message -> failure r.predicate.loc message)
+    | r :: rest ->
+        let* fact = translate binder r in
+        collect (fact :: acc) rest
   in
   collect
     (Ge (binder, Int lower) :: Ge (Int upper, binder) :: acc)
@@ -90,25 +111,23 @@ let check_expression ?(display = Fun.id) ?context (target : T.refined_type) loc
   let rec verify = function
     | [] -> Ok ()
     | r :: rest -> (
-        match with_assumptions value facts r with
-        | Error message -> failure r.T.predicate.loc message
-        | Ok goal -> (
-            match Z3_solver.prove goal with
-            | Verified -> verify rest
-            | Unknown reason ->
-                failure loc
-                  (Printf.sprintf "Could not verify refinement '%s': %s" r.alias
-                     reason)
-            | Counterexample values ->
-                failure loc
-                  (Printf.sprintf "%s\nFailed predicate of '%s' at %s."
-                     (match context with
-                     | None -> explain value target.name (display values)
-                     | Some label ->
-                         Printf.sprintf "%s does not satisfy refinement '%s'.%s"
-                           label target.name
-                           (counterexample (display values)))
-                     r.alias
-                     (Ast.Range.string_of_range r.predicate.loc))))
+        let* goal = with_assumptions value facts r in
+        match Z3_solver.prove goal with
+        | Verified -> verify rest
+        | Unknown reason ->
+            failure loc
+              (Printf.sprintf "Could not verify refinement '%s': %s" r.alias
+                 reason)
+        | Counterexample values ->
+            failure loc
+              (Printf.sprintf "%s\nFailed predicate of '%s' at %s."
+                 (match context with
+                 | None -> explain value target.name (display values)
+                 | Some label ->
+                     Printf.sprintf "%s does not satisfy refinement '%s'.%s"
+                       label target.name
+                       (counterexample (display values)))
+                 r.alias
+                 (Ast.Range.string_of_range r.predicate.loc)))
   in
   verify target.predicates
