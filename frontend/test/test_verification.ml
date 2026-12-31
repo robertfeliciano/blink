@@ -49,7 +49,7 @@ let refinement source =
   let program =
     Frontend_test_support.parse_exn ("type Test = { v: i64 | " ^ source ^ " };")
   in
-  let _, aliases = Typing.Type_aliases.expand program in
+  let _, aliases, _ = Typing.Type_aliases.expand program in
   match Hashtbl.find aliases "Test" with
   | _, [ r ] -> r
   | _ -> assert_failure "expected a single predicate"

@@ -141,6 +141,8 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
   if Gpu.is_device_code execution_space then (
     List.iter (fun (ty, _) -> check_gpu_value tc fn ty) args';
     match frtyp' with RetVoid -> () | RetVal ty -> check_gpu_scalar fn ty);
+  if enclosing_class = None && Option.is_some (Tctxt.signature tc fname) then
+    type_error fn "Refined function bodies are not supported yet.";
   let body_context =
     List.fold_left
       (fun acc (ty, id) -> bind_parameter fn acc id ty)
@@ -1044,7 +1046,7 @@ let type_program ?(cuda_enabled = false)
     ?(optimization_level = Util.Optimization_level.default) prog =
   let cuda_enabled = cuda_enabled || Ast.cuda_enabled prog in
   let gpu_functions = validate_gpu_annotations prog in
-  let prog, aliases = Type_aliases.expand prog in
+  let prog, aliases, signatures = Type_aliases.expand prog in
   let functions, classes, prototypes, _ = Ast.partition_declarations prog in
   let nominals =
     Nominal_generics.create classes (Ast.interface_declarations prog)
@@ -1063,7 +1065,7 @@ let type_program ?(cuda_enabled = false)
     let concrete = Nominal_generics.prepare nominals prog in
     (* A new nominal instance restarts typing. Only keep obligations from
        the successful pass, including those in concrete generic bodies. *)
-    let refinements = { aliases; next_uid = 0; bodies = [] } in
+    let refinements = { aliases; signatures; next_uid = 0; bodies = [] } in
     try
       let typed =
         type_concrete_program nominals ~gpu_functions ~cuda_enabled ~refinements

@@ -108,12 +108,30 @@ type Natural = { v: Number | v >= 0 };
 type Number = i64;|}
   in
   ignore (type_program source);
-  let _, aliases = Typing.Type_aliases.expand (parse source) in
+  let _, aliases, _ = Typing.Type_aliases.expand (parse source) in
   let base, predicates = Hashtbl.find aliases "Positive" in
   assert_equal (TInt (TSigned Ti64)) base;
   assert_equal
     [ ("Positive", "n"); ("Natural", "v") ]
     (List.map (fun (r : T.refinement) -> (r.alias, r.binder)) predicates)
+
+let test_signature _ =
+  let program =
+    parse
+      {|type Natural = { n: i32 | n >= 0 };
+    type Positive = { p: Natural | p > 0 };
+    type Alias = Positive;
+    fun prev(value: Alias) => Natural;
+    fun prev(n: Positive) => Natural { return n - 1; }|}
+  in
+  let _, _, signatures = Typing.Type_aliases.expand program in
+  let signature = Hashtbl.find signatures "prev" in
+  let names (r : T.refined_type option) =
+    List.map (fun (p : T.refinement) -> p.alias) (Option.get r).predicates
+  in
+  assert_equal [ "Positive"; "Natural" ]
+    (names (List.assoc "n" signature.inputs));
+  assert_equal [ "Natural" ] (names signature.output)
 
 let test_parser_boundaries _ =
   List.iter assert_parse_error
@@ -228,8 +246,20 @@ let suite =
            "type N = { v: i32 | v >= 0 }; let x: N = 1;";
          rejects "module constant" "local integer"
            "type N = { v: i32 | v >= 0 }; const x: N = 1;";
-         rejects "parameter" "local integer"
-           "type N = { v: i32 | v >= 0 }; fun f(n: N) {}";
+         "refined signature" >:: test_signature;
+         rejects "parameter mismatch" "Mismatched refinements"
+           "type N = { v: i32 | v >= 0 }; fun f(n: i32); fun f(n: N) {}";
+         rejects "result mismatch" "Mismatched refinements"
+           "type N = { v: i32 | v >= 0 }; fun f() => N; fun f() => i32 {return \
+            -1;}";
+         rejects "external signature" "Blink host function"
+           "type N = { v: i32 | v >= 0 }; @C fun f(n: N);";
+         rejects "generic signature" "non-generic"
+           "type N = { v: i32 | v >= 0 }; fun f<T>(n: N, x: T) {}";
+         rejects "duplicate parameter name" "distinct parameter names"
+           "type N = { v: i32 | v >= 0 }; fun f(n: N, n: i32) {}";
+         rejects "main input" "main cannot require"
+           "type N = { v: i32 | v >= 0 }; fun main(n: N) {}";
          rejects "cast" "local integer"
            "type N = { v: i32 | v >= 0 }; fun main() { const x = 1 as N; }";
          rejects "GPU local" "host-only"

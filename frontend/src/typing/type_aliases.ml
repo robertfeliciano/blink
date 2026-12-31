@@ -62,7 +62,9 @@ let expand (Prog (directives, declarations)) =
         match named stack name with
         | base, [] -> base
         | _, _ ->
-            type_error name "Refinement types require a local integer binding.")
+            type_error name
+              "Refinement types require a local integer binding or a direct \
+               host function signature.")
     | TRef (RGeneric (name, args)) ->
         if Hashtbl.mem aliases (show_qualified_name name) then
           type_error name
@@ -115,6 +117,75 @@ let expand (Prog (directives, declarations)) =
         match named [] name with base, [] -> base | _, _ -> t)
     | t -> expand t
   in
+  (* Resolve direct signature slots before mapping the rest of the declaration.
+     Ordinary type checking and lowering only need their integer bases. *)
+  let signatures = Hashtbl.create 16 in
+  let seen = Hashtbl.create 16 in
+  let slot = function
+    | TRef (RClass name) as t -> (
+        match named [] name with
+        | (TInt base as ty), (_ :: _ as predicates) ->
+            ( ty,
+              Some
+                Typed_ast.
+                  {
+                    name = show_qualified_name name;
+                    base = Conversions.convert_int_ty base;
+                    predicates;
+                  } )
+        | _ -> (t, None))
+    | t -> (t, None)
+  in
+  let signature node definition fname params annotations args ret =
+    let args, inputs =
+      List.split
+        (List.map
+           (fun (ty, id) ->
+             let base, spec = slot ty in
+             ((base, id), (id, spec)))
+           args)
+    in
+    let ret, output =
+      match ret with
+      | RetVoid -> (RetVoid, None)
+      | RetVal ty ->
+          let base, spec = slot ty in
+          (RetVal base, spec)
+    in
+    let predicates =
+      Option.map (fun (r : Typed_ast.refined_type) -> r.predicates)
+    in
+    let refined_inputs = List.exists (fun (_, r) -> Option.is_some r) inputs in
+    let shape =
+      if refined_inputs || Option.is_some output then
+        Some (List.map (fun (_, r) -> predicates r) inputs, predicates output)
+      else None
+    in
+    (match Hashtbl.find_opt seen fname with
+    | Some previous when previous <> shape ->
+        type_error node
+          ("Mismatched refinements in declarations of " ^ fname ^ ".")
+    | _ -> Hashtbl.replace seen fname shape);
+    if Option.is_some shape then (
+      if
+        List.length (List.sort_uniq String.compare (List.map fst inputs))
+        <> List.length inputs
+      then type_error node "Refined functions require distinct parameter names.";
+      if
+        params <> []
+        || has_annotation "C" annotations
+        || List.exists
+             (fun (name, _) -> Option.is_some (Util.Gpu.annotation name.elt))
+             annotations
+      then
+        type_error node
+          "Refined signatures require a non-generic Blink host function.";
+      if fname = "main" && refined_inputs then
+        type_error node "main cannot require refined arguments.";
+      if definition || not (Hashtbl.mem signatures fname) then
+        Hashtbl.replace signatures fname Tctxt.{ inputs; output });
+    (args, ret)
+  in
   let map item =
     let declaration =
       match item.elt.declaration with
@@ -134,8 +205,22 @@ let expand (Prog (directives, declarations)) =
                     };
                 };
             }
-      | Function fn -> Function (map_fdecl_types ~local_ty expand fn)
-      | Prototype pn -> Prototype (map_proto_types expand pn)
+      | Function fn ->
+          let f = fn.elt in
+          let args, frtyp =
+            signature fn true f.fname f.type_params f.annotations f.args f.frtyp
+          in
+          Function
+            (map_fdecl_types ~local_ty expand
+               { fn with elt = { f with args; frtyp } })
+      | Prototype pn ->
+          let p = pn.elt in
+          let args, frtyp =
+            signature pn false p.fname p.type_params p.annotations p.args
+              p.frtyp
+          in
+          Prototype
+            (map_proto_types expand { pn with elt = { p with args; frtyp } })
       | Class cn -> Class (map_cdecl_types ~local_ty expand cn)
       | Interface i -> Interface (map_idecl_types expand i)
       | Global gn ->
@@ -147,6 +232,6 @@ let expand (Prog (directives, declarations)) =
     in
     { item with elt = { item.elt with declaration } }
   in
-  try (Prog (directives, List.map map declarations), complete)
+  try (Prog (directives, List.map map declarations), complete, signatures)
   with InvalidObjectType loc ->
     type_error { elt = (); loc } "Object construction requires a class type."

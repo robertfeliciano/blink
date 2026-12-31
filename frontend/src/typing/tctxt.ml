@@ -16,7 +16,13 @@ type class_ctxt =
 
 type interface_info = { fields : ifield list; methods : method_header list }
 
+type signature = {
+  inputs : (id * refined_type option) list;
+  output : refined_type option;
+}
+
 type refinements = {
+  signatures : (id, signature) Hashtbl.t;
   aliases : (id, Ast.ty * refinement list) Hashtbl.t;
   mutable next_uid : int;
   mutable bodies : verification_body list;
@@ -88,6 +94,10 @@ let add_local ?refined (c : t) id binding =
   in
   let local = { uid; name = id; binding; refined } in
   { c with locals = (id, local) :: c.locals }
+
+let signature c name =
+  Option.bind c.refinements (fun state ->
+      Hashtbl.find_opt state.signatures name)
 
 let record c step = { c with verification = step :: c.verification }
 let scoped c source = { source; scope = c.locals }
