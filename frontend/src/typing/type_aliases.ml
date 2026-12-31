@@ -1,7 +1,7 @@
 open Ast
 open Type_util
 
-let type_refinement alias base refinement =
+let type_refinement context alias base refinement =
   let binder = refinement.elt.binder.elt in
   let ty =
     match base with
@@ -9,7 +9,7 @@ let type_refinement alias base refinement =
     | _ ->
         type_error alias.elt.target "Refinements require an integer base type."
   in
-  let context = Tctxt.add_local Tctxt.empty binder (ty, true) in
+  let context = Tctxt.add_local context binder (ty, true) in
   let predicate = refinement.elt.predicate in
   let expr, result = Type_stmt.type_exp context predicate None in
   if result <> Typed_ast.TBool then
@@ -53,6 +53,7 @@ let expand (Prog (directives, declarations)) =
         name)
     declarations;
   let complete = Hashtbl.create (Hashtbl.length aliases) in
+  let pure_context = ref Tctxt.empty in
   let rec ty stack = function
     | TUnique t -> TUnique (ty stack t)
     | TBorrow (k, t) -> TBorrow (k, ty stack t)
@@ -132,7 +133,7 @@ let expand (Prog (directives, declarations)) =
         let predicates =
           match alias.elt.refinement with
           | None -> inherited
-          | Some r -> type_refinement alias base r :: inherited
+          | Some r -> type_refinement !pure_context alias base r :: inherited
         in
         let expanded = (base, predicates) in
         Hashtbl.add complete name expanded;
@@ -165,6 +166,11 @@ let expand (Prog (directives, declarations)) =
         | _ -> (t, None))
     | t -> (t, None)
   in
+  (* Register scalar headers before typing predicates, in any declaration
+     order. Pure signatures cannot depend on predicates themselves. *)
+  pure_context :=
+    Purity.headers declarations (fun t ->
+        match slot t with _, Some _ -> None | _, None -> Some (expand t));
   let signature node definition fname params annotations args ret =
     let args, inputs =
       List.split

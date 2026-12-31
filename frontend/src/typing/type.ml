@@ -1054,7 +1054,7 @@ let type_program ?(cuda_enabled = false)
   let cuda_enabled = cuda_enabled || Ast.cuda_enabled prog in
   let gpu_functions = validate_gpu_annotations prog in
   let prog, aliases, signatures = Type_aliases.expand prog in
-  Purity.validate prog aliases signatures;
+  Purity.validate prog aliases;
   let functions, classes, prototypes, _ = Ast.partition_declarations prog in
   let nominals =
     Nominal_generics.create classes (Ast.interface_declarations prog)

@@ -24,6 +24,7 @@ type refinements = {
 }
 
 type t = {
+  in_predicate : bool;
   refinements : refinements option;
   verification : verification_block;
   calls : verification_block ref option;
@@ -44,6 +45,7 @@ type t = {
 
 let empty =
   {
+    in_predicate = false;
     refinements = None;
     verification = [];
     calls = None;

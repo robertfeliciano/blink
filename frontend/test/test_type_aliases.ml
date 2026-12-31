@@ -135,7 +135,8 @@ let test_refinement_errors _ =
     [
       "type Bad = { v: i32 | w >= 0 };";
       "type Bad = { v: i32 | true };";
-      "type Bad = { v: i32 | check(v) };";
+      "type Bad = { v: i32 | check(v, other) };";
+      "type Bad = { v: i32 | check(1) };";
       "type Bad = { v: i32 v >= 0 };";
       "type Bad = { v: i32 | };";
       "type Bad = { v: i32 | v >= 0 }";

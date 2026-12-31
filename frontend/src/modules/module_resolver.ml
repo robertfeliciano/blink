@@ -419,12 +419,17 @@ let resolve graph : (program, diagnostic) result =
           let declaration =
             match node.elt.declaration with
             | TypeAlias value ->
+                let resolve r =
+                  let locals = Names.singleton r.elt.binder.elt in
+                  let predicate = exp Names.empty locals r.elt.predicate in
+                  { r with elt = { r.elt with predicate } }
+                in
                 TypeAlias
                   {
                     value with
                     elt =
                       {
-                        value.elt with
+                        refinement = Option.map resolve value.elt.refinement;
                         aname = { value.elt.aname with elt = identity };
                         target = map_alias_target ty value.elt.target;
                       };

@@ -1280,6 +1280,10 @@ and type_call ?expected tc node f args from_exp enclosing_class =
     | Error message -> type_error node message
   in
   match (gpu_function, f.elt) with
+  | _, Id name
+    when tc.in_predicate && Option.is_none (Tctxt.lookup_global_option name tc)
+    ->
+      type_error f "Refinement predicates can call only pure functions."
   | _ when is_gpu_sync tc enclosing_class f ->
       require_gpu_context tc node "sync()";
       require_cuda_target tc node "sync()";

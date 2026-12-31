@@ -12,7 +12,8 @@ let ( let* ) = Result.bind
 
 (* All leaves describe the same value, even when each alias uses a different
    binder. Keep inherited predicates inside their operand before negation. *)
-let translate binder (r : T.refinement) =
+let translate ?pure binder (r : T.refinement) =
+  let call = Option.map Pure.call pure in
   let rec formula (node : T.formula Ast.node) =
     match node.elt with
     | T.Predicate (name, expr) -> (
@@ -20,7 +21,7 @@ let translate binder (r : T.refinement) =
           if id = name then Symbolic.Value (Integer, binder, None)
           else Symbolic.unsupported ()
         in
-        try Ok (Symbolic.boolean (Symbolic.translate lookup expr))
+        try Ok (Symbolic.boolean (Symbolic.translate ?call lookup expr))
         with Unsupported message -> failure node.loc message)
     | Reference clauses -> conjunction clauses
     | Negate operand ->
@@ -44,19 +45,19 @@ let translate binder (r : T.refinement) =
   in
   formula r.predicate
 
-let with_assumptions binder assumptions r =
-  let* goal = translate binder r in
+let with_assumptions ?pure binder assumptions r =
+  let* goal = translate ?pure binder r in
   Ok { assumptions; goal }
 
 (* These facts hold for every inhabitant of the declared type. The
    initializer equations below further constrain this particular value. *)
-let input_assumptions acc (id, (ty : T.refined_type)) =
+let input_assumptions ?pure acc (id, (ty : T.refined_type)) =
   let binder = Var (Integer, id) in
   let lower, upper = Typing.Type_util.integer_bounds ty.base in
   let rec collect acc = function
     | [] -> Ok acc
     | r :: rest ->
-        let* fact = translate binder r in
+        let* fact = translate ?pure binder r in
         collect (fact :: acc) rest
   in
   collect
@@ -95,12 +96,12 @@ let explain value target values =
       Printf.sprintf "Expression does not satisfy refinement '%s'.%s" target
         (counterexample values)
 
-let check_expression ?(display = Fun.id) ?context (target : T.refined_type) loc
-    facts value =
+let check_expression ?pure ?(display = Fun.id) ?context
+    (target : T.refined_type) loc facts value =
   let rec verify = function
     | [] -> Ok ()
     | r :: rest -> (
-        let* goal = with_assumptions value facts r in
+        let* goal = with_assumptions ?pure value facts r in
         match Z3_solver.prove goal with
         | Verified -> verify rest
         | Unknown reason ->

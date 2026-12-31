@@ -130,6 +130,27 @@ let invalid body expected =
   | Error e ->
       Test_support.assert_diagnostic expected (Core.Error.to_string_hum e)
 
+let test_pure_predicates _ =
+  let digits =
+    {|
+    type Digit = { v:char | isDigit(v) };
+    type Byte = char;
+    pure fun isDigit(c:Byte) => bool {return between(c, '0', '9');}
+    pure fun between(x:Byte, low:Byte, high:Byte) => bool {
+      return x >= low and x <= high;
+    }
+  |}
+  in
+  valid (digits ^ "fun f() => Digit {return '7';}");
+  invalid (digits ^ "fun f() => Digit {return 'a';}") [ "'Digit'" ];
+  valid
+    (digits
+   ^ "type High = {x:char | x >= '0'}; fun f(d:Digit) => High {return d;}");
+  valid
+    "type N = {x:i32 | positive(inc(x))}; pure fun inc(x:i32)=>i32{return \
+     x+1;} pure fun positive(x:i32)=>bool{return x>0;} fun \
+     f(x:N)=>Natural{return x;}"
+
 let composition_types =
   {|
   type Negative = { x: i32 | x < 0 };
@@ -791,6 +812,7 @@ let suite =
          "difference with and without a premise" >:: test_difference;
          "signed arithmetic and possible zero divisors" >:: test_arithmetic;
          "exact negative counterexample" >:: test_integer_precision;
+         "pure refinement predicates" >:: test_pure_predicates;
          "translate typed predicates" >:: test_predicates;
          "reject unsupported operations" >:: test_unsupported;
          "composed truth tables" >:: test_truth_tables;

@@ -73,10 +73,8 @@ let check_body visit aliases (fn : fdecl node) =
   in
   block (List.map snd fn.elt.args) fn.elt.body
 
-let validate prog aliases signatures =
-  let fns, classes, protos, _ = partition_declarations prog in
-  let functions = Hashtbl.create 16 in
-  let header node name annotations params args result =
+let headers declarations resolve =
+  let header node annotations params args result =
     if
       params <> []
       || has_annotation "C" annotations
@@ -85,29 +83,51 @@ let validate prog aliases signatures =
            annotations
     then
       type_error node "Pure functions must be non-generic Blink host functions.";
-    if Hashtbl.mem signatures name then
-      type_error node "Pure function signatures cannot contain refinements.";
     if
       List.length (List.sort_uniq String.compare (List.map snd args))
       <> List.length args
     then type_error node "Pure functions require distinct parameter names.";
-    List.iter (fun (ty, _) -> scalar node ty) args;
-    match result with
-    | RetVal ty -> scalar node ty
-    | RetVoid -> type_error node "A pure function must return a value."
+    let base ty =
+      match resolve ty with
+      | None ->
+          type_error node "Pure function signatures cannot contain refinements."
+      | Some ty ->
+          scalar node ty;
+          ty
+    in
+    let args = List.map (fun (ty, id) -> (base ty, id)) args in
+    let ret =
+      match result with
+      | RetVal ty -> RetVal (base ty)
+      | RetVoid -> type_error node "A pure function must return a value."
+    in
+    validate_and_convert_function_ty node Tctxt.empty args ret
   in
+  List.fold_left
+    (fun context item ->
+      match item.elt.declaration with
+      | Function fn when fn.elt.pure ->
+          let f = fn.elt in
+          let ty = header fn f.annotations f.type_params f.args f.frtyp in
+          Tctxt.add_global context f.fname (ty, false)
+      | Prototype pn when pn.elt.pure ->
+          let p = pn.elt in
+          ignore (header pn p.annotations p.type_params p.args p.frtyp);
+          context
+      | _ -> context)
+    { Tctxt.empty with in_predicate = true }
+    declarations
+
+let validate prog aliases =
+  let fns, classes, protos, _ = partition_declarations prog in
+  let functions = Hashtbl.create 16 in
   List.iter
     (fun (fn : fdecl node) ->
-      let f = fn.elt in
-      if f.pure then (
-        header fn f.fname f.annotations f.type_params f.args f.frtyp;
-        Hashtbl.replace functions f.fname fn))
+      if fn.elt.pure then Hashtbl.replace functions fn.elt.fname fn)
     fns;
   List.iter
     (fun (pn : proto node) ->
       let p = pn.elt in
-      if p.pure then
-        header pn p.fname p.annotations p.type_params p.args p.frtyp;
       if p.pure <> Hashtbl.mem functions p.fname then
         type_error pn "Pure prototypes and definitions must agree on purity.")
     protos;

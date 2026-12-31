@@ -11,6 +11,7 @@ type path = { active : predicate; evidence : predicate list Facts.t }
 type slot = { local : T.local; stored : value Lazy.t }
 
 type state = {
+  pure : Pure.functions;
   signatures : (T.id, T.signature) Hashtbl.t;
   env : slot Env.t;
   serial : int ref;
@@ -27,7 +28,7 @@ let fresh state id =
   incr state.serial;
   Printf.sprintf "%s$%d" id !(state.serial)
 
-let input name (ty : T.ty) refined =
+let input state name (ty : T.ty) refined =
   match ty with
   | TBool ->
       {
@@ -38,7 +39,8 @@ let input name (ty : T.ty) refined =
       let term = Var (Integer, name) in
       let constraints =
         match refined with
-        | Some target -> require (R.input_assumptions [] (name, target))
+        | Some target ->
+            require (R.input_assumptions ~pure:state.pure [] (name, target))
         | None ->
             let lo, hi = Typing.Type_util.integer_bounds base in
             [ Ge (term, Int lo); Ge (Int hi, term) ]
@@ -49,15 +51,17 @@ let input name (ty : T.ty) refined =
       }
   | _ -> Symbolic.unsupported ()
 
-let unknown name (local : T.local) =
-  input name (fst local.binding) local.refined
+let unknown state name (local : T.local) =
+  input state name (fst local.binding) local.refined
 
 let forget state (local : T.local) =
   let name = fresh state local.name in
   {
     state with
     env =
-      Env.add local.uid { local; stored = lazy (unknown name local) } state.env;
+      Env.add local.uid
+        { local; stored = lazy (unknown state name local) }
+        state.env;
   }
 
 let read state facts (local : T.local) =
@@ -84,7 +88,7 @@ let translate state deps (site : T.scoped_expression) =
         Option.bind (Hashtbl.find_opt state.signatures name)
           (fun (spec : T.signature) -> spec.output)
     in
-    let result = input (fresh state name) ty output in
+    let result = input state (fresh state name) ty output in
     deps := union !deps result.facts;
     result.scalar
   in
@@ -190,8 +194,9 @@ let evaluate state (local : T.local) name op (site : T.scoped_expression) =
   match local.refined with
   | Some target ->
       require
-        (R.check_expression ~display target loc facts (Symbolic.integer value));
-      define (require (R.input_assumptions [] (name, target)))
+        (R.check_expression ~pure:state.pure ~display target loc facts
+           (Symbolic.integer value));
+      define (require (R.input_assumptions ~pure:state.pure [] (name, target)))
   | None -> (
       match expr with
       | (Int _ | Bool _ | Var _) when snd local.binding ->
@@ -223,7 +228,9 @@ let rec check state context target (site : T.scoped_expression) =
         let term = Symbolic.integer (translate state deps site expr) in
         let facts = assumptions state !deps in
         require (R.check_divisors ~display facts loc term);
-        require (R.check_expression ~display ~context target loc facts term)
+        require
+          (R.check_expression ~pure:state.pure ~display ~context target loc
+             facts term)
       with
       | Symbolic.Unsupported _ when not (unreachable state) ->
           require
@@ -240,8 +247,8 @@ let store state (local : T.local) op site =
       | Symbolic.Unsupported message ->
           if Option.is_some local.refined && not (unreachable state) then
             require (R.failure site.source.loc message)
-          else unknown name local
-      | Unproved _ when unreachable state -> unknown name local)
+          else unknown state name local
+      | Unproved _ when unreachable state -> unknown state name local)
   in
   if Option.is_some local.refined then ignore (Lazy.force stored);
   { state with env = Env.add local.uid { local; stored } state.env }
@@ -390,10 +397,11 @@ and loop state checks kind body =
     (fun acc exit -> join state acc (Some exit))
     (Some skipped) (finished :: !breaks)
 
-let check_body (body : T.verification_body) =
+let check_body pure (body : T.verification_body) =
   let state =
     List.fold_left bind_input
       {
+        pure;
         signatures = body.signatures;
         env = Env.empty;
         serial = ref 0;
@@ -405,6 +413,6 @@ let check_body (body : T.verification_body) =
 
 let check_program ((program : T.program), bodies) =
   try
-    List.iter check_body bodies;
+    List.iter (check_body (Pure.collect program)) bodies;
     Ok program
   with Unproved e -> Error e

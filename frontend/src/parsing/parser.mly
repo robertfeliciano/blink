@@ -16,6 +16,8 @@ let refinement binder predicate =
         true
     | Bool _ | Int _ | Float _ | Char _ -> false
     | Uop (_, operand) -> check operand
+    | Call ({ elt = Id _ | Proj ({ elt = Id _; _ }, _); _ }, args) ->
+        List.fold_left (fun used arg -> check arg || used) false args
     | Bop (_, left, right) ->
         let left_uses_binder = check left in
         check right || left_uses_binder

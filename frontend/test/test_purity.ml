@@ -43,6 +43,13 @@ let suite =
          accepts ~filename "nested forward calls"
            "pure fun f(x:i32) => i32 {return g(g(x));} pure fun g(x:i32) => \
             i32 {return x+1;}";
+         rejects "ordinary predicate call" "only pure functions"
+           "type N = {x:i32 | ok(x)}; fun ok(x:i32) => bool {return x>0;}";
+         rejects "predicate arity" "number of arguments"
+           "type N = {x:i32 | ok(x, x)}; pure fun ok(x:i32) => bool {return \
+            x>0;}";
+         rejects "predicate result" "must have type bool"
+           "type N = {x:i32 | id(x)}; pure fun id(x:i32) => i32 {return x;}";
          rejects "self recursion" "f -> f"
            "pure fun f(x:i32) => i32 {if false {return f(x);} return x;}";
          rejects "mutual recursion" "f -> g -> h -> f"
