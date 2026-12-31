@@ -26,9 +26,9 @@ let prove { assumptions; goal } =
      fun sort name ->
       match Variables.find_opt name !variables with
       | Some (Variable (prior, value)) -> (
-          match (sort, prior) with
-          | Integer, Integer | Boolean, Boolean -> value
-          | _ -> raise (Error ("Conflicting sorts for " ^ name)))
+          match same_sort sort prior with
+          | Some Same -> value
+          | None -> raise (Error ("Conflicting sorts for " ^ name)))
       | None ->
           let value =
             match sort with

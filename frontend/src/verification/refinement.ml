@@ -17,9 +17,10 @@ let translate binder (r : T.refinement) =
     match node.elt with
     | T.Predicate (name, expr) -> (
         let lookup id =
-          if id = name then (binder, None) else Symbolic.unsupported ()
+          if id = name then Symbolic.Value (Integer, binder, None)
+          else Symbolic.unsupported ()
         in
-        try Ok (Symbolic.predicate (Symbolic.term lookup) expr)
+        try Ok (Symbolic.boolean (Symbolic.translate lookup expr))
         with Unsupported message -> failure node.loc message)
     | Reference clauses -> conjunction clauses
     | Negate operand ->

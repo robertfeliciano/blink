@@ -2,6 +2,16 @@
     constraints on mathematical integers, not separate solver sorts. *)
 type _ sort = Integer : Z.t sort | Boolean : bool sort
 
+(* Matching Same lets OCaml use two separately packed values together. *)
+type (_, _) equality = Same : ('a, 'a) equality
+
+let same_sort : type a b. a sort -> b sort -> (a, b) equality option =
+ fun a b ->
+  match (a, b) with
+  | Integer, Integer -> Some Same
+  | Boolean, Boolean -> Some Same
+  | _ -> None
+
 type _ expr =
   | Var : 'a sort * string -> 'a expr
   | Int : Z.t -> Z.t expr

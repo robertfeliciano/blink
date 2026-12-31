@@ -283,13 +283,14 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       in
       let tc' =
         match ty with
-        | Typed_ast.TInt base ->
+        | ty when Typed_ast.symbolic_scalar ty ->
             let loc = match init with Some e -> e.loc | None -> stmt_n.loc in
             let source = { elt = te; loc } in
             let refined =
-              Option.map
-                (fun (name, predicates) -> Typed_ast.{ name; base; predicates })
-                refinement
+              match (ty, refinement) with
+              | Typed_ast.TInt base, Some (name, predicates) ->
+                  Some Typed_ast.{ name; base; predicates }
+              | _ -> None
             in
             let next = Tctxt.add_local ?refined tc i (ty, const) in
             Tctxt.record next
@@ -315,7 +316,7 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       let op = convert_aop op in
       let tc =
         match tlhs with
-        | Typed_ast.Id (id, TInt _) -> (
+        | Typed_ast.Id (id, ty) when Typed_ast.symbolic_scalar ty -> (
             match List.assoc_opt id tc.locals with
             | Some local ->
                 let loc = if op = Typed_ast.Eq then rhs.loc else stmt_n.loc in

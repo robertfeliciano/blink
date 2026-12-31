@@ -500,6 +500,67 @@ let test_guards _ =
   fails "const q = x / x; if x != 0 { const p: Positive = q; }"
     "Divisor may be zero"
 
+let test_symbolic_sorts _ =
+  let module S = Verification.Symbolic in
+  let flag = S.Value (Boolean, Bool true, Some true) in
+  let n = S.Value (Integer, Int Z.one, Some Z.one) in
+  let rejects f =
+    match f () with
+    | exception S.Unsupported _ -> ()
+    | _ -> assert_failure "expected a sort mismatch"
+  in
+  rejects (fun () -> S.equation n flag);
+  rejects (fun () -> S.merged "mixed" flag n);
+  rejects (fun () -> S.integer flag);
+  rejects (fun () -> S.boolean n)
+
+let test_boolean_guards _ =
+  passes "const ok = x > 0; if ok { const p: Positive = x; }";
+  passes "const neg = x < 0; if not neg { const n: Natural = x; }";
+  passes
+    "const ok = x > 0; const copy = ok; if copy == true { const p: Positive = \
+     x; }";
+  passes
+    "const a = x >= 0; const b = y >= 0; if a and b { const n: Natural = x + \
+     y; }";
+  passes "const flag = x > 0; if flag != false { const p: Positive = x; }";
+  passes "if (x > 0) == (y > 0) { if x > 0 { const p: Positive = y; } }";
+  passes
+    "const saved = x; const ok = x > 0; x = 0; if ok { const p: Positive = \
+     saved; }";
+  fails "const ok = x > 0; x = 0; if ok { const p: Positive = x; }" "Positive";
+  fails "let ok = x > 0; ok = true; if ok { const p: Positive = x; }" "Positive";
+  fails "const ok = x / x == 1; if ok { const p: NonZero = x; }" "NonZero";
+  passes "const ok = x != 0; if ok { const p: Positive = x / x; }"
+
+let test_boolean_flow _ =
+  valid
+    "fun f(flag: bool) { if flag { if not flag { const n: Natural = -1; } } }";
+  valid
+    "fun f(flag: bool, x: i32) { let ok = false; if flag { ok = x > 0; } else \
+     { ok = x > 1; } if ok { const p: Positive = x; } }";
+  valid
+    "fun f(flag: bool) { let x = 0; if flag { x = 1; } if flag { const p: \
+     Positive = x; } }";
+  valid
+    "fun f(flag: bool) { let x = 0; if flag { x = 1; } flag = not flag; if \
+     flag { const n: Zero = x; } }";
+  invalid "fun f(flag: bool) { if not flag { const n: Natural = -1 + 0; } }"
+    [ "'Natural'" ];
+  invalid "fun f(flag: bool, x: i32) { if flag { const n: Natural = x; } }"
+    [ "flag = true"; "'Natural'" ];
+  fails
+    "let ok = true; while x > 0 { ok = false; break; } if not ok { const n: \
+     Natural = -1; }"
+    "Natural";
+  valid
+    "fun test() => bool { return true; } fun f() { const a = test(); if a and \
+     not a { const n: Natural = -1; } }";
+  invalid
+    "fun test() => bool { return true; } fun f() { if test() and not test() { \
+     const n: Natural = -1; } }"
+    [ "'Natural'" ]
+
 let test_joins _ =
   passes "let q = 1 / x; if true { q = 1; } const p: Positive = q;";
   passes "let q = 1 / x; if x != x {} else { q = 1; } const p: Positive = q;";
@@ -730,6 +791,11 @@ let suite =
          >:: test_mutable_refinements;
          "counterexamples use current source names" >:: test_flow_diagnostics;
          "verify arbitrary loop iterations and exits" >:: test_loops;
+         "prevent mixing symbolic sorts" >:: test_symbolic_sorts;
+         "track saved Boolean guards with their original operands"
+         >:: test_boolean_guards;
+         "track Boolean parameters, branches, loops and calls"
+         >:: test_boolean_flow;
          "merge reachable branches and correlated writes" >:: test_joins;
          "scope branch facts to the values tested" >:: test_guards;
          "track mutable value versions" >:: test_versions;

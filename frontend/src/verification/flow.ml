@@ -6,7 +6,7 @@ module R = Refinement
 
 (* A value owns only its transitive dependencies. Plain definitions are lazy:
    a refinement that reads one forces it in the state where it was evaluated. *)
-type value = { term : term; known : Z.t option; facts : predicate list Facts.t }
+type value = { scalar : Symbolic.value; facts : predicate list Facts.t }
 type path = { active : predicate; evidence : predicate list Facts.t }
 type slot = { local : T.local; stored : value Lazy.t }
 
@@ -27,21 +27,30 @@ let fresh state id =
   incr state.serial;
   Printf.sprintf "%s$%d" id !(state.serial)
 
-let input name base refined =
-  let term = Var (Integer, name) in
-  let constraints =
-    match refined with
-    | Some target -> require (R.input_assumptions [] (name, target))
-    | None ->
-        let lo, hi = Typing.Type_util.integer_bounds base in
-        [ Ge (term, Int lo); Ge (Int hi, term) ]
-  in
-  { term; known = None; facts = Facts.singleton name constraints }
+let input name (ty : T.ty) refined =
+  match ty with
+  | TBool ->
+      {
+        scalar = Symbolic.Value (Boolean, Var (Boolean, name), None);
+        facts = Facts.empty;
+      }
+  | TInt base ->
+      let term = Var (Integer, name) in
+      let constraints =
+        match refined with
+        | Some target -> require (R.input_assumptions [] (name, target))
+        | None ->
+            let lo, hi = Typing.Type_util.integer_bounds base in
+            [ Ge (term, Int lo); Ge (Int hi, term) ]
+      in
+      {
+        scalar = Symbolic.Value (Integer, term, None);
+        facts = Facts.singleton name constraints;
+      }
+  | _ -> Symbolic.unsupported ()
 
 let unknown name (local : T.local) =
-  match fst local.binding with
-  | TInt base -> input name base local.refined
-  | _ -> assert false
+  input name (fst local.binding) local.refined
 
 let forget state (local : T.local) =
   let name = fresh state local.name in
@@ -57,7 +66,7 @@ let read state facts (local : T.local) =
   | Some { stored; _ } ->
       let v = Lazy.force stored in
       facts := union !facts v.facts;
-      (v.term, v.known)
+      v.scalar
 
 let lookup state facts (site : T.scoped_expression) id =
   match List.assoc_opt id site.scope with
@@ -68,18 +77,18 @@ let lookup state facts (site : T.scoped_expression) id =
    result constrained only by its declared type, even for identical calls.
    A local callback can shadow a top-level function of the same name. *)
 let translate state deps (site : T.scoped_expression) =
-  let call name base =
+  let call name ty =
     let output =
       if List.mem_assoc name site.scope then None
       else
         Option.bind (Hashtbl.find_opt state.signatures name)
           (fun (spec : T.signature) -> spec.output)
     in
-    let result = input (fresh state name) base output in
+    let result = input (fresh state name) ty output in
     deps := union !deps result.facts;
-    result.term
+    result.scalar
   in
-  Symbolic.term ~call (lookup state deps site)
+  Symbolic.translate ~call (lookup state deps site)
 
 let assumptions state deps =
   let path = Lazy.force state.path in
@@ -89,13 +98,9 @@ let assumptions state deps =
    particular a divisor cannot justify its own nonzero assumption. *)
 let condition state (site : T.scoped_expression) =
   let deps = ref Facts.empty in
-  let translate expr =
-    let value = translate state deps site expr in
-    require (R.check_divisors (assumptions state !deps) site.source.loc value);
-    value
-  in
   try
-    let test = Symbolic.predicate translate site.source.elt in
+    let test = Symbolic.boolean (translate state deps site site.source.elt) in
+    require (R.check_divisors (assumptions state !deps) site.source.loc test);
     Some (test, !deps)
   with Symbolic.Unsupported _ | Unproved _ -> None
 
@@ -148,8 +153,9 @@ let display state (site : T.scoped_expression) model =
           Facts.find_opt slot.local.name visible = Some uid
           && Lazy.is_val slot.stored
         then
-          match (Lazy.force slot.stored).term with
-          | Var (_, key) when not (Facts.mem key names) ->
+          match (Lazy.force slot.stored).scalar with
+          | Symbolic.Value (_, Var (_, key), _) when not (Facts.mem key names)
+            ->
               Facts.add key slot.local.name names
           | _ -> names
         else names)
@@ -163,40 +169,33 @@ let display state (site : T.scoped_expression) model =
 let evaluate state (local : T.local) name op (site : T.scoped_expression) =
   let loc = site.source.loc in
   let deps = ref Facts.empty in
-  let get = lookup state deps site in
-  let old () = fst (read state deps local) in
+  let old () = read state deps local in
   let rhs = translate state deps site site.source.elt in
-  let term = Symbolic.assignment op old rhs in
-  let known =
-    match op with
-    | T.Eq ->
-        Typing.Type_util.integer_constant
-          ~lookup:(fun id -> snd (get id))
-          site.source.elt
-    | _ -> None
-  in
+  let (Symbolic.Value (_, expr, _) as value) = Symbolic.assignment op old rhs in
   let facts = assumptions state !deps in
   let display = display state site in
-  require (R.check_divisors ~display facts loc term);
+  require (R.check_divisors ~display facts loc expr);
   let define extra =
-    let symbol = Var (Integer, name) in
+    let scalar = Symbolic.version name value in
+    let path = Lazy.force state.path in
+    let equations = Symbolic.equation scalar value :: extra in
     {
-      term = symbol;
-      known;
+      scalar;
       facts =
-        (let path = Lazy.force state.path in
-         Facts.add name
-           (List.map (guarded path) (Eq (symbol, term) :: extra))
-           (union path.evidence !deps));
+        Facts.add name
+          (List.map (guarded path) equations)
+          (union path.evidence !deps);
     }
   in
   match local.refined with
   | Some target ->
-      require (R.check_expression ~display target loc facts term);
+      require
+        (R.check_expression ~display target loc facts (Symbolic.integer value));
       define (require (R.input_assumptions [] (name, target)))
   | None -> (
-      match term with
-      | (Int _ | Var _) when snd local.binding -> { term; known; facts = !deps }
+      match expr with
+      | (Int _ | Bool _ | Var _) when snd local.binding ->
+          { scalar = value; facts = !deps }
       | _ -> define [])
 
 let unreachable state =
@@ -221,7 +220,7 @@ let rec check state context target (site : T.scoped_expression) =
       let loc = site.source.loc in
       let display = display state site in
       try
-        let term = translate state deps site expr in
+        let term = Symbolic.integer (translate state deps site expr) in
         let facts = assumptions state !deps in
         require (R.check_divisors ~display facts loc term);
         require (R.check_expression ~display ~context target loc facts term)
@@ -311,18 +310,17 @@ let join ?(complete = false) incoming left right =
                  let x = Lazy.force a.stored in
                  let y = Lazy.force b.stored in
                  let left, right, evidence = Lazy.force paths in
-                 let term = Var (Integer, name) in
+                 let scalar = Symbolic.merged name x.scalar y.scalar in
                  let cases =
                    [
-                     Implies (left, Eq (term, x.term));
-                     Implies (right, Eq (term, y.term));
+                     Implies (left, Symbolic.equation scalar x.scalar);
+                     Implies (right, Symbolic.equation scalar y.scalar);
                    ]
                  in
                  let facts =
                    Facts.add name cases (union evidence (union x.facts y.facts))
                  in
-                 let known = if x.known = y.known then x.known else None in
-                 { term; known; facts }
+                 { scalar; facts }
                with Unproved _ as error ->
                  if unreachable yes then Lazy.force b.stored
                  else if unreachable no then Lazy.force a.stored
@@ -333,7 +331,7 @@ let join ?(complete = false) incoming left right =
       Some { incoming with env = Env.mapi merge incoming.env; path }
 
 let bind_input state (local : T.local) =
-  match fst local.binding with TInt _ -> forget state local | _ -> state
+  if T.symbolic_scalar (fst local.binding) then forget state local else state
 
 let rec block breaks state = function
   | [] -> Some state

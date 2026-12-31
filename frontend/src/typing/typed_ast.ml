@@ -194,6 +194,8 @@ type signature = {
   output : refined_type option;
 }
 
+let symbolic_scalar = function TInt _ | TBool -> true | _ -> false
+
 (* Binding identities survive writes and distinguish shadowed locals. *)
 type local = {
   uid : int;
