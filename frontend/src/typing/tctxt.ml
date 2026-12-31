@@ -31,6 +31,7 @@ type refinements = {
 type t = {
   refinements : refinements option;
   verification : verification_block;
+  calls : verification_block ref option;
   result_refinement : (id * refined_type) option;
   generics : Generics.t option;
   cuda_enabled : bool;
@@ -50,6 +51,7 @@ let empty =
   {
     refinements = None;
     verification = [];
+    calls = None;
     result_refinement = None;
     generics = None;
     cuda_enabled = false;
@@ -100,6 +102,13 @@ let add_local ?refined (c : t) id binding =
 let signature c name =
   Option.bind c.refinements (fun state ->
       Hashtbl.find_opt state.signatures name)
+
+(* Expression typing returns a value, not a new context. Collect its call
+   obligations separately so even unused results are checked at evaluation. *)
+let collect_calls c f =
+  let calls = ref [] in
+  let result = f { c with calls = Some calls } in
+  (result, List.rev !calls)
 
 let record c step = { c with verification = step :: c.verification }
 let scoped c source = { source; scope = c.locals }

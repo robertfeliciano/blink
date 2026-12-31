@@ -228,7 +228,7 @@ let rec writes acc block =
     (fun acc -> function
       | T.Write (local, _, _) -> Env.add local.uid local acc
       | Branch (_, yes, no) -> writes (writes acc yes) no
-      | Loop (_, body) -> writes acc body
+      | Loop (_, _, body) -> writes acc body
       | _ -> acc)
     acc block
 
@@ -332,7 +332,7 @@ let rec block breaks state = function
               | _ -> false
             in
             join ~complete state a b
-        | Loop (kind, body) -> loop state kind body
+        | Loop (checks, kind, body) -> loop state checks kind body
         | Exit `Break ->
             breaks := state :: !breaks;
             None
@@ -340,15 +340,20 @@ let rec block breaks state = function
       in
       match next with None -> None | Some state -> block breaks state rest)
 
-and loop state kind body =
+and loop state checks kind body =
+  let test state guard =
+    (* Check calls before assuming the test, including at a later iteration. *)
+    ignore (block (ref []) state checks);
+    split state guard
+  in
   let guard =
     match kind with T.While_guard test -> Some test | Iterate _ -> None
   in
   (* Keep the zero-iteration path separate. Fallthrough and continue are
      covered by the arbitrary loop head, including the final failed test. *)
-  let entered, skipped = split state guard in
+  let entered, skipped = test state guard in
   let head = forget_writes entered body in
-  let iteration, finished = split head guard in
+  let iteration, finished = test head guard in
   let iteration =
     match kind with
     | While_guard _ -> iteration

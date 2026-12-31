@@ -373,7 +373,10 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       in
       (tc, Typed_ast.If (tcond, t_then, t_else), if_ret && else_ret)
   | While (cond, body) ->
-      let tcond, _ = type_exp_as Typed_ast.TBool tc cond enclosing_class in
+      let (tcond, _), checks =
+        Tctxt.collect_calls tc (fun tc ->
+            type_exp_as Typed_ast.TBool tc cond enclosing_class)
+      in
       let tc_while, t_body, _body_returns =
         type_block tc frtyp body true enclosing_class
       in
@@ -381,12 +384,15 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
          guarantee that control cannot fall through the loop. *)
       let guard = Tctxt.scoped tc { cond with elt = tcond } in
       let tc =
-        Tctxt.record tc (Loop (While_guard guard, tc_while.verification))
+        Tctxt.record tc
+          (Loop (checks, While_guard guard, tc_while.verification))
       in
       (tc, Typed_ast.While (tcond, t_body), false)
   | For (i_node, (start, fin, incl), step_opt, body) ->
       let tstart, start_ty = type_exp tc start enclosing_class in
-      let tfin, fin_ty = type_exp tc fin enclosing_class in
+      let (tfin, fin_ty), checks =
+        Tctxt.collect_calls tc (fun tc -> type_exp tc fin enclosing_class)
+      in
       if not (is_number start_ty) then
         type_error start "Expected number type for left bound.";
       if not (is_number fin_ty) then
@@ -412,7 +418,8 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       in
       ( Tctxt.record tc
           (Loop
-             ( Iterate (List.assoc i_node.elt tc_loop.locals),
+             ( checks,
+               Iterate (List.assoc i_node.elt tc_loop.locals),
                tc_body.verification )),
         Typed_ast.For (i_node.elt, tstart, tfin, incl, t_step, s_ty, t_body),
         false )
@@ -454,7 +461,8 @@ let rec type_stmt (enclosing_class : id option) (tc : Tctxt.t)
       in
       ( Tctxt.record tc
           (Loop
-             ( Iterate (List.assoc i_node.elt tc_loop.locals),
+             ( [],
+               Iterate (List.assoc i_node.elt tc_loop.locals),
                tc_body.verification )),
         Typed_ast.ForEach (kind, i_node.elt, titer, iter_ty, t_body),
         false )
@@ -816,21 +824,28 @@ and type_exp ?(allow_unique = false) ?(expected : Typed_ast.ty option)
       (Typed_ast.Uop (unop', te1, res_ty), res_ty)
   | Conditional (cond, when_true, when_false) ->
       let typed_cond, _ = type_exp_as Typed_ast.TBool tc cond enclosing_class in
+      (* Only the selected arm evaluates its calls. *)
+      let arm source =
+        let run tc =
+          match expected with
+          | Some ty -> type_exp_as ty tc source enclosing_class
+          | None -> type_exp tc source enclosing_class
+        in
+        match tc.calls with
+        | None -> (run tc, [])
+        | Some _ -> Tctxt.collect_calls tc run
+      in
+      let (typed_true, true_ty), yes = arm when_true in
+      let (typed_false, false_ty), no = arm when_false in
+      (match tc.calls with
+      | Some calls when yes <> [] || no <> [] ->
+          let guard = Tctxt.scoped tc { cond with elt = typed_cond } in
+          calls := Typed_ast.Branch (guard, yes, no) :: !calls
+      | _ -> ());
       let typed_true, typed_false, result_ty =
         match expected with
-        | Some target_ty ->
-            let typed_true, _ =
-              type_exp_as target_ty tc when_true enclosing_class
-            in
-            let typed_false, _ =
-              type_exp_as target_ty tc when_false enclosing_class
-            in
-            (typed_true, typed_false, target_ty)
+        | Some target_ty -> (typed_true, typed_false, target_ty)
         | None ->
-            let typed_true, true_ty = type_exp tc when_true enclosing_class in
-            let typed_false, false_ty =
-              type_exp tc when_false enclosing_class
-            in
             if is_number true_ty && is_number false_ty then
               let result_ty = meet_number e (true_ty, false_ty) in
               let promote typed_exp actual_ty =
@@ -1287,6 +1302,26 @@ and type_call ?expected tc node f args from_exp enclosing_class =
       with
       | Ok result -> result
       | Error message -> type_error node message)
+  | _, Id name when Option.is_some (direct_signature tc enclosing_class name) ->
+      let spec = Option.get (direct_signature tc enclosing_class name) in
+      let calls =
+        match tc.calls with
+        | Some calls -> calls
+        | None -> type_error node "Refined calls require a function body."
+      in
+      let ty, _ = Option.get (Tctxt.lookup_option name tc) in
+      let ((_, _, actuals, _) as call) = apply (Typed_ast.Id (name, ty)) ty in
+      List.iter2
+        (fun (parameter, target) (source, elt) ->
+          Option.iter
+            (fun target ->
+              let label = Printf.sprintf "Argument '%s' of %s" parameter name in
+              let site = Tctxt.scoped tc { source with elt } in
+              calls := Typed_ast.Check (label, target, site) :: !calls)
+            target)
+        spec.inputs
+        (List.combine args actuals);
+      call
   | _, Id i when Option.is_some (Tctxt.lookup_generic_option i tc) ->
       let fn = Option.get (Tctxt.lookup_generic_option i tc) in
       type_generic_app expected tc node fn args from_exp enclosing_class
@@ -1298,6 +1333,10 @@ and type_generic_app expected tc node (fn : Ast.fdecl Ast.node) args from_exp
     enclosing_class =
   if List.length args <> List.length fn.elt.args then
     type_error node "Invalid number of arguments supplied to generic function.";
+  (* Inference may visit each argument several times and inspect conditional
+     arms in isolation. Only the final application evaluates the arguments. *)
+  let application_context = tc in
+  let tc = { tc with calls = Option.map (fun _ -> ref []) tc.calls } in
   let bindings = ref [] in
   let rec needs_context en =
     match en.elt with
@@ -1389,7 +1428,9 @@ and type_generic_app expected tc node (fn : Ast.fdecl Ast.node) args from_exp
   in
   infer_pending ();
   let instance = request_generic tc node fn !bindings in
-  match type_func_app args instance.ty from_exp tc enclosing_class with
+  match
+    type_func_app args instance.ty from_exp application_context enclosing_class
+  with
   | Ok (arg_types, typed_args, ret) ->
       ( Typed_ast.Id (instance.fn.elt.fname, instance.ty),
         arg_types,
@@ -1594,10 +1635,14 @@ and type_block (tc : Tctxt.t) (frtyp : Typed_ast.ret_ty)
       (fun (tc_acc, tstmts, terminated) s ->
         if terminated then
           type_error s "Dead code, control already leaves this block.";
-        let tc', tstmt, stop =
-          type_stmt enclosing_class tc_acc frtyp s in_loop
+        let (tc', tstmt, stop), calls =
+          Tctxt.collect_calls { tc_acc with verification = [] } (fun context ->
+              type_stmt enclosing_class context frtyp s in_loop)
         in
-        (tc', tstmt :: tstmts, stop))
+        let verification =
+          tc'.verification @ List.rev_append calls tc_acc.verification
+        in
+        ({ tc' with verification; calls = tc_acc.calls }, tstmt :: tstmts, stop))
       ({ tc with verification = [] }, [], false)
       stmts
   in
@@ -1615,7 +1660,7 @@ and type_body tc names ret body enclosing_class =
     | Write ({ refined = Some _; _ }, _, _) ->
         true
     | Branch (_, yes, no) -> List.exists needed yes || List.exists needed no
-    | Loop (_, body) -> List.exists needed body
+    | Loop (checks, _, body) -> checks <> [] || List.exists needed body
     | _ -> false
   in
   (match tc.refinements with

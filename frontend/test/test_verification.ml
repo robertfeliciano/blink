@@ -136,6 +136,35 @@ let test_results _ =
     [ "Return value of f" ];
   invalid "fun f(n: i32) => Natural { return 4 / n; }" [ "Divisor may be zero" ]
 
+let test_arguments _ =
+  let prelude =
+    {|
+    fun take(n: Positive) {}
+    fun test(a: i32, n: Natural) => bool { return n > a; }
+  |}
+  in
+  let pass body = valid (prelude ^ body) in
+  let fail body name = invalid (prelude ^ body) [ "Argument 'n' of " ^ name ] in
+  pass "fun main() { const a: Natural = 42; take(a); }";
+  pass "fun f(n: i32) { if n > 0 { take(n); } }";
+  pass "fun f(n: i32) { const x = n >= 0 ? test(0, n) : false; }";
+  pass "fun main() { const x = true ? false : test(0, -1); }";
+  pass
+    "fun id<T>(v: T) => T { return v; } fun f(n: i32) { const x = id(n >= 0 ? \
+     test(0, n) : false); }";
+  fail
+    "fun id<T>(v: T) => T { return v; } fun f() { const x = id(test(0, -1)); }"
+    "test";
+  pass "fun rec(n: Natural) { if n > 0 { rec(n - 1); } }";
+  fail "fun main() { take(0); }" "take";
+  fail "fun main() { const unused = test(0, -1); }" "test";
+  fail "fun f(n: Natural) { if n > 0 { n = 0; take(n); } }" "take";
+  fail "fun f(n: i32) { const x = n < 0 ? test(0, n) : false; }" "test";
+  fail "fun f() { let n = 1; while test(0,n) { n = -1; } }" "test";
+  fail "fun f() { const g = fn[]() -> i32 { take(0); return 0; }; }" "take";
+  fail "fun f() { if test(0, -1) { return; } }" "test";
+  fail "fun f() { const a = [test(0, -1)]; }" "test"
+
 let test_structure _ =
   let open Typing.Typed_ast in
   let _, bodies =
@@ -161,7 +190,7 @@ let test_structure _ =
        [
          Bind (x, _);
          Branch (_, [ Write (y, Eq, _) ], [ Write (z, Eq, _) ]);
-         Loop (While_guard _, [ Write (w, MinEq, _); Exit `Break ]);
+         Loop ([], While_guard _, [ Write (w, MinEq, _); Exit `Break ]);
          Bind (outer, _);
        ];
    };
@@ -501,6 +530,7 @@ let suite =
          "reject unsupported operations" >:: test_unsupported;
          "assume and preserve parameter refinements" >:: test_parameters;
          "verify every reachable refined return" >:: test_results;
+         "check direct arguments at evaluation" >:: test_arguments;
          "record verification control flow" >:: test_structure;
          "check each refined write against the previous state"
          >:: test_mutable_refinements;
