@@ -12,6 +12,7 @@ type slot = { local : T.local; stored : value Lazy.t }
 
 type state = {
   pure : Pure.functions;
+  entry : Contract.bindings;
   signatures : (T.id, T.signature) Hashtbl.t;
   env : slot Env.t;
   serial : int ref;
@@ -401,17 +402,12 @@ and loop state checks kind body =
     (fun acc exit -> join state acc (Some exit))
     (Some skipped) (finished :: !breaks)
 
-let check_body pure (body : T.verification_body) =
-  (match body.current_function with
-  | Some (_, spec) when Ast.has_contract spec.contract ->
-      raise
-        (Unproved
-           (Core.Error.of_string "Contract verification is not yet supported."))
-  | _ -> ());
+let start pure (body : T.verification_body) =
   let state =
     List.fold_left bind_input
       {
         pure;
+        entry = [];
         signatures = body.signatures;
         env = Env.empty;
         serial = ref 0;
@@ -419,7 +415,25 @@ let check_body pure (body : T.verification_body) =
       }
       body.parameters
   in
-  ignore (block (ref []) state body.steps)
+  match body.current_function with
+  | Some (_, spec) when Ast.has_contract spec.contract ->
+      let deps = ref Facts.empty in
+      let entry =
+        List.map
+          (fun (p : T.local) -> (p.name, read state deps p))
+          body.parameters
+      in
+      { state with entry; path = lazy { active = Bool true; evidence = !deps } }
+  | _ -> state
+
+let check_body pure (body : T.verification_body) =
+  (match body.current_function with
+  | Some (_, spec) when Ast.has_contract spec.contract ->
+      raise
+        (Unproved
+           (Core.Error.of_string "Contract verification is not yet supported."))
+  | _ -> ());
+  ignore (block (ref []) (start pure body) body.steps)
 
 let check_program ((program : T.program), bodies) =
   try
