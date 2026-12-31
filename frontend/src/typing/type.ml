@@ -119,10 +119,7 @@ let validate_c_signature node annotations typed_args typed_ret =
 
 let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
     Typed_ast.fdecl =
-  let {
-    elt = { annotations; frtyp; fname; args; body; inline; type_params = _ };
-    loc = _;
-  } =
+  let { elt = { annotations; frtyp; fname; args; body; inline; _ }; loc = _ } =
     fn
   in
   let args', frtyp' = validate_and_convert_signature fn tc args frtyp in
@@ -180,9 +177,7 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
   }
 
 let type_proto (tc : Tctxt.t) (pn : proto node) : Typed_ast.proto =
-  let { elt = { annotations; frtyp; fname; args; type_params = _ }; loc = _ } =
-    pn
-  in
+  let { elt = { annotations; frtyp; fname; args; _ }; loc = _ } = pn in
   let typed_args, frtyp' = validate_and_convert_signature pn tc args frtyp in
   validate_c_signature pn annotations typed_args frtyp';
   let args' = List.map fst typed_args in
@@ -1056,6 +1051,16 @@ let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
 let type_program ?(cuda_enabled = false)
     ?(optimization_level = Util.Optimization_level.default) prog =
   let cuda_enabled = cuda_enabled || Ast.cuda_enabled prog in
+  let functions, classes, prototypes, _ = Ast.partition_declarations prog in
+  let reject fn = type_error fn "Pure functions are not yet supported." in
+  let check_fn (fn : fdecl node) = if fn.elt.pure then reject fn in
+  let check_proto (pn : proto node) = if pn.elt.pure then reject pn in
+  List.iter check_fn functions;
+  List.iter check_proto prototypes;
+  List.iter (fun (cn : cdecl node) -> List.iter check_fn cn.elt.methods) classes;
+  List.iter
+    (fun (i : idecl node) -> List.iter check_proto i.elt.protos)
+    (Ast.interface_declarations prog);
   let gpu_functions = validate_gpu_annotations prog in
   let prog, aliases, signatures = Type_aliases.expand prog in
   let functions, classes, prototypes, _ = Ast.partition_declarations prog in

@@ -218,6 +218,7 @@ let map_type_params ty params =
     params
 
 type fdecl = {
+  pure : bool;
   type_params : type_param list;
   annotations : annotation list;
   frtyp : ret_ty;
@@ -239,6 +240,7 @@ type cdecl = {
 }
 
 type proto = {
+  pure : bool;
   type_params : type_param list;
   annotations : annotation list;
   frtyp : ret_ty;
@@ -837,7 +839,7 @@ let show_type_params params =
       ^ ">"
 
 let show_proto ?(lvl = 0)
-    { elt = { annotations; frtyp; fname; args; type_params }; loc = _ } =
+    { elt = { annotations; frtyp; fname; args; type_params; pure }; loc = _ } =
   let args_s =
     String.concat "; "
       (List.map
@@ -846,12 +848,12 @@ let show_proto ?(lvl = 0)
   in
   Printf.sprintf "%s[%s]proto{name=%s; ret=%s; args=[%s]}" (indent lvl)
     (show_annotations annotations)
-    (fname ^ show_type_params type_params)
+    ((if pure then "pure " else "") ^ fname ^ show_type_params type_params)
     (show_ret_ty ~lvl:(lvl + 1) frtyp)
     args_s
 
 let show_fdecl ?(lvl = 0)
-    { annotations; frtyp; fname; args; body; inline; type_params } =
+    { annotations; frtyp; fname; args; body; inline; type_params; pure } =
   let args_s =
     String.concat "; "
       (List.map
@@ -862,7 +864,7 @@ let show_fdecl ?(lvl = 0)
     "%s[%s]fdecl{name=%s; inline=%b; ret=%s; args=[%s]; body=[\n%s\n%s]}"
     (indent lvl)
     (show_annotations annotations)
-    (fname ^ show_type_params type_params)
+    ((if pure then "pure " else "") ^ fname ^ show_type_params type_params)
     inline
     (show_ret_ty ~lvl:(lvl + 1) frtyp)
     args_s

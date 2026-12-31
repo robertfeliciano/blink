@@ -452,6 +452,7 @@ let resolve graph : (program, diagnostic) result =
                     value with
                     elt =
                       {
+                        value.elt with
                         fname = identity;
                         type_params = map_type_params ty value.elt.type_params;
                         annotations = annotations value.elt.annotations;

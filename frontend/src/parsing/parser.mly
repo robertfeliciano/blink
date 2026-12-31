@@ -119,6 +119,7 @@ let refinement binder predicate =
 %token TSTRING   /* string */
 %token TBOOL     /* bool */
 %token FUN       /* fun */
+%token PURE
 %token INLINE    /* inline */
 %token IF        /* if */
 %token IN        /* in */
@@ -299,10 +300,10 @@ fdecl_list:
   | hd=fdecl tl=fdecl_list { hd :: tl }
 
 fdecl:
-  | annotations=list(annotation) FUN fname=IDENT type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec body=block
-      { bind_fdecl_params (loc $symbolstartpos $endpos { type_params; annotations; frtyp; fname; args; body; inline = false }) }
-  | annotations=list(annotation) INLINE FUN fname=IDENT type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec body=block
-      { bind_fdecl_params (loc $symbolstartpos $endpos { type_params; annotations; frtyp; fname; args; body; inline = true }) }
+  | annotations=list(annotation) pure=boption(PURE) FUN fname=IDENT type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec body=block
+      { bind_fdecl_params (loc $symbolstartpos $endpos { type_params; annotations; pure; frtyp; fname; args; body; inline = false }) }
+  | annotations=list(annotation) INLINE pure=boption(PURE) FUN fname=IDENT type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec body=block
+      { bind_fdecl_params (loc $symbolstartpos $endpos { type_params; annotations; pure; frtyp; fname; args; body; inline = true }) }
 
 type_param:
   | i=IDENT bound=option(type_param_bound) { { pname = loc $startpos(i) $endpos(i) i; bound } }
@@ -315,8 +316,8 @@ type_params:
   | LT params=separated_nonempty_list(COMMA, type_param) GT { params }
 
 pdecl:
-  | annotations=list(annotation) FUN fname=IDENT type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec SEMI
-      { bind_proto_params (loc $symbolstartpos $endpos { type_params; annotations; frtyp; fname; args }) }
+  | annotations=list(annotation) pure=boption(PURE) FUN fname=IDENT type_params=type_params LPAREN args=arg_list RPAREN frtyp=ret_ty_spec SEMI
+      { bind_proto_params (loc $symbolstartpos $endpos { type_params; annotations; pure; frtyp; fname; args }) }
 
 cdecl:
   | annotations=list(annotation) CLASS cname=IDENT cparams=type_params impls=impls_spec LBRACE fields=field_list methods=fdecl_list RBRACE

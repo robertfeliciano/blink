@@ -66,6 +66,22 @@ let invalid_programs =
       "fun apply(f: [i32] -> i32) => i32 { return f(1); }" );
   ]
 
+let test_pure _ =
+  let program =
+    parse_exn
+      "pure fun f(n: i32) => i32; export inline pure fun f(n: i32) => i32 \
+       {return n;} fun g() {}"
+  in
+  (match partition_declarations program with
+  | [ f; g ], [], [ proto ], [] ->
+      assert_bool "pure prototype and definition"
+        (proto.elt.pure && f.elt.pure && f.elt.inline);
+      assert_bool "ordinary function" (not g.elt.pure);
+      assert_equal ("", (1, 1), (1, 27)) proto.loc
+  | _ -> assert_failure "expected pure function and prototype");
+  List.iter assert_parse_error
+    [ "pure pure fun f() {}"; "pure let x = 1;"; "fun pure f() {}" ]
+
 let test_valid_program source _ = ignore (parse_exn source)
 let test_invalid_program source _ = assert_parse_error source
 
@@ -578,6 +594,7 @@ let suite =
          "invalid kernel launch syntax" >:: test_invalid_kernel_launch_syntax;
          "top-level declarations" >:: test_top_level_declarations;
          "global declarations" >:: test_global_declarations;
+         "pure modifier" >:: test_pure;
          "inline modifier" >:: test_inline_modifier;
          "operator precedence" >:: test_operator_precedence;
          "conditional expression shape" >:: test_conditional_expression_shape;

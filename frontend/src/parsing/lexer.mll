@@ -124,6 +124,7 @@ rule read = parse
   | "bool" { TBOOL }
   | "null" { NULL }
   | "inline" { INLINE }
+  | "pure" { PURE }
   | "import" { IMPORT }
   | "enable" { ENABLE }
   | "from" { FROM }
