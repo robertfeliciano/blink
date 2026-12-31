@@ -7,7 +7,7 @@ let scalar node = function
   | TInt _ | TBool -> ()
   | _ -> type_error node "Pure functions require integer, char or bool values."
 
-let check_body functions aliases (fn : fdecl node) =
+let check_body visit aliases (fn : fdecl node) =
   let rec expression locals node =
     let check = expression locals in
     match node.elt with
@@ -30,11 +30,10 @@ let check_body functions aliases (fn : fdecl node) =
         check no
     | Cast (arg, TInt _) -> check arg
     | Call (({ elt = Id name; _ } as callee), args) ->
-        if List.mem name locals || not (Hashtbl.mem functions name) then
-          type_error callee
-            "Pure functions can only call other pure functions directly.";
-        List.iter check args;
-        type_error callee "Nested pure calls are not yet supported."
+        if List.mem name locals then
+          type_error callee "Pure calls must be direct.";
+        visit { callee with elt = name };
+        List.iter check args
     | _ -> type_error node "Unsupported expression in a pure function."
   in
   let rec block locals = function
@@ -125,7 +124,26 @@ let validate prog aliases signatures =
         (fun (pn : proto node) -> if pn.elt.pure then method_error pn)
         i.elt.protos)
     (interface_declarations prog);
+  (* Visit each definition once. An edge into the current stack closes a
+     cycle, even in an unused function or an unreachable conditional arm. *)
+  let finished = Hashtbl.create 16 in
+  let rec visit stack site =
+    let name = site.elt in
+    if List.mem name stack then
+      type_error site
+        ("Recursive pure call: "
+        ^ String.concat " -> " (List.rev (name :: stack))
+        ^ ".");
+    if not (Hashtbl.mem finished name) then
+      match Hashtbl.find_opt functions name with
+      | None ->
+          type_error site
+            "Pure functions can only call other pure functions directly."
+      | Some fn ->
+          check_body (visit (name :: stack)) aliases fn;
+          Hashtbl.add finished name ()
+  in
   List.iter
     (fun (fn : fdecl node) ->
-      if fn.elt.pure then check_body functions aliases fn)
+      if fn.elt.pure then visit [] { fn with elt = fn.elt.fname })
     fns

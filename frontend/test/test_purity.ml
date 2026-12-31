@@ -13,6 +13,17 @@ let body name expected stmt =
 let suite =
   "Purity"
   >::: [
+         accepts ~filename "nested forward calls"
+           "pure fun f(x:i32) => i32 {return g(g(x));} pure fun g(x:i32) => \
+            i32 {return x+1;}";
+         rejects "self recursion" "f -> f"
+           "pure fun f(x:i32) => i32 {if false {return f(x);} return x;}";
+         rejects "mutual recursion" "f -> g -> h -> f"
+           "pure fun f() => i32 {return g();} pure fun g() => i32 {const \
+            x=h(); return x;} pure fun h() => i32 {return f();}";
+         rejects "shadowed pure function" "direct"
+           "pure fun g() => i32 {return 1;} pure fun f(g:i32) => i32 {return \
+            g();}";
          accepts ~filename "scalar aliases and branches"
            {|
     type N = i32;
