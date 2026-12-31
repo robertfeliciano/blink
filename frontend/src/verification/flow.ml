@@ -423,12 +423,18 @@ let start pure (body : T.verification_body) =
           (fun (p : T.local) -> (p.name, read state deps p))
           body.parameters
       in
-      { state with entry; path = lazy { active = Bool true; evidence = !deps } }
+      let requirements =
+        List.map
+          (fun clause -> require (Contract.translate pure entry clause))
+          spec.contract.requires
+      in
+      let evidence = Facts.add "requires" requirements !deps in
+      { state with entry; path = lazy { active = Bool true; evidence } }
   | _ -> state
 
 let check_body pure (body : T.verification_body) =
   (match body.current_function with
-  | Some (_, spec) when Ast.has_contract spec.contract ->
+  | Some (_, spec) when spec.contract.ensures <> [] ->
       raise
         (Unproved
            (Core.Error.of_string "Contract verification is not yet supported."))

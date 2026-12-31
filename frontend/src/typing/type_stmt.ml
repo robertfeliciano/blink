@@ -1328,6 +1328,8 @@ and type_call ?expected tc node f args from_exp enclosing_class =
       | Error message -> type_error node message)
   | _, Id name when Option.is_some (direct_signature tc enclosing_class name) ->
       let spec = Option.get (direct_signature tc enclosing_class name) in
+      if has_contract spec.contract then
+        type_error node "Contract calls are not yet supported.";
       let calls =
         match tc.calls with
         | Some calls -> calls

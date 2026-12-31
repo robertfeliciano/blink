@@ -35,9 +35,41 @@ let test_entry _ =
   in
   assert_bool "assignment changes current binding" (current <> input)
 
+let verify source =
+  parse_exn ~filename source |> Typing.Type.type_prog |> get_ok
+  |> Verification.Flow.check_program
+
+let passes name source = name >:: fun _ -> ignore (get_ok (verify source))
+
+let fails name expected source =
+  name >:: fun _ ->
+  match verify source with
+  | Ok _ -> assert_failure "expected a verification failure"
+  | Error e ->
+      Test_support.assert_diagnostic expected (Core.Error.to_string_hum e)
+
+let natural = "type Natural={n:i32|n>=0}; "
+
 let suite =
   "Contracts"
   >::: [
+         passes "precondition relates inputs"
+           (natural
+          ^ "fun sub(a:Natural,b:Natural)=>Natural requires {a>=b} {return \
+             a-b;}");
+         passes "requires multiple clauses"
+           (natural
+          ^ "fun f(x:i32,y:i32)=>Natural requires {x>=0,y>0} {return x/y;}");
+         passes "pure guard on Boolean input"
+           (natural
+          ^ "pure fun ok(x:i32)=>bool{return x>0;} fun \
+             f(x:i32,b:bool)=>Natural requires {ok(x)==b} {if b {return x;} \
+             return 0;}");
+         fails "missing premise" [ "Natural" ]
+           (natural
+          ^ "fun f(a:i32,b:i32)=>Natural requires {a>=0} {return a-b;}");
+         fails "old assumption after write" [ "Natural" ]
+           (natural ^ "fun f(x:i32)=>Natural requires {x>0} {x=-1; return x;}");
          "postconditions retain parameter entry values" >:: test_entry;
          accepts ~filename "forward helper and refined result"
            "type N={x:i32|x>=0}; fun f(x:N)=>N requires {ok(x)} ensures \
