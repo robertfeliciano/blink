@@ -22,6 +22,7 @@ let function_program body =
           args = [];
           body;
           inline = false;
+          pure = false;
         };
       ],
       [],
@@ -113,6 +114,7 @@ let test_class_method_extraction _ =
       args = [];
       body = [ Ret (Some (Id ("value", int_ty))) ];
       inline = false;
+      pure = false;
     }
   in
   let class_ =

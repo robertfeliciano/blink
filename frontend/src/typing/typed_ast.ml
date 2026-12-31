@@ -238,6 +238,7 @@ type fdecl = {
   args : (ty * id) list;
   body : block;
   inline : bool;
+  pure : bool;
 }
 
 type field = { fieldName : id; ftyp : ty; init : exp }

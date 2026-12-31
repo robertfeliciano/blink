@@ -1,0 +1,55 @@
+open OUnit2
+open Frontend_test_support
+
+let filename = "pure.bl"
+
+let rejects name expected source =
+  name >:: fun _ ->
+  assert_program_type_error ~filename ~expected:[ expected ] source
+
+let body name expected stmt =
+  rejects name expected ("pure fun f(x: i32) => i32 { " ^ stmt ^ " return x; }")
+
+let suite =
+  "Purity"
+  >::: [
+         accepts ~filename "scalar aliases and branches"
+           {|
+    type N = i32;
+    pure fun abs(x:N) => N;
+    pure fun abs(x:N) => N { const neg = x < 0; if neg {return -x;} return x; }
+    fun main() => i32 {return abs(-42);}
+  |};
+         accepts ~filename "character comparisons"
+           "pure fun isDigit(c:char) => bool {return c >= '0' and c <= '9';}";
+         body "mutable declaration" "initialized const" "let y = x;";
+         body "assignment" "Assignments" "x = 0;";
+         body "compound update" "Assignments" "x += 1;";
+         body "loop" "Only const" "while false {}";
+         body "lambda" "Unsupported expression"
+           "const g = fn[]() -> i32 {return 0;};";
+         body "array" "Unsupported expression" "const a = [x];";
+         body "statement call" "Only const" "f(x);";
+         body "unsupported operator" "Unsupported expression" "const y = x & 1;";
+         rejects "global" "local constants"
+           "const g = 1; pure fun f() => i32 {return g;}";
+         rejects "impure call" "only call other pure"
+           "fun g() => i32 {return 1;} pure fun f() => i32 {return g();}";
+         rejects "function value" "local constants"
+           "pure fun f() => i32 {const g = f; return 1;}";
+         rejects "void" "return a value" "pure fun f() {}";
+         rejects "generic" "non-generic" "pure fun f<T>(x:T) => T {return x;}";
+         rejects "method" "Pure methods"
+           "class A {pure fun f() => i32 {return 1;}}";
+         rejects "external" "Blink host" "@C pure fun f() => i32;";
+         rejects "device" "Blink host"
+           "enable cuda; @device pure fun f() => i32 {return 1;}";
+         rejects "non-scalar" "integer, char or bool"
+           "pure fun f(x:string) => i32 {return 1;}";
+         rejects "refined signature" "cannot contain refinements"
+           "type N = {n:i32 | n>0}; pure fun f(x:N) => i32 {return x;}";
+         rejects "ordinary prototype" "agree on purity"
+           "fun f() => i32; pure fun f() => i32 {return 1;}";
+         rejects "pure prototype" "agree on purity"
+           "pure fun f() => i32; fun f() => i32 {return 1;}";
+       ]

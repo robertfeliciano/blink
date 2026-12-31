@@ -174,6 +174,7 @@ let type_fn ?(enclosing_class : id option) (tc : Tctxt.t) (fn : fdecl node) :
     args = args';
     body = typed_body;
     inline;
+    pure = fn.elt.pure;
   }
 
 let type_proto (tc : Tctxt.t) (pn : proto node) : Typed_ast.proto =
@@ -1051,18 +1052,9 @@ let type_concrete_program (nominals : Nominal_generics.t) ~gpu_functions
 let type_program ?(cuda_enabled = false)
     ?(optimization_level = Util.Optimization_level.default) prog =
   let cuda_enabled = cuda_enabled || Ast.cuda_enabled prog in
-  let functions, classes, prototypes, _ = Ast.partition_declarations prog in
-  let reject fn = type_error fn "Pure functions are not yet supported." in
-  let check_fn (fn : fdecl node) = if fn.elt.pure then reject fn in
-  let check_proto (pn : proto node) = if pn.elt.pure then reject pn in
-  List.iter check_fn functions;
-  List.iter check_proto prototypes;
-  List.iter (fun (cn : cdecl node) -> List.iter check_fn cn.elt.methods) classes;
-  List.iter
-    (fun (i : idecl node) -> List.iter check_proto i.elt.protos)
-    (Ast.interface_declarations prog);
   let gpu_functions = validate_gpu_annotations prog in
   let prog, aliases, signatures = Type_aliases.expand prog in
+  Purity.validate prog aliases signatures;
   let functions, classes, prototypes, _ = Ast.partition_declarations prog in
   let nominals =
     Nominal_generics.create classes (Ast.interface_declarations prog)

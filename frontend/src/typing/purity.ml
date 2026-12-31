@@ -1,0 +1,131 @@
+open Ast
+open Type_util
+
+(* Check the source tree before constant folding can hide a disallowed
+   operation. Ordinary typing still checks types, arity and return paths. *)
+let scalar node = function
+  | TInt _ | TBool -> ()
+  | _ -> type_error node "Pure functions require integer, char or bool values."
+
+let check_body functions aliases (fn : fdecl node) =
+  let rec expression locals node =
+    let check = expression locals in
+    match node.elt with
+    | Int _ | Char _ | Bool _ -> ()
+    | Id name ->
+        if not (List.mem name locals) then
+          type_error node
+            "Pure functions can read only parameters and local constants."
+    | Uop ((Neg | Not), arg) -> check arg
+    | Bop
+        ( ( Add | Sub | Mul | Div | Mod | Eqeq | Neq | Lt | Lte | Gt | Gte | And
+          | Or | Xor ),
+          a,
+          b ) ->
+        check a;
+        check b
+    | Conditional (test, yes, no) ->
+        check test;
+        check yes;
+        check no
+    | Cast (arg, TInt _) -> check arg
+    | Call (({ elt = Id name; _ } as callee), args) ->
+        if List.mem name locals || not (Hashtbl.mem functions name) then
+          type_error callee
+            "Pure functions can only call other pure functions directly.";
+        List.iter check args;
+        type_error callee "Nested pure calls are not yet supported."
+    | _ -> type_error node "Unsupported expression in a pure function."
+  in
+  let rec block locals = function
+    | [] -> ()
+    | stmt :: rest ->
+        let check = expression locals in
+        let next =
+          match stmt.elt with
+          | Decl (Ordinary (name, annotation, Some init, true)) ->
+              (match annotation with
+              | Some (TRef (RClass id))
+                when Hashtbl.mem aliases (show_qualified_name id) ->
+                  ()
+              | Some ty -> scalar stmt ty
+              | None -> ());
+              check init;
+              name :: locals
+          | Decl _ ->
+              type_error stmt
+                "Pure functions require initialized const declarations."
+          | Ret (Some value) ->
+              check value;
+              locals
+          | If (test, yes, no) ->
+              check test;
+              block locals yes;
+              block locals no;
+              locals
+          | Assn _ ->
+              type_error stmt "Assignments are not allowed in pure functions."
+          | _ ->
+              type_error stmt
+                "Only const, if and return statements are allowed in pure \
+                 functions."
+        in
+        block next rest
+  in
+  block (List.map snd fn.elt.args) fn.elt.body
+
+let validate prog aliases signatures =
+  let fns, classes, protos, _ = partition_declarations prog in
+  let functions = Hashtbl.create 16 in
+  let header node name annotations params args result =
+    if
+      params <> []
+      || has_annotation "C" annotations
+      || List.exists
+           (fun (id, _) -> Option.is_some (Util.Gpu.annotation id.elt))
+           annotations
+    then
+      type_error node "Pure functions must be non-generic Blink host functions.";
+    if Hashtbl.mem signatures name then
+      type_error node "Pure function signatures cannot contain refinements.";
+    if
+      List.length (List.sort_uniq String.compare (List.map snd args))
+      <> List.length args
+    then type_error node "Pure functions require distinct parameter names.";
+    List.iter (fun (ty, _) -> scalar node ty) args;
+    match result with
+    | RetVal ty -> scalar node ty
+    | RetVoid -> type_error node "A pure function must return a value."
+  in
+  List.iter
+    (fun (fn : fdecl node) ->
+      let f = fn.elt in
+      if f.pure then (
+        header fn f.fname f.annotations f.type_params f.args f.frtyp;
+        Hashtbl.replace functions f.fname fn))
+    fns;
+  List.iter
+    (fun (pn : proto node) ->
+      let p = pn.elt in
+      if p.pure then
+        header pn p.fname p.annotations p.type_params p.args p.frtyp;
+      if p.pure <> Hashtbl.mem functions p.fname then
+        type_error pn "Pure prototypes and definitions must agree on purity.")
+    protos;
+  let method_error node = type_error node "Pure methods are not supported." in
+  List.iter
+    (fun cn ->
+      List.iter
+        (fun (fn : fdecl node) -> if fn.elt.pure then method_error fn)
+        cn.elt.methods)
+    classes;
+  List.iter
+    (fun i ->
+      List.iter
+        (fun (pn : proto node) -> if pn.elt.pure then method_error pn)
+        i.elt.protos)
+    (interface_declarations prog);
+  List.iter
+    (fun (fn : fdecl node) ->
+      if fn.elt.pure then check_body functions aliases fn)
+    fns
