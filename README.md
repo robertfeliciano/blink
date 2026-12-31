@@ -367,6 +367,77 @@ Browse the [examples](examples/README.md) for more:
 For a container-based toolchain, run `docker compose build` followed by
 `docker compose run --rm dev`. Run `make` and `make test` inside the container.
 
+## Matrices
+
+Move a unique `f64` array into `matrix.from(values, rows, cols)` to reuse its
+heap allocation. The matrix owns the buffer and Blink frees both automatically.
+
+```blink
+import std.matrix;
+
+fun main() => i32 {
+    let left = unique [3.0, 4.0];
+    let right = unique [6.0, 6.0];
+    let a = matrix.from(move left, 1, 2);
+    let b = matrix.from(move right, 2, 1);
+    let product = a @ b;
+    return product.data[0] as i32;
+}
+```
+
+Ordinary arrays are copied. Other numeric element types require conversion
+to `f64`, even when moved. The input length must equal `rows * cols` or the
+program exits with status 1.
+
+These constructors take `u32` dimensions and return a fresh `Unique<Matrix>`.
+
+| Constructor | Result |
+| --- | --- |
+| `matrix.zeros(rows, cols)` | All entries are `0.0` |
+| `matrix.ones(rows, cols)` | All entries are `1.0` |
+| `matrix.ident(size)` | A square matrix with `1.0` on the main diagonal and `0.0` elsewhere |
+
+The flat buffer uses row-major order, so element `(r, c)` is
+`m.data[r * m.cols + c]`. Blink represents the runtime-sized buffer with
+a zero-length array type. Use the dimensions for iteration and keep indices
+in bounds.
+
+Bind each operand before multiplying. `a @ b` calls `a.dot(b)`, borrowing
+both inputs and returning a fresh `Unique<Matrix>` with `a.rows` rows and
+`b.cols` columns. If `a.cols != b.rows`, the program exits with status 1.
+See [the runnable example](examples/matrix.bl).
+
+### Determinants and inverses
+
+`a.det()` returns the determinant of a square matrix as an `f64` and leaves
+the input unchanged. It uses the same LU factorization with partial pivoting
+as `inverse()`. It multiplies the diagonal entries of U and flips the sign
+for each row swap. This takes O(n³) time and one O(n²) working copy.
+Each call computes its own factors.
+
+A zero pivot after row selection gives a determinant of `0.0`. The empty
+0 × 0 matrix has determinant `1.0`. Non-square inputs exit with status 1.
+
+`a.inverse()` borrows a square matrix and returns a new `Unique<Matrix>`.
+It leaves `a` unchanged.
+
+```blink
+let values = unique [4.0, 7.0, 2.0, 6.0];
+let a = matrix.from(move values, 2, 2);
+let determinant = a.det(); // 10.0
+let inverse = a.inverse(); // Approximately [0.6, -0.7, -0.2, 0.4]
+let check = a @ inverse;   // Approximately matrix.ident(2)
+```
+
+The method uses LU factorization with partial pivoting. At each step it
+chooses the largest absolute entry in the remaining pivot column and
+swaps rows. It then solves `L Y = P` and `U X = Y` for all columns of the
+inverse together. This takes O(n³) time and O(n²) extra storage.
+
+For `inverse()`, a non-square input or an exactly zero pivot after row
+selection causes exit status 1. Nearly singular matrices can still produce inaccurate
+results because the calculation uses `f64` arithmetic.
+
 ## How to build this project
 
 ### Dependencies

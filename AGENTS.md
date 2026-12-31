@@ -72,6 +72,15 @@ typed program including planned cleanup.
   `examples/README.md` indexes the runnable programs and expected results.
 - `tests/` contains additional `.bl` fixtures not wired into Dune directly.
 - `runtime/stdlib/` contains importable standard modules.
+  `matrix.bl` exports `Matrix`, `from`, `zeros`, `ones` and `ident`.
+  Typing rewrites `a @ b` to `a.dot(b)`
+  for the resolved `std.matrix.Matrix` class. Both operands are borrowed.
+  `inverse()` and `det()` borrow their receivers and share the partial-pivoted
+  LU step in `factorColumn`. A missing pivot makes `det()` return zero and
+  `inverse()` exit with status 1.
+  Direct `from` calls with unique f64 arrays use the private `take` helper
+  with the static length. The private `allocate` wrapper supplies fresh
+  storage for `zeros`. Matrices own their buffers and return by move.
   `collections/list.bl` defines `List<T>` and `collections/linked_list.bl`
   implements a circular doubly linked `LinkedList<T>` with caller-owned payloads.
 - `LICENSE` contains the project license.
@@ -112,7 +121,8 @@ Imports support module namespaces (`import helper as h;`) and selected exports
 (`import answer, Box, from helper;`), with an optional trailing comma in named
 lists. Named imports are validated eagerly and reuse defining-module identities;
 locals may shadow them. Import names cannot collide with top-level declarations
-or module aliases. Imported names are not re-exported. `from` is reserved.
+or module aliases. Imported names are not re-exported. `from` is reserved in
+imports but allowed as a function name and after a dot.
 See `frontend/src/modules/README.md` for implementation notes, `examples/modules/`
 for a runnable example, and `runtime/stdlib/io.bl` for bootstrap `std.io` using libc.
 Module interfaces are inferred from `.ml`, without module `.mli` files.

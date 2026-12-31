@@ -9,6 +9,7 @@
 | [tuples.bl](tuples.bl) | Pairs, triples, tuple types, nested destructuring, copying, and iteration | 42 |
 | [loops.bl](loops.bl) | While, ranges, steps, foreach, nesting, break, and continue | 42 |
 | [arrays.bl](arrays.bl) | Empty arrays, indexing, mutation, matrices, and nested arrays | 19 |
+| [matrix.bl](matrix.bl) | Row-major matrices and the `@` operator in `std.matrix` | 42 |
 | [owned_aggregates.bl](owned_aggregates.bl) | Move an owner through a tuple, destructure it, and use stack and heap arrays of owners | 42 |
 | [unique_arrays.bl](unique_arrays.bl) | Fixed-size heap arrays, ownership transfers, iteration, and automatic cleanup | 42 |
 | [annotations.bl](annotations.bl) | C interop and inline functions and methods | 20 |

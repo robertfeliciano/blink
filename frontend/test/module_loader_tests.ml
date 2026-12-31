@@ -257,7 +257,7 @@ let test_syntax _ =
       "fun f() {} import a from helper;";
       "fun f() { import a from helper; }";
       "export import a from helper;";
-      "fun from() {}";
+      "fun f() { let from = 1; }";
       "fun f() {} import a;";
       "export import a;";
       "export";

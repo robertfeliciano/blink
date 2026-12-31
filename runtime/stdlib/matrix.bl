@@ -1,0 +1,206 @@
+@C fun fabs(value: f64) => f64;
+@C fun exit(status: i32) => void;
+
+// Blink arrays are pointers at the C boundary. The allocation has rows * cols
+// elements at runtime, so use explicit dimensions instead of the array length.
+@C fun calloc(count: u64, size: u64) => [f64; 0];
+
+export class Matrix {
+    const rows: u32 = 0;
+    const cols: u32 = 0;
+    const data: Unique<[f64; 0]>;
+
+    fun dot(rhs: &Matrix) => Unique<Matrix> {
+        if cols != rhs.rows { exit(1); }
+        let result = zeros(rows, rhs.cols);
+        let row: u64 = 0;
+        while row < rows {
+            let col: u64 = 0;
+            while col < rhs.cols {
+                let sum: f64 = 0.0;
+                let k: u64 = 0;
+                while k < cols {
+                    sum += data[row * cols + k] * rhs.data[k * rhs.cols + col];
+                    k += 1;
+                }
+                result.data[row * rhs.cols + col] = sum;
+                col += 1;
+            }
+            row += 1;
+        }
+        return move result;
+    }
+
+    // L has unit diagonal. Each row swap reverses the sign of det(U).
+    fun det() => f64 {
+        let lu = squareCopy(&this);
+        let n = rows as u64;
+        let product = 1.0;
+        let k: u64 = 0;
+        while k < n {
+            let pivot = factorColumn(&mut lu, k);
+            if pivot == n { return 0.0; }
+            if pivot != k { product = -product; }
+            product *= lu.data[k * n + k];
+            k += 1;
+        }
+        return product;
+    }
+
+    // Solve A X = I using LU with partial pivoting. Apply the same row
+    // swaps to I, leaving the permutation P in the result buffer.
+    fun inverse() => Unique<Matrix> {
+        let lu = squareCopy(&this);
+        let n = rows as u64;
+        const one: u64 = 1;
+        let result = ident(rows);
+        let k: u64 = 0;
+        while k < n {
+            let pivot = factorColumn(&mut lu, k);
+            if pivot == n { exit(1); }
+            if pivot != k { swapRows(&mut result, k, pivot); }
+            k += 1;
+        }
+
+        // Forward substitution solves L Y = P for all columns together.
+        let i: u64 = 0;
+        while i < n {
+            let j: u64 = 0;
+            while j < i {
+                subtractRow(&mut result, i, j, lu.data[i * n + j], 0);
+                j += 1;
+            }
+            i += 1;
+        }
+
+        // Back substitution overwrites Y with the solution of U X = Y.
+        while i > 0 {
+            i -= 1;
+            let j = i + one;
+            while j < n {
+                subtractRow(&mut result, i, j, lu.data[i * n + j], 0);
+                j += 1;
+            }
+            let diagonal = lu.data[i * n + i];
+            let col: u64 = 0;
+            while col < n {
+                result.data[i * n + col] /= diagonal;
+                col += 1;
+            }
+        }
+        return move result;
+    }
+}
+
+fun squareCopy(source: &Matrix) => Unique<Matrix> {
+    if source.rows != source.cols { exit(1); }
+    let n = source.rows as u64;
+    let copy = zeros(source.rows, source.cols);
+    let index: u64 = 0;
+    while index < n * n {
+        copy.data[index] = source.data[index];
+        index += 1;
+    }
+    return move copy;
+}
+
+// One step of partial-pivoted LU. Store L below the diagonal and U on
+// and above it. Return the selected row, or n if the column has no pivot.
+fun factorColumn(lu: &mut Matrix, k: u64) => u64 {
+    let n = lu.rows as u64;
+    const one: u64 = 1;
+    let pivot = k;
+    let largest = fabs(lu.data[k * n + k]);
+    let row = k + one;
+    while row < n {
+        let candidate = fabs(lu.data[row * n + k]);
+        if candidate > largest {
+            largest = candidate;
+            pivot = row;
+        }
+        row += 1;
+    }
+    if largest == 0.0 { return n; }
+    if pivot != k { swapRows(&mut lu, k, pivot); }
+    let diagonal = lu.data[k * n + k];
+    row = k + one;
+    while row < n {
+        let factor = lu.data[row * n + k] / diagonal;
+        lu.data[row * n + k] = factor;
+        subtractRow(&mut lu, row, k, factor, k + one);
+        row += 1;
+    }
+    return pivot;
+}
+
+fun swapRows(m: &mut Matrix, a: u64, b: u64) {
+    let col: u64 = 0;
+    while col < m.cols {
+        let tmp = m.data[a * m.cols + col];
+        m.data[a * m.cols + col] = m.data[b * m.cols + col];
+        m.data[b * m.cols + col] = tmp;
+        col += 1;
+    }
+}
+
+// Walk contiguous entries in both rows, skipping the completed columns.
+fun subtractRow(m: &mut Matrix, dest: u64, src: u64, factor: f64, start: u64) {
+    if factor == 0.0 { return; }
+    let col = start;
+    while col < m.cols {
+        m.data[dest * m.cols + col] -= factor * m.data[src * m.cols + col];
+        col += 1;
+    }
+}
+
+fun allocate(rows: u32, cols: u32) => [f64; 0] {
+    let count = (rows as u64) * (cols as u64);
+    let buffer = calloc(count, 8);
+    if count != 0 and buffer == null { exit(1); }
+    return buffer;
+}
+
+export fun zeros(rows: u32, cols: u32) => Unique<Matrix> {
+    return unique Matrix { rows = rows, cols = cols, data = allocate(rows, cols) };
+}
+
+export fun ones(rows: u32, cols: u32) => Unique<Matrix> {
+    let result = zeros(rows, cols);
+    let count = (rows as u64) * (cols as u64);
+    let i: u64 = 0;
+    while i < count {
+        result.data[i] = 1.0;
+        i += 1;
+    }
+    return move result;
+}
+
+export fun ident(size: u32) => Unique<Matrix> {
+    let result = zeros(size, size);
+    let i: u64 = 0;
+    while i < size {
+        result.data[i * size + i] = 1.0;
+        i += 1;
+    }
+    return move result;
+}
+
+// The compiler passes the original fixed length before erasing it for storage.
+fun take(values: Unique<[f64; 0]>, rows: u32, cols: u32, length: u64) => Unique<Matrix> {
+    if length != (rows as u64) * (cols as u64) { exit(1); }
+    return unique Matrix { rows = rows, cols = cols, data = move values };
+}
+
+// Specialize on the entire array type so each fixed length is preserved.
+export fun from<T>(values: T, rows: u32, cols: u32) => Unique<Matrix> {
+    let result = zeros(rows, cols);
+    let count = (rows as u64) * (cols as u64);
+    let i: u64 = 0;
+    for value in values {
+        if i >= count { exit(1); }
+        result.data[i] = value as f64;
+        i += 1;
+    }
+    if i != count { exit(1); }
+    return move result;
+}

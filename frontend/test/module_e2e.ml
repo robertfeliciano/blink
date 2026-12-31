@@ -23,13 +23,13 @@ let cuda_arch_options = [ "--cuda-arch"; "sm_53" ]
 let cuda_command ?(options = []) filename =
   command ~options:(cuda_arch_options @ options) filename
 
-let native ?(options = []) name files =
+let native ?(options = []) ?(expected_exit = 42) name files =
   at_both_levels name (fun optimization context ->
       in_temp_dir ~prefix:"blink-module-native" context (fun () ->
           write_sources (Sys.getcwd ()) files;
           assert_success_silently "module compilation"
             (command ~options:(optimization :: options) "main.bl");
-          compile_and_run ~expected_exit:42))
+          compile_and_run ~expected_exit))
 
 let negative ?(options = []) ?(also = []) name files expected =
   name >:: fun context ->
@@ -887,6 +887,39 @@ fun main() { f(42); }|}
            "main.Count";
        ]
 
+let matrix_example = executable_path "../../../../examples/matrix.bl"
+
+let matrix_allocations context =
+  in_temp_dir ~prefix:"blink-matrix" context (fun () ->
+      Core.Out_channel.write_all "main.bl"
+        ~data:(Core.In_channel.read_all matrix_example);
+      assert_success_silently "matrix example"
+        (command
+           ~options:[ "-O0"; "-stdlib-root"; Filename.dirname stdlib_source ]
+           "main.bl");
+      (* Two unique arrays and three matrix objects use malloc. Only the result
+         buffer needs calloc. Every allocation must be released exactly once. *)
+      Core.Out_channel.write_all "observe.c"
+        ~data:
+          {|#include <stdio.h>
+#include <stdlib.h>
+void *__real_malloc(size_t);
+void *__real_calloc(size_t, size_t);
+void __real_free(void *);
+static int allocations, buffers, releases;
+void *__wrap_malloc(size_t size) { ++allocations; return __real_malloc(size); }
+void *__wrap_calloc(size_t n, size_t size) { ++buffers; return __real_calloc(n, size); }
+void __wrap_free(void *p) { ++releases; __real_free(p); }
+__attribute__((destructor)) static void report(void) {
+    printf("%d %d %d", allocations, buffers, releases);
+}
+|};
+      link_native
+        ~inputs:[ "observe.c"; "-Wl,--wrap=malloc,--wrap=calloc,--wrap=free" ]
+        ();
+      assert_exit_code 42 "timeout 10 ./program > counts";
+      assert_equal ~printer:Fun.id "5 1 6" (Core.In_channel.read_all "counts"))
+
 let suite =
   "module native integration"
   >::: List.concat
@@ -1637,6 +1670,304 @@ fun main() => i32 {
                ("geometry.bl", example_source "geometry.bl");
                ("state.bl", example_source "state.bl");
              ];
+           native
+             ~options:[ "-stdlib-root"; Filename.dirname stdlib_source ]
+             "matrix determinant and pivot parity"
+             [
+               ( "main.bl",
+                 {|import std.matrix;
+
+fun determinant(m: &matrix.Matrix) => f64 { return m.det(); }
+
+fun main() => i32 {
+    let empty = matrix.ident(0);
+    if empty.det() != 1.0 { return 1; }
+    let scalar = matrix.from(unique [-2.5], 1, 1);
+    if scalar.det() != -2.5 { return 2; }
+    let singular = matrix.from(unique [1.0, 2.0, 2.0, 4.0], 2, 2);
+    if singular.det() != 0.0 { return 3; }
+    let odd = matrix.from(unique [0.0, 3.0, 2.0, 1.0], 2, 2);
+    if determinant(&odd) != -6.0 or odd.data[0] != 0.0 { return 4; }
+    let even = matrix.from(unique [0.0, 2.0, 1.0, 1.0, 1.0, 0.0, 2.0, 8.0, 1.0], 3, 3);
+    let d = even.det();
+    if not (d > 3.999999999999 and d < 4.000000000001) { return 5; }
+    let inv = even.inverse();
+    let check = d * inv.det();
+    if not (check > 0.999999999999 and check < 1.000000000001) { return 6; }
+    return 42;
+}
+|}
+               );
+             ];
+           native ~expected_exit:1
+             ~options:[ "-stdlib-root"; Filename.dirname stdlib_source ]
+             "rectangular determinant"
+             [
+               ( "main.bl",
+                 {|import std.matrix;
+fun main() => i32 {
+    let a = matrix.ones(2, 3);
+    let invalid = a.det();
+    return 0;
+}
+|}
+               );
+             ];
+           native
+             ~options:[ "-stdlib-root"; Filename.dirname stdlib_source ]
+             "matrix inverse with partial pivoting"
+             [
+               ( "main.bl",
+                 {|import std.matrix;
+
+fun near(a: f64, b: f64) => bool {
+    let delta = a - b;
+    return delta > -0.000000000001 and delta < 0.000000000001;
+}
+
+fun main() => i32 {
+    // Both pivot steps require a swap, including the stored part of L.
+    let values = unique [0.0, 2.0, 1.0, 1.0, 1.0, 0.0, 2.0, 8.0, 1.0];
+    let a = matrix.from(move values, 3, 3);
+    let inv: Unique<matrix.Matrix> = a.inverse();
+    if inv.rows != 3 or inv.cols != 3 { return 1; }
+    let left = inv @ a;
+    let right = a @ inv;
+    let identity = matrix.ident(3);
+    for k in 0..9 {
+        if not near(left.data[k], identity.data[k]) { return 2; }
+        if not near(right.data[k], identity.data[k]) { return 3; }
+    }
+    let b = matrix.from(unique [4.0, 7.0, 2.0, 6.0], 2, 2);
+    let inverse = b.inverse();
+    let expected = [0.6, -0.7, -0.2, 0.4];
+    for i in 0..4 {
+        if not near(inverse.data[i], expected[i]) { return 4; }
+    }
+    let scalar = matrix.from(unique [-0.25], 1, 1);
+    let reciprocal = scalar.inverse();
+    if reciprocal.data[0] != -4.0 or scalar.data[0] != -0.25 { return 5; }
+    let empty = matrix.ident(0);
+    let emptyInverse = empty.inverse();
+    if emptyInverse.rows != 0 or emptyInverse.cols != 0 { return 6; }
+    return 42;
+}
+|}
+               );
+             ];
+           List.concat_map
+             (fun (name, init) ->
+               native ~expected_exit:1
+                 ~options:[ "-stdlib-root"; Filename.dirname stdlib_source ]
+                 name
+                 [
+                   ( "main.bl",
+                     Printf.sprintf
+                       {|import std.matrix;
+fun main() => i32 {
+    let a = %s;
+    let invalid = a.inverse();
+    return 0;
+}
+|}
+                       init );
+                 ])
+             [
+               ( "singular inverse",
+                 "matrix.from(unique [1.0, 2.0, 2.0, 4.0], 2, 2)" );
+               ("rectangular inverse", "matrix.ones(2, 3)");
+             ];
+           native
+             ~options:[ "-stdlib-root"; Filename.dirname stdlib_source ]
+             "matrix ones and identity"
+             [
+               ( "main.bl",
+                 {|import std.matrix;
+fun main() => i32 {
+    let a: Unique<matrix.Matrix> = matrix.ones(2, 3);
+    if a.rows != 2 or a.cols != 3 { return 1; }
+    for i in 0..6 {
+        if a.data[i] != 1.0 { return 2; }
+    }
+
+    let identity: Unique<matrix.Matrix> = matrix.ident(a.cols);
+    if identity.rows != 3 or identity.cols != 3 { return 3; }
+    let expected = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    for j in 0..9 {
+        if identity.data[j] != expected[j] { return 4; }
+    }
+    a.data[4] = 42.0;
+    let product = a @ identity;
+    for k in 0..6 {
+        if product.data[k] != a.data[k] { return 5; }
+    }
+
+    let empty = matrix.ones(2, 0);
+    let zero = matrix.ident(0);
+    if empty.rows != 2 or empty.cols != 0 or zero.rows != 0 or zero.cols != 0 {
+        return 6;
+    }
+    return product.data[4] as i32;
+}
+|}
+               );
+             ];
+           native
+             ~options:[ "-stdlib-root"; Filename.dirname stdlib_source ]
+             "matrix from copies flat arrays"
+             [
+               ( "main.bl",
+                 {|import std.matrix;
+fun main() => i32 {
+    let values = [1, 2, 3, 4, 5, 6];
+    let a = matrix.from(values, 2, 3);
+    values[0] = 99;
+    let b = matrix.from([1.5, 2.0, 3.0], 3, 1);
+    let integers = unique [7, 8];
+    let converted = matrix.from(move integers, 1, 2);
+    if converted.data[1] != 8.0 { return 3; }
+    let result = a @ b;
+    if result.data[0] != 14.5 or result.data[1] != 34.0 { return 1; }
+    let empty: [f64; 0] = [];
+    let m = matrix.from(empty, 0, 3);
+    if m.rows != 0 or m.cols != 3 { return 2; }
+    return 42;
+}
+|}
+               );
+             ];
+           List.concat_map
+             (fun length ->
+               native ~expected_exit:1
+                 ~options:[ "-stdlib-root"; Filename.dirname stdlib_source ]
+                 ("wrong matrix buffer length " ^ string_of_int length)
+                 [
+                   ( "main.bl",
+                     Printf.sprintf
+                       {|import std.matrix;
+fun main() => i32 {
+    let values: Unique<[f64; %d]> = unique [];
+    let invalid = matrix.from(move values, 2, 2);
+    return 0;
+}
+|}
+                       length );
+                 ])
+             [ 3; 5 ];
+           native
+             ~options:[ "-stdlib-root"; Filename.dirname stdlib_source ]
+             "matrix operator and direct dot"
+             [
+               ( "main.bl",
+                 {|import Matrix, zeros from std.matrix;
+
+let calls = 0;
+fun operand(value: i32) => i32 {
+    calls += 1;
+    return value;
+}
+
+fun main() => i32 {
+    let a = zeros(2, 3);
+    let b = zeros(3, 2);
+    for i in 0..6 {
+        a.data[i] = (i + 1) as f64;
+        b.data[i] = (i + 7) as f64;
+    }
+    let inputs = unique [move a, move b];
+    let product: Unique<Matrix> = inputs[operand(0)] @ inputs[operand(1)];
+    if calls != 2 or product.rows != 2 or product.cols != 2 { return 1; }
+    let direct = inputs[0].dot(inputs[1]);
+    let expected = [58.0, 64.0, 139.0, 154.0];
+    for j in 0..4 {
+        if product.data[j] != expected[j] or direct.data[j] != expected[j] {
+            return 2;
+        }
+    }
+    let left = zeros(2, 0);
+    let right = zeros(0, 3);
+    let empty = left @ right;
+    if empty.rows != 2 or empty.cols != 3 or empty.data[5] != 0.0 { return 3; }
+    return 42;
+}
+|}
+               );
+             ];
+           native ~expected_exit:1
+             ~options:[ "-stdlib-root"; Filename.dirname stdlib_source ]
+             "incompatible matrix dimensions"
+             [
+               ( "main.bl",
+                 {|import std.matrix;
+fun main() => i32 {
+    let a = matrix.zeros(2, 3);
+    let invalid = a @ a;
+    return 0;
+}
+|}
+               );
+             ];
+           [
+             negative
+               ~options:[ "-stdlib-root"; Filename.dirname stdlib_source ]
+               "matrix consumes the unique input"
+               [
+                 ( "main.bl",
+                   {|import std.matrix;
+fun main() => i32 {
+    let values = unique [42.0];
+    let a = matrix.from(move values, 1, 1);
+    return values[0] as i32;
+}
+|}
+                 );
+               ]
+               "Use of moved owner values";
+             negative
+               ~options:[ "-stdlib-root"; Filename.dirname stdlib_source ]
+               "matrix buffer cannot be replaced"
+               [
+                 ( "main.bl",
+                   {|import std.matrix;
+fun main() => i32 {
+    let a = matrix.zeros(1, 1);
+    a.data = unique [];
+    return 0;
+}
+|}
+                 );
+               ]
+               "Attempting to assign to constant field data";
+             negative
+               ~options:[ "-stdlib-root"; Filename.dirname stdlib_source ]
+               "dot receiver stays borrowed during argument evaluation"
+               [
+                 ( "main.bl",
+                   {|import std.matrix;
+fun consume(a: Unique<matrix.Matrix>) => i32 { return 0; }
+fun main() => i32 {
+    let a = matrix.zeros(1, 1);
+    let others = unique [matrix.zeros(1, 1)];
+    let result = a @ others[consume(move a)];
+    return 0;
+}
+|}
+                 );
+               ]
+               "Conflicting access to a";
+             "matrix allocation and cleanup" >:: matrix_allocations;
+             negative "unrelated dot method"
+               [
+                 ( "main.bl",
+                   {|class Matrix {
+    fun dot(other: Matrix) => i32 { return 42; }
+}
+fun main() => i32 { return new Matrix {} @ new Matrix {}; }
+|}
+                 );
+               ]
+               "Operator @ requires std.matrix.Matrix operands.";
+           ];
            native
              ~options:[ "-stdlib-root"; Filename.dirname stdlib_source ]
              "stdlib math"

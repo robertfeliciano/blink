@@ -561,6 +561,11 @@ let suite =
            ignore
              (parse_exn
                 "// before\nfun main() => i32 { /* inside */ return 0; }") );
+         ( "from as a function and member name" >:: fun _ ->
+           ignore (parse_exn "fun from() {} fun f() { from(); matrix.from(); }")
+         );
+         ( "required constant field" >:: fun _ ->
+           ignore (parse_exn "class Box { const data: Unique<[f64; 0]>; }") );
          "invalid programs" >::: invalid_tests;
          "borrow prefixes and bitwise and" >:: test_borrow_prefix;
          "borrowed iterators and source ranges" >:: test_borrowed_iterators;
